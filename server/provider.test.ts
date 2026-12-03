@@ -51,6 +51,13 @@ function createFakeZCodeTransport(initialFrame?: ZCodeNotification) {
         } else {
           result = { status: "accepted", commandId: "cmd-next" };
         }
+      } else if (method === "v4/conversation/rowsRange") {
+        result = {
+          rows: [{ kind: "userInput", rowId: 1, text: "Older message" }],
+          atRevision: 1,
+          atLogEpoch: "epoch-1",
+          hasMore: false,
+        };
       } else if (method === "workspace/readPresentation") {
         result = {
           slashCommands: [
@@ -208,6 +215,85 @@ describe("createZCodeNativeProvider", () => {
         isUnattended: true,
       },
     ]);
+  });
+
+  it("lists matching ZCode sessions in activity order with reusable persistence", async () => {
+    const topic = "sessions-index/" + DEFAULT_SESSION_CONFIG.cwd;
+    const activity = 1_700_000_000_000;
+    const fake = createFakeZCodeTransport({
+      method: "v4/conversation/frame",
+      params: {
+        wireVersion: 3,
+        kind: "complete",
+        deliveryKind: "initial",
+        logicalFrameId: "initial",
+        logicalFrameOrdinal: 1,
+        topic,
+        subscriptionId: "sub-1",
+        frame: {
+          topic,
+          subscriptionId: "sub-1",
+          payload: {
+            kind: "snapshot",
+            snapshot: {
+              protocolVersion: 1,
+              workspaceId: DEFAULT_SESSION_CONFIG.cwd,
+              sessions: [
+                { sessionId: "older", title: "Fix older", lastActivityAt: activity - 1 },
+                { sessionId: "matching", title: "Fix listing", lastActivityAt: activity },
+                { sessionId: "other", title: "Other", lastActivityAt: activity + 1 },
+              ],
+            },
+          },
+        },
+      },
+    });
+    const provider = createZCodeNativeProvider({
+      createTransport: () => fake.transport,
+      prepareTransport: async () => {},
+      resolveCatalog: () => ({ models: [], modes: [] }),
+    });
+    const connection = await provider.connect({
+      versions: [1],
+      capabilities: ["session.list", "session.persistence"],
+      launch: { command: DEFAULT_ZCODE_COMMAND[0], args: [], env: {} },
+    });
+    const events: ProviderEvent[] = [];
+    connection.onEvent((event) => events.push(event));
+
+    await connection.send({
+      type: "sessions",
+      requestId: "list",
+      cwd: DEFAULT_SESSION_CONFIG.cwd,
+      query: " FIX ",
+      limit: 1,
+    });
+    await flushMicrotasks();
+
+    expect(events).toEqual([
+      {
+        type: "sessions",
+        requestId: "list",
+        sessions: [
+          {
+            persistence: {
+              version: 1,
+              data: { zcodeSessionId: "matching", workspacePath: DEFAULT_SESSION_CONFIG.cwd },
+            },
+            cwd: DEFAULT_SESSION_CONFIG.cwd,
+            title: "Fix listing",
+            updatedAt: "2023-11-14T22:13:20.000Z",
+          },
+        ],
+      },
+      { type: "request.completed", requestId: "list" },
+    ]);
+    expect(fake.calls.map((call) => call.method)).toEqual([
+      "v4/conversation/subscribe",
+      "v4/conversation/unsubscribe",
+    ]);
+
+    await connection.close();
   });
 
   it("publishes ZCode workspace slash commands and accepts selected commands", async () => {
@@ -746,7 +832,10 @@ describe("createZCodeNativeProvider", () => {
               seq: 1,
               revision: 1,
               control: { phase: "completedSuccess" },
-              rows: { window: [] },
+              rows: {
+                firstRowId: 1,
+                window: [{ kind: "userInput", rowId: 2, text: "Recent message" }],
+              },
               usage: {
                 contextWindow: { usedTokens: 125, maxTokens: 1_000_000 },
                 cumulative: { inputTokens: 100, outputTokens: 25, cacheReadTokens: 20 },
@@ -815,11 +904,27 @@ describe("createZCodeNativeProvider", () => {
     });
     await flushMicrotasks();
 
-    expect(fake.calls.map((call) => call.method)).toEqual(["v4/conversation/subscribe"]);
+    expect(fake.calls.map((call) => call.method)).toEqual([
+      "v4/conversation/subscribe",
+      "v4/conversation/rowsRange",
+    ]);
     expect(fake.calls[0]?.params).toMatchObject({
       topic: "conversation/zcode-existing-99",
       clientMode: "desktop-continuous",
     });
+    expect(fake.calls[1]?.params).toMatchObject({
+      sessionId: "zcode-existing-99",
+      beforeRowId: 2,
+    });
+    expect(
+      events
+        .filter((event) => event.type === "timeline.item" || event.type === "session.ready")
+        .map((event) => (event.type === "timeline.item" ? event.item : event.type)),
+    ).toEqual([
+      { id: "zcode-row-1", type: "user_message", text: "Older message" },
+      { id: "zcode-row-2", type: "user_message", text: "Recent message" },
+      "session.ready",
+    ]);
     expect(events.filter((event) => event.type === "session.usage")).toEqual([
       {
         type: "session.usage",

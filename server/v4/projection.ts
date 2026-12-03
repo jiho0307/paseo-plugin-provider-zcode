@@ -1,3 +1,4 @@
+import { createV4FrameReader } from "./frame";
 import type {
   ProviderEvent,
   ProviderPermissionAction,
@@ -124,7 +125,7 @@ const unknownRowSchema = z.object({
   kind: z.string(),
 });
 
-const conversationRowSchema = z.union([
+export const conversationRowSchema = z.union([
   turnHeaderRowSchema,
   userInputRowSchema,
   assistantTextRowSchema,
@@ -193,32 +194,6 @@ const logicalConversationFrameSchema = z.object({
   ]),
 });
 type LogicalConversationFrame = z.infer<typeof logicalConversationFrameSchema>;
-
-export const v4ConversationWireFrameSchema = z.discriminatedUnion("kind", [
-  z.object({
-    wireVersion: z.number(),
-    kind: z.literal("complete"),
-    deliveryKind: z.enum(["initial", "online", "recovery"]),
-    logicalFrameId: z.string(),
-    logicalFrameOrdinal: z.number(),
-    topic: z.string(),
-    subscriptionId: z.string(),
-    frame: logicalConversationFrameSchema,
-  }),
-  z.object({
-    wireVersion: z.number(),
-    kind: z.literal("fragment"),
-    deliveryKind: z.enum(["initial", "online", "recovery"]),
-    logicalFrameId: z.string(),
-    logicalFrameOrdinal: z.number(),
-    topic: z.string(),
-    subscriptionId: z.string(),
-    fragmentIndex: z.number().int().nonnegative(),
-    fragmentCount: z.number().int().positive(),
-    dataBase64: z.string(),
-  }),
-]);
-export type V4ConversationWireFrame = z.infer<typeof v4ConversationWireFrameSchema>;
 
 export interface V4SessionProjectionState {
   logEpoch: string | null;
@@ -392,7 +367,7 @@ function mapToolMetadata(row: V4ToolCallRow): Record<string, JsonValue> | undefi
   return metadata;
 }
 
-function rowToTimelineItem(row: V4Row): ProviderTimelineItem | null {
+export function rowToTimelineItem(row: V4Row): ProviderTimelineItem | null {
   const id = `zcode-row-${row.rowId}`;
 
   if (row.kind === "userInput" && "text" in row) {
@@ -526,7 +501,11 @@ function isRunningPhase(phase: V4SessionPhase | null): boolean {
   return phase === "running" || phase === "prewarming";
 }
 
-export function createV4SessionProjection(paseoSessionId: string): V4SessionProjection {
+export function createV4SessionProjection(
+  paseoSessionId: string,
+  replayInitialSnapshot = true,
+): V4SessionProjection {
+  let isInitialSnapshot = true;
   let logEpoch: string | null = null;
   let seq = 0;
   let revision = 0;
@@ -545,7 +524,7 @@ export function createV4SessionProjection(paseoSessionId: string): V4SessionProj
 
   const rows = new Map<number, V4Row>();
   const pendingPermissions = new Map<string, ProviderPermissionRequest>();
-  const fragments = new Map<string, Map<number, string>>();
+  const readFrame = createV4FrameReader();
 
   function usageEvent({
     contextWindow,
@@ -673,12 +652,15 @@ export function createV4SessionProjection(paseoSessionId: string): V4SessionProj
       }
       emitPhaseTransition(snapshot.control, events);
 
-      for (const row of snapshot.rows.window) {
-        const item = rowToTimelineItem(row);
-        if (item) {
-          events.push({ type: "timeline.item", sessionId: paseoSessionId, item });
+      if (replayInitialSnapshot || !isInitialSnapshot) {
+        for (const row of snapshot.rows.window) {
+          const item = rowToTimelineItem(row);
+          if (item) {
+            events.push({ type: "timeline.item", sessionId: paseoSessionId, item });
+          }
         }
       }
+      isInitialSnapshot = false;
 
       syncPendingInteractions(snapshot.pendingInteractions, events);
       if (snapshot.config) {
@@ -778,44 +760,7 @@ export function createV4SessionProjection(paseoSessionId: string): V4SessionProj
 
   return {
     applyWireFrame(rawFrame) {
-      const parsed = v4ConversationWireFrameSchema.safeParse(rawFrame);
-      if (!parsed.success) {
-        return [];
-      }
-
-      const wire = parsed.data;
-      if (wire.kind === "complete") {
-        return applyLogicalFrame(wire.frame);
-      }
-
-      let bucket = fragments.get(wire.logicalFrameId);
-      if (!bucket) {
-        bucket = new Map<number, string>();
-        fragments.set(wire.logicalFrameId, bucket);
-      }
-      bucket.set(wire.fragmentIndex, wire.dataBase64);
-      if (bucket.size < wire.fragmentCount) {
-        return [];
-      }
-
-      const chunks: Buffer[] = [];
-      for (let i = 0; i < wire.fragmentCount; i += 1) {
-        const piece = bucket.get(i);
-        if (piece === undefined) {
-          return [];
-        }
-        chunks.push(Buffer.from(piece, "base64"));
-      }
-      fragments.delete(wire.logicalFrameId);
-
-      let decodedJson: unknown;
-      try {
-        decodedJson = JSON.parse(Buffer.concat(chunks).toString("utf8"));
-      } catch {
-        return [];
-      }
-
-      const logical = logicalConversationFrameSchema.safeParse(decodedJson);
+      const logical = logicalConversationFrameSchema.safeParse(readFrame(rawFrame));
       if (!logical.success) {
         return [];
       }
