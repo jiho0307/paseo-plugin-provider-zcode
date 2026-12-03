@@ -348,6 +348,66 @@ describe("createZCodeNativeProvider", () => {
       type: "sendText",
       payload: { text: "/init notes" },
     });
+
+    events.length = 0;
+    await connection.send({
+      type: "session.prompt",
+      sessionId: "paseo-1",
+      prompt: {
+        clientMessageId: "slash-compact-1",
+        delivery: "auto",
+        input: { type: "command", name: "compact", arguments: "" },
+      },
+    });
+    await flushMicrotasks();
+    expect(fake.calls.at(-1)?.params).toMatchObject({
+      commandId: "slash-compact-1",
+      type: "compact",
+      payload: {},
+    });
+    expect(events).toEqual([
+      {
+        type: "session.prompt_result",
+        sessionId: "paseo-1",
+        clientMessageId: "slash-compact-1",
+        result: { type: "turn", turnId: "slash-compact-1" },
+      },
+    ]);
+
+    events.length = 0;
+    await connection.send({
+      type: "session.prompt",
+      sessionId: "paseo-1",
+      prompt: {
+        clientMessageId: "slash-compact-2",
+        delivery: "auto",
+        input: { type: "command", name: "compact", arguments: "keep errors" },
+      },
+    });
+    await flushMicrotasks();
+    expect(fake.calls.at(-1)?.params).toMatchObject({
+      commandId: "slash-compact-2",
+      type: "compact",
+      payload: {},
+    });
+    expect(events).toEqual([
+      {
+        type: "session.notice",
+        sessionId: "paseo-1",
+        notice: {
+          id: "zcode-compact-instructions",
+          severity: "warning",
+          title: "Compaction instructions are not supported by ZCode V4",
+          description: "Running /compact without custom instructions.",
+        },
+      },
+      {
+        type: "session.prompt_result",
+        sessionId: "paseo-1",
+        clientMessageId: "slash-compact-2",
+        result: { type: "turn", turnId: "slash-compact-2" },
+      },
+    ]);
     await connection.close();
   });
 

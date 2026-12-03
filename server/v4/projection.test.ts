@@ -676,7 +676,217 @@ describe("createV4SessionProjection", () => {
     ]);
   });
 
+  it("projects compact timeline markers with deduplication and terminal clearing", () => {
+    const projection = createV4SessionProjection("paseo-sess-6");
+
+    expect(
+      projection.applyWireFrame(
+        completeFrame("sub-1", 0, 1, {
+          kind: "snapshot",
+          snapshot: {
+            protocolVersion: 1,
+            sessionId: "z-sess-6",
+            logEpoch: "epoch-1",
+            seq: 1,
+            revision: 1,
+            control: { phase: "completedSuccess" },
+            rows: {
+              window: [
+                {
+                  rowId: 1,
+                  kind: "timelineMarker",
+                  marker: {
+                    type: "compact",
+                    origin: "auto",
+                    status: "success",
+                    tokensBefore: 120_000,
+                    tokensAfter: 24_000,
+                  },
+                },
+                {
+                  rowId: 2,
+                  kind: "timelineMarker",
+                  marker: {
+                    type: "compact",
+                    origin: "manual",
+                    status: "failed",
+                  },
+                },
+                {
+                  rowId: 3,
+                  kind: "timelineMarker",
+                  marker: {
+                    type: "modelChange",
+                    toProvider: "zai",
+                    toModel: "GLM-5.3-Flash",
+                    toThought: "medium",
+                  },
+                },
+              ],
+            },
+          },
+        }),
+      ),
+    ).toEqual([
+      {
+        type: "timeline.item",
+        sessionId: "paseo-sess-6",
+        item: {
+          id: "zcode-row-1",
+          type: "compaction",
+          status: "completed",
+          trigger: "auto",
+          preTokens: 120_000,
+        },
+      },
+    ]);
+
+    expect(
+      projection.applyWireFrame(
+        completeFrame("sub-1", 1, 2, {
+          kind: "deltas",
+          deltas: [
+            {
+              op: "row.appended",
+              row: {
+                rowId: 4,
+                kind: "timelineMarker",
+                marker: { type: "compact", origin: "manual", status: "running" },
+              },
+            },
+            {
+              op: "row.upserted",
+              row: {
+                rowId: 4,
+                kind: "timelineMarker",
+                marker: { type: "compact", origin: "manual", status: "running" },
+              },
+            },
+          ],
+        }),
+      ),
+    ).toEqual([
+      {
+        type: "timeline.item",
+        sessionId: "paseo-sess-6",
+        item: {
+          id: "zcode-row-4",
+          type: "compaction",
+          status: "loading",
+          trigger: "manual",
+        },
+      },
+    ]);
+
+    expect(
+      projection.applyWireFrame(
+        completeFrame("sub-1", 2, 3, {
+          kind: "deltas",
+          deltas: [
+            {
+              op: "row.upserted",
+              row: {
+                rowId: 4,
+                kind: "timelineMarker",
+                marker: {
+                  type: "compact",
+                  origin: "manual",
+                  status: "success",
+                  tokensBefore: 85_000,
+                  tokensAfter: 18_000,
+                },
+              },
+            },
+            {
+              op: "row.upserted",
+              row: {
+                rowId: 4,
+                kind: "timelineMarker",
+                marker: {
+                  type: "compact",
+                  origin: "manual",
+                  status: "success",
+                  tokensBefore: 85_000,
+                  tokensAfter: 18_000,
+                },
+              },
+            },
+          ],
+        }),
+      ),
+    ).toEqual([
+      {
+        type: "timeline.item",
+        sessionId: "paseo-sess-6",
+        item: {
+          id: "zcode-row-4",
+          type: "compaction",
+          status: "completed",
+          trigger: "manual",
+          preTokens: 85_000,
+        },
+      },
+    ]);
+
+    expect(
+      projection.applyWireFrame(
+        completeFrame("sub-1", 3, 4, {
+          kind: "deltas",
+          deltas: [
+            {
+              op: "row.appended",
+              row: {
+                rowId: 5,
+                kind: "timelineMarker",
+                marker: { type: "compact", origin: "auto", status: "running" },
+              },
+            },
+            {
+              op: "row.upserted",
+              row: {
+                rowId: 5,
+                kind: "timelineMarker",
+                marker: { type: "compact", origin: "auto", status: "cancelled" },
+              },
+            },
+          ],
+        }),
+      ),
+    ).toEqual([
+      {
+        type: "timeline.item",
+        sessionId: "paseo-sess-6",
+        item: {
+          id: "zcode-row-5",
+          type: "compaction",
+          status: "loading",
+          trigger: "auto",
+        },
+      },
+      {
+        type: "timeline.item",
+        sessionId: "paseo-sess-6",
+        item: {
+          id: "zcode-row-5",
+          type: "compaction",
+          status: "completed",
+          trigger: "auto",
+        },
+      },
+    ]);
+  });
+
   it("maps historical rows directly via rowToTimelineItem for older history pages", () => {
+    const compactSuccess = conversationRowSchema.parse({
+      rowId: 20,
+      kind: "timelineMarker",
+      marker: { type: "compact", origin: "manual", status: "success", tokensBefore: 64_000 },
+    });
+    const compactNoop = conversationRowSchema.parse({
+      rowId: 21,
+      kind: "timelineMarker",
+      marker: { type: "compact", origin: "manual", status: "noop" },
+    });
     const todoSuccess = conversationRowSchema.parse({
       rowId: 22,
       kind: "toolCall",
@@ -686,6 +896,14 @@ describe("createV4SessionProjection", () => {
       input: { todos: [{ content: "Verify history", status: "completed", priority: "high" }] },
     });
 
+    expect(rowToTimelineItem(compactSuccess)).toEqual({
+      id: "zcode-row-20",
+      type: "compaction",
+      status: "completed",
+      trigger: "manual",
+      preTokens: 64_000,
+    });
+    expect(rowToTimelineItem(compactNoop)).toBeNull();
     expect(rowToTimelineItem(todoSuccess)).toEqual({
       id: "zcode-row-22",
       type: "todo",

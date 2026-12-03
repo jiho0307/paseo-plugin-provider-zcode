@@ -1061,6 +1061,59 @@ function createConnection(
     }
 
     try {
+      const state = session.projection.getState();
+      const modelSelection = buildZCodeModelSelection(
+        session.providerId,
+        session.model,
+        session.thinkingOption,
+      );
+
+      if (input.prompt.input.type === "command" && input.prompt.input.name === "compact") {
+        if (input.prompt.input.arguments.trim().length > 0) {
+          emit({
+            type: "session.notice",
+            sessionId: input.sessionId,
+            notice: {
+              id: "zcode-compact-instructions",
+              severity: "warning",
+              title: "Compaction instructions are not supported by ZCode V4",
+              description: "Running /compact without custom instructions.",
+            },
+          });
+        }
+        const ack = await transport.request(
+          "v4/command",
+          {
+            commandId: input.prompt.clientMessageId,
+            clientId,
+            sessionId: session.zcodeSessionId,
+            ...(state.revision > 0 ? { baseRevision: state.revision } : {}),
+            ...(state.logEpoch ? { baseLogEpoch: state.logEpoch } : {}),
+            type: "compact",
+            payload: modelSelection ? { modelSelection } : {},
+            issuedAt: Date.now(),
+          },
+          { resultSchema: promptAckSchema, timeoutMs: 15_000 },
+        );
+
+        emit({
+          type: "session.prompt_result",
+          sessionId: input.sessionId,
+          clientMessageId: input.prompt.clientMessageId,
+          result:
+            ack.status === "accepted" || ack.status === "duplicate"
+              ? { type: "turn", turnId: input.prompt.clientMessageId }
+              : {
+                  type: "failed",
+                  error: {
+                    ...(ack.reasonCode ? { code: ack.reasonCode } : {}),
+                    message: ack.message ?? `ZCode compact ${ack.status}`,
+                  },
+                },
+        });
+        return;
+      }
+
       const turnId = input.prompt.clientMessageId;
       // Registered per file so a failure while staging a later image still releases earlier ones.
       const { text, attachments } = await buildPromptInput(input.prompt, async (data, mimeType) => {
@@ -1068,12 +1121,6 @@ function createConnection(
         stagedImagesByTurn.set(turnId, [...(stagedImagesByTurn.get(turnId) ?? []), path]);
         return path;
       });
-      const state = session.projection.getState();
-      const modelSelection = buildZCodeModelSelection(
-        session.providerId,
-        session.model,
-        session.thinkingOption,
-      );
       const ack = await transport.request(
         "v4/command",
         {
