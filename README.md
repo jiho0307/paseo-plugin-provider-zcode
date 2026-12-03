@@ -45,6 +45,35 @@ them or returns tokens to clients.
 - Paseo and ZCode MCP servers passed to the session
 - Z.ai usage reporting
 
+### Provider capabilities
+
+Paseo provider capabilities (Paseo 0.19.0) and their status in this plugin. ❌ entries note whether
+the gap is in this plugin or in ZCode Protocol V4.
+
+| Capability                    | Status | Notes                                                                                                                                          |
+| ----------------------------- | ------ | ---------------------------------------------------------------------------------------------------------------------------------------------- |
+| `prompt.message`              | ✅     |                                                                                                                                                |
+| `prompt.command`              | ✅     |                                                                                                                                                |
+| `prompt.image`                | ✅     | [Image files may remain after an abrupt shutdown](docs/known-limitations/image-files-after-abrupt-shutdown.md)                                 |
+| `prompt.steer`                | ✅     |                                                                                                                                                |
+| `prompt.output_schema`        | ❌     | Not supported by ZCode: V4 prompts take no output schema                                                                                       |
+| `session.persistence`         | ✅     | [MCP servers on resume](docs/known-limitations/mcp-servers-on-resume.md)                                                                       |
+| `session.list`                | ✅     | [Directory scope](docs/known-limitations/session-import-directory-scope.md), [index size](docs/known-limitations/session-import-index-size.md) |
+| `session.configure`           | ✅     |                                                                                                                                                |
+| `session.can_stop_runtime`    | ❌     | Not implemented; Paseo's default idle policy applies                                                                                           |
+| `session.archive`             | ❌     | Not supported by ZCode: V4 has no archive command                                                                                              |
+| `session.unarchive`           | ❌     | Not supported by ZCode: V4 has no archive command                                                                                              |
+| `session.launch_wrap`         | ❌     | Not implemented                                                                                                                                |
+| `session.metrics`             | ❌     | Not implemented; context usage is reported as `session.usage`                                                                                  |
+| `session.revert.files`        | ❌     | Not implemented; ZCode provides `applyFileRewind`                                                                                              |
+| `session.revert.conversation` | ❌     | Not implemented; ZCode truncates history only when editing a message (`editUserQuery`)                                                         |
+| `session.revert.both`         | ❌     | Not implemented                                                                                                                                |
+| `session.subsession`          | ❌     | Not implemented; subagents appear as tool calls in the parent timeline                                                                         |
+| `permission`                  | ✅     |                                                                                                                                                |
+| `permission.tool_policy`      | ✅     |                                                                                                                                                |
+| `request.cancel`              | ❌     | Not implemented                                                                                                                                |
+| `timeline.plugin`             | ❌     | Not implemented                                                                                                                                |
+
 See [docs/known-limitations](docs/known-limitations) for current limitations.
 
 ## Development

@@ -45,6 +45,35 @@ ZCode는 처음 설치할 때 사용한 방식으로 업데이트합니다. Arch
 - Paseo 및 ZCode MCP 서버를 세션에 전달
 - Z.ai 사용량 리포팅
 
+### Provider capability
+
+Paseo 0.19.0이 정의한 provider capability와 이 플러그인의 지원 현황입니다. ❌ 항목의 비고에는
+이 플러그인이 아직 구현하지 않은 것인지, ZCode Protocol V4가 지원하지 않는 것인지를 적었습니다.
+
+| Capability                    | 지원 | 비고                                                                                                                                          |
+| ----------------------------- | ---- | --------------------------------------------------------------------------------------------------------------------------------------------- |
+| `prompt.message`              | ✅   |                                                                                                                                               |
+| `prompt.command`              | ✅   |                                                                                                                                               |
+| `prompt.image`                | ✅   | [비정상 종료 시 이미지 파일이 남을 수 있음](docs/known-limitations/image-files-after-abrupt-shutdown.md)                                      |
+| `prompt.steer`                | ✅   |                                                                                                                                               |
+| `prompt.output_schema`        | ❌   | ZCode 미지원: V4 프롬프트에 출력 스키마를 지정할 수 없음                                                                                      |
+| `session.persistence`         | ✅   | [이어하기 시 MCP 서버](docs/known-limitations/mcp-servers-on-resume.md)                                                                       |
+| `session.list`                | ✅   | [디렉터리 범위](docs/known-limitations/session-import-directory-scope.md), [인덱스 크기](docs/known-limitations/session-import-index-size.md) |
+| `session.configure`           | ✅   |                                                                                                                                               |
+| `session.can_stop_runtime`    | ❌   | 미구현: Paseo 기본 유휴 정책을 따름                                                                                                           |
+| `session.archive`             | ❌   | ZCode 미지원: V4에 보관(archive) 명령이 없음                                                                                                  |
+| `session.unarchive`           | ❌   | ZCode 미지원: V4에 보관(archive) 명령이 없음                                                                                                  |
+| `session.launch_wrap`         | ❌   | 미구현                                                                                                                                        |
+| `session.metrics`             | ❌   | 미구현: 컨텍스트 사용량은 `session.usage`로 보고함                                                                                            |
+| `session.revert.files`        | ❌   | 미구현: ZCode에 `applyFileRewind` 명령이 있음                                                                                                 |
+| `session.revert.conversation` | ❌   | 미구현: ZCode는 메시지를 편집할 때만 기록을 잘라냄(`editUserQuery`)                                                                           |
+| `session.revert.both`         | ❌   | 미구현                                                                                                                                        |
+| `session.subsession`          | ❌   | 미구현: 서브에이전트는 부모 타임라인에 도구 호출로 표시됨                                                                                     |
+| `permission`                  | ✅   |                                                                                                                                               |
+| `permission.tool_policy`      | ✅   |                                                                                                                                               |
+| `request.cancel`              | ❌   | 미구현                                                                                                                                        |
+| `timeline.plugin`             | ❌   | 미구현                                                                                                                                        |
+
 현재 제한 사항은 [docs/known-limitations](docs/known-limitations)를 참고하세요.
 
 ## 개발
