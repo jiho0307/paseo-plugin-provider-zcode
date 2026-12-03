@@ -30,6 +30,7 @@ import {
   createProjectTokenResolver,
   detectEntitledCodingPlanFamilies,
   readBuiltinProviderConfigFile,
+  readPersonalProviderConfigFile,
   resolveAccountProviderAuth,
   resolveBuiltinModelCatalog,
 } from "./auth/runtime-headers";
@@ -161,8 +162,16 @@ interface ActiveSession {
   thinkingOption?: string;
 }
 
+export function personalProviderConfigFilePath(
+  env: Readonly<Record<string, string | undefined>>,
+): string {
+  return (
+    env.ZCODE_PERSONAL_PROVIDER_CONFIG_FILE?.trim() ||
+    join(env.ZCODE_DATA_BASE_DIR?.trim() || homedir(), ".zcode", "v2", "provider_config.json")
+  );
+}
+
 function withBuiltinProviderConfigEnv(launch: ProviderLaunch): ProviderLaunch {
-  const baseDir = launch.env.ZCODE_DATA_BASE_DIR?.trim() || homedir();
   return {
     ...launch,
     env: {
@@ -171,9 +180,7 @@ function withBuiltinProviderConfigEnv(launch: ProviderLaunch): ProviderLaunch {
       ZCODE_BUILTIN_PROVIDER_CONFIG_FILE:
         launch.env.ZCODE_BUILTIN_PROVIDER_CONFIG_FILE?.trim() ||
         DEFAULT_BUILTIN_PROVIDER_CONFIG_FILE,
-      ZCODE_PERSONAL_PROVIDER_CONFIG_FILE:
-        launch.env.ZCODE_PERSONAL_PROVIDER_CONFIG_FILE?.trim() ||
-        join(baseDir, ".zcode", "v2", "provider_config.json"),
+      ZCODE_PERSONAL_PROVIDER_CONFIG_FILE: personalProviderConfigFilePath(launch.env),
     },
   };
 }
@@ -333,7 +340,11 @@ function defaultResolveCatalog(launch: ProviderLaunch): ProviderCatalog {
     createDefaultCredentialStoreDependencies(effectiveLaunch.env),
   );
   const entitled = detectEntitledCodingPlanFamilies(store);
-  const builtinModels = resolveBuiltinModelCatalog(builtinRaw, entitled);
+  const builtinModels = resolveBuiltinModelCatalog(
+    builtinRaw,
+    entitled,
+    readPersonalProviderConfigFile(personalProviderConfigFilePath(launch.env)),
+  );
 
   const models: ProviderModel[] = builtinModels.map((entry, index) => {
     const thinkingOptions = buildThinkingOptions(

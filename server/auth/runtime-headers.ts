@@ -106,6 +106,16 @@ const builtinProviderConfigSchema = z.object({
     .object({
       providerConfigRules: z
         .object({
+          templateRules: z
+            .array(
+              z.object({
+                templateId: z.string().min(1),
+                config: z
+                  .object({ builtinModelIds: z.array(z.string().min(1)).optional() })
+                  .optional(),
+              }),
+            )
+            .optional(),
           providerRules: z
             .array(
               z.object({
@@ -129,6 +139,15 @@ const builtinProviderConfigSchema = z.object({
         .optional(),
       modelConfigRules: z
         .object({
+          templateModelRules: z
+            .array(
+              z.object({
+                templateId: z.string().min(1),
+                modelId: z.string().min(1),
+                config: z.object({ enabled: z.boolean().optional() }).optional(),
+              }),
+            )
+            .optional(),
           modelRules: z
             .array(
               z.object({
@@ -148,6 +167,33 @@ const builtinProviderConfigSchema = z.object({
                           })
                           .optional(),
                       })
+                      .optional(),
+                  })
+                  .optional(),
+              }),
+            )
+            .optional(),
+        })
+        .optional(),
+    })
+    .optional(),
+});
+
+const personalProviderConfigSchema = z.object({
+  config: z
+    .object({
+      providerConfigRules: z
+        .object({
+          providerRules: z
+            .array(
+              z.object({
+                providerId: z.string().min(1),
+                templateId: z.string().min(1).optional(),
+                config: z
+                  .object({
+                    builtinModelIds: z.array(z.string().min(1)).optional(),
+                    access: z
+                      .object({ type: z.string().min(1), apiKey: z.string().nullish() })
                       .optional(),
                   })
                   .optional(),
@@ -248,6 +294,14 @@ const FAMILY_DEFAULT_ACCOUNT_PROVIDER_ID: Record<CodingPlanFamily, string> = {
   zai: "account:zai-individual-coding-plan",
   bigmodel: "account:bigmodel-individual-coding-plan",
 };
+
+export function readPersonalProviderConfigFile(filePath: string): unknown {
+  try {
+    return JSON.parse(readFileSync(filePath, "utf8"));
+  } catch {
+    return null;
+  }
+}
 
 export type AccountProviderAuth =
   | { type: "api-key"; apiKey: string }
@@ -583,34 +637,80 @@ function matchesModelRule(pattern: string, modelId: string): boolean {
   }
 }
 
+function personalCodingPlanApiKeyRules(personalRaw: unknown) {
+  const parsed = personalProviderConfigSchema.safeParse(personalRaw);
+  if (!parsed.success) {
+    return [];
+  }
+  return (parsed.data.config?.providerConfigRules?.providerRules ?? []).filter(
+    (rule) => rule.config?.access?.type === "zhipu-coding-plan-api-key",
+  );
+}
+
+export function findPersonalCodingPlanApiKey(
+  personalRaw: unknown,
+  templateId: string,
+): { providerId: string; apiKey: string } | null {
+  for (const rule of personalCodingPlanApiKeyRules(personalRaw)) {
+    const apiKey = rule.config?.access?.apiKey?.trim();
+    if (rule.templateId === templateId && apiKey) {
+      return { providerId: rule.providerId, apiKey };
+    }
+  }
+  return null;
+}
+
 export function resolveBuiltinModelCatalog(
   builtinRaw: unknown,
   entitledFamilies: ReadonlySet<CodingPlanFamily>,
+  personalRaw: unknown = null,
 ): BuiltinModelEntry[] {
   const parsed = builtinProviderConfigSchema.safeParse(builtinRaw);
   if (!parsed.success) {
     return [];
   }
 
-  const providerRules =
-    parsed.data.config?.providerConfigRules?.providerRules?.filter(
-      (rule) => rule.config?.access?.type === "zhipu-account",
-    ) ?? [];
-  if (providerRules.length === 0) {
-    return [];
-  }
+  const entitledRules = (parsed.data.config?.providerConfigRules?.providerRules ?? [])
+    .filter((rule) => {
+      const family = familyForProviderId(rule.providerId);
+      return (
+        rule.config?.access?.type === "zhipu-account" &&
+        family !== null &&
+        entitledFamilies.has(family)
+      );
+    })
+    .map((rule) => ({
+      providerId: rule.providerId,
+      modelIds: rule.config?.builtinModelIds ?? [],
+    }));
 
-  const entitledRules = providerRules.filter((rule) => {
-    const family = familyForProviderId(rule.providerId);
-    return family !== null && entitledFamilies.has(family);
+  // ZCode layers a personal provider rule over its template, and templateModelRules disable models.
+  const templates = parsed.data.config?.providerConfigRules?.templateRules ?? [];
+  const templateModelRules = parsed.data.config?.modelConfigRules?.templateModelRules ?? [];
+  const apiKeyRules = personalCodingPlanApiKeyRules(personalRaw).map((rule) => {
+    const template = templates.find(({ templateId }) => templateId === rule.templateId);
+    const modelIds = rule.config?.builtinModelIds ?? template?.config?.builtinModelIds ?? [];
+    return {
+      providerId: rule.providerId,
+      modelIds: modelIds.filter(
+        (modelId) =>
+          !templateModelRules.some(
+            (modelRule) =>
+              modelRule.templateId === rule.templateId &&
+              modelRule.modelId === modelId &&
+              modelRule.config?.enabled === false,
+          ),
+      ),
+    };
   });
+
   const modelRules = parsed.data.config?.modelConfigRules?.modelRules ?? [];
 
   const seenModels = new Set<string>();
   const entries: BuiltinModelEntry[] = [];
 
-  for (const providerRule of entitledRules) {
-    for (const modelId of providerRule.config?.builtinModelIds ?? []) {
+  for (const providerRule of [...entitledRules, ...apiKeyRules]) {
+    for (const modelId of providerRule.modelIds) {
       if (seenModels.has(modelId)) {
         continue;
       }
