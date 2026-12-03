@@ -39,6 +39,7 @@ export interface V4SessionProjection {
   applyWireFrame(rawFrame: unknown): ProviderEvent[];
   getState(): V4SessionProjectionState;
   getPermissionRequest(permissionId: string): ProviderPermissionRequest | undefined;
+  getMcpPermissionTool(request: ProviderPermissionRequest): V4ToolCallRow["display"];
 }
 
 function isRunningPhase(phase: V4SessionPhase | null): boolean {
@@ -447,6 +448,24 @@ export function createV4SessionProjection(
       return { logEpoch, seq, revision, phase, activeTurnId, config };
     },
 
+    getMcpPermissionTool(request) {
+      if (request.kind !== "tool") {
+        return undefined;
+      }
+      for (const row of rows.values()) {
+        if (
+          row.kind === "toolCall" &&
+          "toolCallId" in row &&
+          row.toolCallId === request.metadata?.toolCallId &&
+          row.toolName === request.name &&
+          row.approvalInteractionId === request.id &&
+          row.status === "pendingApproval"
+        ) {
+          return row.display;
+        }
+      }
+      return undefined;
+    },
     getPermissionRequest(permissionId) {
       return pendingPermissions.get(permissionId);
     },

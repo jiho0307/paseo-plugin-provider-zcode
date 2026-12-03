@@ -6,6 +6,7 @@ import {
   type ProviderConnection,
   type ProviderEvent,
   type ProviderInput,
+  type ProviderPermissionResponse,
 } from "@getpaseo/plugin/server/provider";
 import { z } from "zod";
 import type { ZCodeMcpConfig } from "../mcp-servers";
@@ -22,6 +23,14 @@ const frameTopicSchema = z.object({
   topic: z.string().min(1),
   subscriptionId: z.string().min(1),
 });
+
+const acceptedCommandSchema = z
+  .object({ status: z.string(), message: z.string().optional() })
+  .superRefine(({ status, message }, context) => {
+    if (status !== "accepted") {
+      context.addIssue({ code: "custom", message: message ?? `ZCode command returned ${status}` });
+    }
+  });
 
 export class ProviderConnectionClosedError extends Error {
   constructor() {
@@ -80,6 +89,34 @@ export function createConnection(
     }
   }
 
+  async function applyPendingTitle(session: ActiveSession, title: string): Promise<void> {
+    try {
+      await transport.request(
+        "v4/command",
+        {
+          commandId: randomUUID(),
+          clientId,
+          sessionId: session.zcodeSessionId,
+          type: "renameSession",
+          payload: { title },
+          issuedAt: Date.now(),
+        },
+        { resultSchema: acceptedCommandSchema, timeoutMs: 10_000 },
+      );
+    } catch (error) {
+      emit({
+        type: "session.notice",
+        sessionId: session.paseoSessionId,
+        notice: {
+          id: "zcode-session-title",
+          severity: "warning",
+          title: "Failed to set ZCode session title",
+          description: error instanceof Error ? error.message : String(error),
+        },
+      });
+    }
+  }
+
   function emit(event: ProviderEvent): void {
     if (event.type === "session.turn" && event.state !== "started") {
       releaseStagedImages(event.turnId);
@@ -87,6 +124,24 @@ export function createConnection(
       releaseStagedImages(event.clientMessageId);
     }
     if (closed) {
+      return;
+    }
+    if (event.type === "timeline.item" && event.item.type === "user_message") {
+      const session = sessions.get(event.sessionId);
+      if (session?.pendingTitle !== undefined) {
+        // ZCode cannot rename a draft until it has persisted the first user input.
+        const title = session.pendingTitle;
+        delete session.pendingTitle;
+        void applyPendingTitle(session, title);
+      }
+    }
+    if (event.type === "session.permission" && autoApprove(event)) {
+      return;
+    }
+    if (
+      event.type === "session.permission_resolved" &&
+      sessions.get(event.sessionId)?.autoApprovedPermissions.delete(event.permissionId)
+    ) {
       return;
     }
     for (const listener of Array.from(listeners)) {
@@ -205,6 +260,62 @@ export function createConnection(
     }
   }
 
+  async function resolvePermission(
+    session: ActiveSession,
+    permissionId: string,
+    response: ProviderPermissionResponse,
+  ): Promise<void> {
+    const request = session.projection.getPermissionRequest(permissionId);
+    const payload = mapPermissionResponseToV4Answer(permissionId, request, response);
+    await transport.request(
+      "v4/command",
+      {
+        commandId: randomUUID(),
+        clientId,
+        sessionId: session.zcodeSessionId,
+        type: "resolveInteraction",
+        payload,
+        issuedAt: Date.now(),
+      },
+      { resultSchema: acceptedCommandSchema, timeoutMs: 10_000 },
+    );
+  }
+
+  function autoApprove(event: Extract<ProviderEvent, { type: "session.permission" }>): boolean {
+    const session = sessions.get(event.sessionId);
+    const request = event.request;
+    if (!session?.toolPolicy || !request.actions?.some(({ id }) => id === "allowOnce")) {
+      return false;
+    }
+    const tool = session.projection.getMcpPermissionTool(request);
+    if (
+      !tool ||
+      !session.toolPolicy.preapproved.some(
+        (grant) =>
+          grant.kind === "mcp" && grant.server === tool.serverName && grant.tool === tool.toolName,
+      )
+    ) {
+      return false;
+    }
+    session.autoApprovedPermissions.add(request.id);
+    void resolvePermission(session, request.id, {
+      behavior: "allow",
+      selectedActionId: "allowOnce",
+    }).catch(() => {
+      if (
+        session.autoApprovedPermissions.delete(request.id) &&
+        session.projection.getPermissionRequest(request.id) &&
+        sessions.get(event.sessionId) === session &&
+        !closed
+      ) {
+        for (const listener of Array.from(listeners)) {
+          listener(event);
+        }
+      }
+    });
+    return true;
+  }
+
   async function handleSessionPermission(
     input: Extract<ProviderInput, { type: "session.permission" }>,
   ): Promise<void> {
@@ -212,23 +323,8 @@ export function createConnection(
     if (!session) {
       return;
     }
-
-    const request = session.projection.getPermissionRequest(input.permissionId);
-    const payload = mapPermissionResponseToV4Answer(input.permissionId, request, input.response);
-
     try {
-      await transport.request(
-        "v4/command",
-        {
-          commandId: randomUUID(),
-          clientId,
-          sessionId: session.zcodeSessionId,
-          type: "resolveInteraction",
-          payload,
-          issuedAt: Date.now(),
-        },
-        { timeoutMs: 10_000 },
-      );
+      await resolvePermission(session, input.permissionId, input.response);
     } catch (error) {
       emit({
         type: "session.notice",

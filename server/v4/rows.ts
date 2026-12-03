@@ -47,6 +47,14 @@ const toolCallRowSchema = z.object({
   output: z.unknown().optional(),
   error: z.object({ code: z.string(), message: z.string() }).optional(),
   approvalInteractionId: z.string().optional(),
+  display: z
+    .object({
+      kind: z.literal("mcp_tool"),
+      serverName: z.string().min(1),
+      toolName: z.string().min(1),
+    })
+    .optional()
+    .catch(undefined),
   backgrounded: z.literal(true).optional(),
   workId: z.string().optional(),
 });

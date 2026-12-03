@@ -21,6 +21,7 @@ function createFakeZCodeTransport(initialFrame?: ZCodeNotification) {
   const notificationListeners: Array<(notification: ZCodeNotification) => void> = [];
   const closeListeners: Array<(error?: Error) => void> = [];
   let closed = false;
+  let permissionAck: unknown = { status: "accepted" };
   let promptAck: unknown = { status: "accepted", commandId: "cmd-next" };
 
   const transport: ZCodeTransport = {
@@ -44,6 +45,8 @@ function createFakeZCodeTransport(initialFrame?: ZCodeNotification) {
           };
         } else if (type === "sendText") {
           result = promptAck;
+        } else if (type === "resolveInteraction") {
+          result = permissionAck;
         } else {
           result = { status: "accepted", commandId: "cmd-next" };
         }
@@ -114,6 +117,9 @@ function createFakeZCodeTransport(initialFrame?: ZCodeNotification) {
     emitNotification,
     setPromptAck(ack: unknown) {
       promptAck = ack;
+    },
+    setPermissionAck(ack: unknown) {
+      permissionAck = ack;
     },
     isClosed: () => closed,
     emitClose(error?: Error) {
@@ -434,12 +440,7 @@ describe("createZCodeNativeProvider", () => {
     await connection.close();
   });
 
-  function snapshotFrame(
-    seq: number,
-    phase: string,
-    turnState: string,
-    commandId = "img-1",
-  ): ZCodeNotification {
+  function snapshotFrame(seq: number, phase: string, turnState: string, commandId = "img-1") {
     return {
       method: "v4/conversation/frame",
       params: {
@@ -477,6 +478,191 @@ describe("createZCodeNativeProvider", () => {
       },
     };
   }
+
+  function settingsFrame(seq: number, ...deltas: unknown[]): ZCodeNotification {
+    const snapshot = snapshotFrame(seq, "draft", "running");
+    return {
+      ...snapshot,
+      params: {
+        ...snapshot.params,
+        deliveryKind: "online",
+        frame: {
+          ...snapshot.params.frame,
+          payload: { kind: "deltas", deltas },
+        },
+      },
+    };
+  }
+
+  async function openConfiguredSession(config: ProviderSessionConfig, resume = false) {
+    const fake = createFakeZCodeTransport(snapshotFrame(1, "draft", "running"));
+    const provider = createZCodeNativeProvider({
+      createTransport: () => fake.transport,
+      prepareTransport: async () => {},
+      resolveCatalog: () => ({ models: [], modes: [] }),
+    });
+    const connection = await provider.connect({
+      versions: [1],
+      capabilities: ["permission", "permission.tool_policy", "session.persistence"],
+      launch: { command: DEFAULT_ZCODE_COMMAND[0], args: [], env: {} },
+    });
+    const events: ProviderEvent[] = [];
+    connection.onEvent((event) => events.push(event));
+    await connection.send({
+      type: "session.open",
+      requestId: "open",
+      sessionId: "paseo-1",
+      config,
+      ...(resume ? { persistence: { version: 1, data: { zcodeSessionId: "zcode-sess-1" } } } : {}),
+      history: "replay",
+    });
+    await flushMicrotasks();
+    return { fake, connection, events };
+  }
+
+  it.each([false, true])(
+    "applies an initial title once and preserves resumed titles (resume=%s)",
+    async (resume) => {
+      const { fake, connection } = await openConfiguredSession(
+        {
+          ...DEFAULT_SESSION_CONFIG,
+          title: "Paseo title",
+        },
+        resume,
+      );
+      const renameCalls = () =>
+        fake.calls.filter(
+          ({ params }) =>
+            typeof params === "object" &&
+            params !== null &&
+            "type" in params &&
+            params.type === "renameSession",
+        );
+      expect(renameCalls()).toEqual([]);
+      fake.emitNotification(
+        settingsFrame(2, {
+          op: "row.appended",
+          row: { kind: "userInput", rowId: 1, text: "Hello", origin: "realUser" },
+        }),
+      );
+      fake.emitNotification(
+        settingsFrame(3, {
+          op: "row.appended",
+          row: { kind: "userInput", rowId: 2, text: "Again", origin: "realUser" },
+        }),
+      );
+      await flushMicrotasks();
+      expect(renameCalls()).toEqual(
+        resume
+          ? []
+          : [
+              {
+                method: "v4/command",
+                params: expect.objectContaining({
+                  sessionId: "zcode-sess-1",
+                  type: "renameSession",
+                  payload: { title: "Paseo title" },
+                }),
+              },
+            ],
+      );
+      await connection.close();
+    },
+  );
+
+  it.each([
+    ["probe.server", "read.status", "accepted", true, false],
+    ["probe.server", "read.status", "rejected", true, true],
+    ["probe_server", "read.status", "accepted", false, true],
+    ["probe.server", "read_status", "accepted", false, true],
+    [undefined, undefined, "accepted", false, true],
+  ])(
+    "matches MCP preapproval against the original names (%s, %s, %s)",
+    async (server, tool, status, preapproved, showPermission) => {
+      const { fake, connection, events } = await openConfiguredSession({
+        ...DEFAULT_SESSION_CONFIG,
+        toolPolicy: { preapproved: [{ kind: "mcp", server: "probe.server", tool: "read.status" }] },
+      });
+      expect(connection.capabilities).toContain("permission.tool_policy");
+      fake.setPermissionAck({ status });
+      const toolName = "mcp__probe_server__read_status";
+      const interaction = {
+        interactionId: "perm-1",
+        kind: "permission",
+        payload: {
+          kind: "permission",
+          toolCallId: "call-1",
+          toolName,
+          summary: "Approve the MCP call",
+          options: [
+            { optionId: "allowAlways", label: "Always" },
+            { optionId: "allowOnce", label: "Once" },
+          ],
+        },
+      };
+      fake.emitNotification(
+        settingsFrame(
+          2,
+          {
+            op: "row.upserted",
+            row: {
+              kind: "toolCall",
+              rowId: 1,
+              toolCallId: "call-1",
+              toolName,
+              status: "pendingApproval",
+              approvalInteractionId: "perm-1",
+              display:
+                server === undefined
+                  ? undefined
+                  : { kind: "mcp_tool", serverName: server, toolName: tool },
+            },
+          },
+          { op: "state.updated", patch: { pendingInteractions: [interaction] } },
+        ),
+      );
+      fake.emitNotification(
+        settingsFrame(3, { op: "state.updated", patch: { pendingInteractions: [interaction] } }),
+      );
+      await flushMicrotasks();
+      fake.emitNotification(
+        settingsFrame(4, { op: "state.updated", patch: { pendingInteractions: [] } }),
+      );
+      expect(
+        fake.calls.filter(
+          ({ params }) =>
+            typeof params === "object" &&
+            params !== null &&
+            "type" in params &&
+            params.type === "resolveInteraction",
+        ),
+      ).toEqual(
+        preapproved
+          ? [
+              {
+                method: "v4/command",
+                params: expect.objectContaining({
+                  sessionId: "zcode-sess-1",
+                  type: "resolveInteraction",
+                  payload: {
+                    interactionId: "perm-1",
+                    answer: { action: "accept", optionId: "allowOnce" },
+                  },
+                }),
+              },
+            ]
+          : [],
+      );
+      expect(
+        events
+          .filter(
+            ({ type }) => type === "session.permission" || type === "session.permission_resolved",
+          )
+          .map(({ type }) => type),
+      ).toEqual(showPermission ? ["session.permission", "session.permission_resolved"] : []);
+      await connection.close();
+    },
+  );
 
   async function openImageSession(
     stage: (data: string) => Promise<string> = async () => "/staged/image-1.png",

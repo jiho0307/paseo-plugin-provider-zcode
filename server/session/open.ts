@@ -136,7 +136,8 @@ export async function openSession(
       planEnabled,
     };
 
-    let zcodeSessionId = parsePersistedZCodeSessionId(input.persistence);
+    const persistedSessionId = parsePersistedZCodeSessionId(input.persistence);
+    let zcodeSessionId = persistedSessionId;
     const replayHistory = zcodeSessionId !== null && input.history === "replay";
     let mcpWarnings: string[] = [];
 
@@ -203,6 +204,11 @@ export async function openSession(
       topic,
       subscriptionId,
       projection: createV4SessionProjection(input.sessionId, input.history === "replay"),
+      ...(!persistedSessionId && input.config.title?.trim()
+        ? { pendingTitle: input.config.title }
+        : {}),
+      ...(input.config.toolPolicy ? { toolPolicy: input.config.toolPolicy } : {}),
+      autoApprovedPermissions: new Set(),
       ...(providerId ? { providerId } : {}),
       ...(requestedModelId ? { model: requestedModelId } : {}),
       mode,
