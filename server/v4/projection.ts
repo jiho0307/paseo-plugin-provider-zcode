@@ -1,0 +1,741 @@
+import type {
+  ProviderEvent,
+  ProviderPermissionAction,
+  ProviderPermissionRequest,
+  ProviderPermissionResponse,
+  ProviderTimelineItem,
+  ProviderToolCallDetail,
+} from "@getpaseo/plugin/server/provider";
+import { z } from "zod";
+
+type JsonValue = string | number | boolean | null | JsonValue[] | { [key: string]: JsonValue };
+
+const jsonValueSchema: z.ZodType<JsonValue> = z.lazy(() =>
+  z.union([
+    z.string(),
+    z.number(),
+    z.boolean(),
+    z.null(),
+    z.array(jsonValueSchema),
+    z.record(z.string(), jsonValueSchema),
+  ]),
+);
+
+const sessionPhaseSchema = z.enum([
+  "draft",
+  "prewarming",
+  "running",
+  "completedSuccess",
+  "completedInterrupted",
+  "error",
+]);
+export type V4SessionPhase = z.infer<typeof sessionPhaseSchema>;
+
+const sessionErrorSchema = z.object({
+  code: z.string(),
+  message: z.string(),
+});
+
+const sessionControlSchema = z.object({
+  phase: sessionPhaseSchema,
+  error: sessionErrorSchema.nullable().optional(),
+});
+
+const permissionOptionSchema = z.object({
+  optionId: z.string(),
+  label: z.string(),
+  kind: z.string().optional(),
+});
+
+const permissionPayloadSchema = z.object({
+  kind: z.literal("permission"),
+  toolCallId: z.string(),
+  toolName: z.string(),
+  summary: z.string(),
+  detail: z.unknown().optional(),
+  options: z.array(permissionOptionSchema),
+});
+
+const pendingInteractionSchema = z.object({
+  interactionId: z.string(),
+  kind: z.string(),
+  payload: z.unknown(),
+});
+
+const userInputRowSchema = z.object({
+  rowId: z.number(),
+  kind: z.literal("userInput"),
+  text: z.string(),
+  origin: z.string().optional(),
+  sourceCommandId: z.string().optional(),
+});
+
+const assistantTextRowSchema = z.object({
+  rowId: z.number(),
+  kind: z.literal("assistantText"),
+  text: z.string(),
+  state: z.enum(["streaming", "complete", "interrupted", "failed"]).optional(),
+});
+
+const reasoningRowSchema = z.object({
+  rowId: z.number(),
+  kind: z.literal("reasoning"),
+  text: z.string(),
+  state: z.enum(["streaming", "complete", "interrupted"]).optional(),
+});
+
+const toolCallRowSchema = z.object({
+  rowId: z.number(),
+  kind: z.literal("toolCall"),
+  toolCallId: z.string(),
+  toolName: z.string(),
+  status: z.enum(["inputStreaming", "pendingApproval", "running", "success", "error", "cancelled"]),
+  inputText: z.string().optional(),
+  input: z.unknown().optional(),
+  output: z.unknown().optional(),
+  error: z.object({ code: z.string(), message: z.string() }).optional(),
+  approvalInteractionId: z.string().optional(),
+  backgrounded: z.literal(true).optional(),
+  workId: z.string().optional(),
+});
+
+const unknownRowSchema = z.object({
+  rowId: z.number(),
+  kind: z.string(),
+});
+
+const conversationRowSchema = z.union([
+  userInputRowSchema,
+  assistantTextRowSchema,
+  reasoningRowSchema,
+  toolCallRowSchema,
+  unknownRowSchema,
+]);
+type V4Row = z.infer<typeof conversationRowSchema>;
+type V4ToolCallRow = z.infer<typeof toolCallRowSchema>;
+
+const conversationSnapshotSchema = z.object({
+  protocolVersion: z.literal(1),
+  sessionId: z.string(),
+  logEpoch: z.string(),
+  seq: z.number(),
+  revision: z.number(),
+  control: sessionControlSchema,
+  pendingInteractions: z.array(pendingInteractionSchema).default([]),
+  rows: z.object({
+    window: z.array(conversationRowSchema),
+  }),
+});
+
+const statePatchSchema = z.object({
+  revision: z.number().optional(),
+  control: sessionControlSchema.optional(),
+  pendingInteractions: z.array(pendingInteractionSchema).optional(),
+});
+
+const conversationDeltaSchema = z.union([
+  z.object({ op: z.literal("row.appended"), row: conversationRowSchema }),
+  z.object({ op: z.literal("row.upserted"), row: conversationRowSchema }),
+  z.object({ op: z.literal("row.removed"), fromRowId: z.number() }),
+  z.object({
+    op: z.literal("row.delta"),
+    rowId: z.number(),
+    path: z.string(),
+    append: z.string(),
+  }),
+  z.object({ op: z.literal("state.updated"), patch: statePatchSchema }),
+  z.object({ op: z.string() }),
+]);
+
+const logicalConversationFrameSchema = z.object({
+  topic: z.string(),
+  subscriptionId: z.string(),
+  fromSeq: z.number(),
+  toSeq: z.number(),
+  sentAt: z.number(),
+  payload: z.discriminatedUnion("kind", [
+    z.object({ kind: z.literal("snapshot"), snapshot: conversationSnapshotSchema }),
+    z.object({ kind: z.literal("deltas"), deltas: z.array(conversationDeltaSchema) }),
+  ]),
+});
+type LogicalConversationFrame = z.infer<typeof logicalConversationFrameSchema>;
+
+export const v4ConversationWireFrameSchema = z.discriminatedUnion("kind", [
+  z.object({
+    wireVersion: z.number(),
+    kind: z.literal("complete"),
+    deliveryKind: z.enum(["initial", "online", "recovery"]),
+    logicalFrameId: z.string(),
+    logicalFrameOrdinal: z.number(),
+    topic: z.string(),
+    subscriptionId: z.string(),
+    frame: logicalConversationFrameSchema,
+  }),
+  z.object({
+    wireVersion: z.number(),
+    kind: z.literal("fragment"),
+    deliveryKind: z.enum(["initial", "online", "recovery"]),
+    logicalFrameId: z.string(),
+    logicalFrameOrdinal: z.number(),
+    topic: z.string(),
+    subscriptionId: z.string(),
+    fragmentIndex: z.number().int().nonnegative(),
+    fragmentCount: z.number().int().positive(),
+    dataBase64: z.string(),
+  }),
+]);
+export type V4ConversationWireFrame = z.infer<typeof v4ConversationWireFrameSchema>;
+
+export interface V4SessionProjectionState {
+  logEpoch: string | null;
+  seq: number;
+  revision: number;
+  phase: V4SessionPhase | null;
+  activeTurnId: string | null;
+}
+
+export interface V4SessionProjection {
+  applyWireFrame(rawFrame: unknown): ProviderEvent[];
+  getState(): V4SessionProjectionState;
+  getPermissionActions(permissionId: string): readonly ProviderPermissionAction[] | undefined;
+}
+
+function toJsonValue(value: unknown): JsonValue {
+  const parsed = jsonValueSchema.safeParse(value);
+  if (parsed.success) {
+    return parsed.data;
+  }
+  try {
+    const serialized = JSON.parse(JSON.stringify(value));
+    const reParsed = jsonValueSchema.safeParse(serialized);
+    return reParsed.success ? reParsed.data : null;
+  } catch {
+    return null;
+  }
+}
+
+function toJsonRecord(value: unknown): Record<string, JsonValue> | undefined {
+  const json = toJsonValue(value);
+  if (json !== null && typeof json === "object" && !Array.isArray(json)) {
+    return json;
+  }
+  return undefined;
+}
+
+function extractStringField(
+  record: Record<string, JsonValue> | undefined,
+  key: string,
+): string | undefined {
+  const value = record?.[key];
+  return typeof value === "string" ? value : undefined;
+}
+
+function extractNumberField(
+  record: Record<string, JsonValue> | undefined,
+  key: string,
+): number | undefined {
+  const value = record?.[key];
+  return typeof value === "number" ? value : undefined;
+}
+
+function mapToolDetail(row: V4ToolCallRow): ProviderToolCallDetail {
+  const inputRecord = toJsonRecord(row.input);
+  const outputRecord = toJsonRecord(row.output);
+  const outputText =
+    typeof row.output === "string"
+      ? row.output
+      : (extractStringField(outputRecord, "text") ?? extractStringField(outputRecord, "content"));
+
+  const tool = row.toolName.toLowerCase();
+  if (tool === "bash" || tool === "shell") {
+    const command = extractStringField(inputRecord, "command") ?? row.inputText ?? "";
+    const cwd = extractStringField(inputRecord, "cwd");
+    const exitCode = extractNumberField(outputRecord, "exitCode");
+    return {
+      type: "shell",
+      command,
+      ...(cwd !== undefined ? { cwd } : {}),
+      ...(outputText !== undefined ? { output: outputText } : {}),
+      ...(exitCode !== undefined ? { exitCode } : {}),
+    };
+  }
+
+  if (tool === "read" || tool === "read_file") {
+    const filePath =
+      extractStringField(inputRecord, "file_path") ??
+      extractStringField(inputRecord, "filePath") ??
+      extractStringField(inputRecord, "path") ??
+      "";
+    return {
+      type: "read",
+      filePath,
+      ...(outputText !== undefined ? { content: outputText } : {}),
+    };
+  }
+
+  if (tool === "edit" || tool === "edit_file") {
+    const filePath =
+      extractStringField(inputRecord, "file_path") ??
+      extractStringField(inputRecord, "filePath") ??
+      extractStringField(inputRecord, "path") ??
+      "";
+    const oldString = extractStringField(inputRecord, "old_string");
+    const newString = extractStringField(inputRecord, "new_string");
+    return {
+      type: "edit",
+      filePath,
+      ...(oldString !== undefined ? { oldString } : {}),
+      ...(newString !== undefined ? { newString } : {}),
+    };
+  }
+
+  if (tool === "write" || tool === "write_file") {
+    const filePath =
+      extractStringField(inputRecord, "file_path") ??
+      extractStringField(inputRecord, "filePath") ??
+      extractStringField(inputRecord, "path") ??
+      "";
+    const content = extractStringField(inputRecord, "content");
+    return {
+      type: "write",
+      filePath,
+      ...(content !== undefined ? { content } : {}),
+    };
+  }
+
+  if (tool === "grep" || tool === "glob" || tool === "search" || tool === "websearch") {
+    const query =
+      extractStringField(inputRecord, "pattern") ??
+      extractStringField(inputRecord, "query") ??
+      row.inputText ??
+      "";
+    return {
+      type: "search",
+      query,
+      ...(outputText !== undefined ? { content: outputText } : {}),
+    };
+  }
+
+  if (tool === "webfetch" || tool === "fetch") {
+    const url = extractStringField(inputRecord, "url") ?? "";
+    const prompt = extractStringField(inputRecord, "prompt");
+    return {
+      type: "fetch",
+      url,
+      ...(prompt !== undefined ? { prompt } : {}),
+      ...(outputText !== undefined ? { result: outputText } : {}),
+    };
+  }
+
+  return {
+    type: "unknown",
+    input: toJsonValue(row.input ?? row.inputText ?? null),
+    output: toJsonValue(row.output ?? null),
+  };
+}
+
+function mapToolMetadata(row: V4ToolCallRow): Record<string, JsonValue> | undefined {
+  const metadata: Record<string, JsonValue> = {
+    zcodeStatus: row.status,
+  };
+  if (row.approvalInteractionId) {
+    metadata.approvalInteractionId = row.approvalInteractionId;
+  }
+  if (row.backgrounded) {
+    metadata.backgrounded = true;
+  }
+  if (row.workId) {
+    metadata.workId = row.workId;
+  }
+  return metadata;
+}
+
+function rowToTimelineItem(row: V4Row): ProviderTimelineItem | null {
+  const id = `zcode-row-${row.rowId}`;
+
+  if (row.kind === "userInput" && "text" in row) {
+    return {
+      id,
+      type: "user_message",
+      text: row.text,
+    };
+  }
+
+  if (row.kind === "assistantText" && "text" in row) {
+    return {
+      id,
+      type: "assistant_message",
+      text: row.text,
+    };
+  }
+
+  if (row.kind === "reasoning" && "text" in row) {
+    return {
+      id,
+      type: "reasoning",
+      text: row.text,
+    };
+  }
+
+  if (row.kind === "toolCall" && "toolCallId" in row) {
+    const detail = mapToolDetail(row);
+    const metadata = mapToolMetadata(row);
+
+    if (row.status === "error") {
+      return {
+        id,
+        type: "tool_call",
+        callId: row.toolCallId,
+        name: row.toolName,
+        status: "failed",
+        error: toJsonValue(row.error ?? { message: "Tool execution failed" }),
+        detail,
+        metadata,
+      };
+    }
+
+    const status =
+      row.status === "success" ? "completed" : row.status === "cancelled" ? "canceled" : "running";
+
+    return {
+      id,
+      type: "tool_call",
+      callId: row.toolCallId,
+      name: row.toolName,
+      status,
+      error: null,
+      detail,
+      metadata,
+    };
+  }
+
+  return null;
+}
+
+function isRejectOption(option: { optionId: string; kind?: string }): boolean {
+  const kind = option.kind?.toLowerCase() ?? "";
+  const id = option.optionId.toLowerCase();
+  return (
+    kind.includes("reject") || kind.includes("deny") || id.includes("reject") || id.includes("deny")
+  );
+}
+
+function mapPermissionInteraction(
+  interaction: z.infer<typeof pendingInteractionSchema>,
+): ProviderPermissionRequest | null {
+  const parsed = permissionPayloadSchema.safeParse(interaction.payload);
+  if (!parsed.success) {
+    return null;
+  }
+
+  const actions: ProviderPermissionAction[] = parsed.data.options.map((option) => {
+    const deny = isRejectOption(option);
+    return {
+      id: option.optionId,
+      label: option.label,
+      behavior: deny ? "deny" : "allow",
+      variant: deny ? "danger" : "primary",
+    };
+  });
+
+  const input = toJsonRecord(parsed.data.detail);
+  return {
+    id: interaction.interactionId,
+    name: parsed.data.toolName,
+    kind: "tool",
+    title: parsed.data.summary,
+    ...(input ? { input } : {}),
+    ...(actions.length > 0 ? { actions } : {}),
+    metadata: { toolCallId: parsed.data.toolCallId },
+  };
+}
+
+function isRunningPhase(phase: V4SessionPhase | null): boolean {
+  return phase === "running" || phase === "prewarming";
+}
+
+export function createV4SessionProjection(paseoSessionId: string): V4SessionProjection {
+  let logEpoch: string | null = null;
+  let seq = 0;
+  let revision = 0;
+  let phase: V4SessionPhase | null = null;
+  let activeTurnId: string | null = null;
+  let turnCounter = 0;
+
+  const rows = new Map<number, V4Row>();
+  const pendingPermissions = new Map<string, ProviderPermissionRequest>();
+  const fragments = new Map<string, Map<number, string>>();
+
+  function emitPhaseTransition(
+    nextControl: z.infer<typeof sessionControlSchema>,
+    events: ProviderEvent[],
+  ): void {
+    const prevPhase = phase;
+    phase = nextControl.phase;
+
+    if (!isRunningPhase(prevPhase) && isRunningPhase(nextControl.phase)) {
+      turnCounter += 1;
+      activeTurnId = `zcode-turn-${turnCounter}`;
+      events.push({
+        type: "session.turn",
+        sessionId: paseoSessionId,
+        turnId: activeTurnId,
+        state: "started",
+      });
+      return;
+    }
+
+    if (activeTurnId && !isRunningPhase(nextControl.phase)) {
+      const finishedTurnId = activeTurnId;
+      activeTurnId = null;
+      if (nextControl.phase === "completedSuccess") {
+        events.push({
+          type: "session.turn",
+          sessionId: paseoSessionId,
+          turnId: finishedTurnId,
+          state: "completed",
+        });
+      } else if (nextControl.phase === "completedInterrupted") {
+        events.push({
+          type: "session.turn",
+          sessionId: paseoSessionId,
+          turnId: finishedTurnId,
+          state: "canceled",
+        });
+      } else if (nextControl.phase === "error") {
+        events.push({
+          type: "session.turn",
+          sessionId: paseoSessionId,
+          turnId: finishedTurnId,
+          state: "failed",
+          error: {
+            code: nextControl.error?.code,
+            message: nextControl.error?.message ?? "ZCode turn failed",
+          },
+        });
+      }
+    }
+  }
+
+  function syncPendingInteractions(
+    nextInteractions: readonly z.infer<typeof pendingInteractionSchema>[],
+    events: ProviderEvent[],
+  ): void {
+    const nextIds = new Set<string>();
+
+    for (const interaction of nextInteractions) {
+      const mapped = mapPermissionInteraction(interaction);
+      if (!mapped) {
+        continue;
+      }
+      nextIds.add(mapped.id);
+      if (!pendingPermissions.has(mapped.id)) {
+        pendingPermissions.set(mapped.id, mapped);
+        events.push({
+          type: "session.permission",
+          sessionId: paseoSessionId,
+          request: mapped,
+        });
+      }
+    }
+
+    for (const existingId of Array.from(pendingPermissions.keys())) {
+      if (!nextIds.has(existingId)) {
+        pendingPermissions.delete(existingId);
+        events.push({
+          type: "session.permission_resolved",
+          sessionId: paseoSessionId,
+          permissionId: existingId,
+        });
+      }
+    }
+  }
+
+  function applyLogicalFrame(frame: LogicalConversationFrame): ProviderEvent[] {
+    const events: ProviderEvent[] = [];
+
+    if (frame.payload.kind === "snapshot") {
+      const snapshot = frame.payload.snapshot;
+      logEpoch = snapshot.logEpoch;
+      seq = snapshot.seq;
+      revision = snapshot.revision;
+      rows.clear();
+
+      emitPhaseTransition(snapshot.control, events);
+
+      for (const row of snapshot.rows.window) {
+        rows.set(row.rowId, row);
+        const item = rowToTimelineItem(row);
+        if (item) {
+          events.push({ type: "timeline.item", sessionId: paseoSessionId, item });
+        }
+      }
+
+      syncPendingInteractions(snapshot.pendingInteractions, events);
+      return events;
+    }
+
+    // Drop duplicate or out-of-order delta frames.
+    if (frame.toSeq <= seq) {
+      return events;
+    }
+    seq = frame.toSeq;
+
+    for (const delta of frame.payload.deltas) {
+      if (delta.op === "row.appended" && "row" in delta) {
+        rows.set(delta.row.rowId, delta.row);
+        const item = rowToTimelineItem(delta.row);
+        if (item) {
+          events.push({ type: "timeline.item", sessionId: paseoSessionId, item });
+        }
+        continue;
+      }
+
+      if (delta.op === "row.upserted" && "row" in delta) {
+        rows.set(delta.row.rowId, delta.row);
+        const item = rowToTimelineItem(delta.row);
+        if (item) {
+          events.push({ type: "timeline.item", sessionId: paseoSessionId, item });
+        }
+        continue;
+      }
+
+      if (delta.op === "row.removed" && "fromRowId" in delta) {
+        for (const rowId of Array.from(rows.keys())) {
+          if (rowId >= delta.fromRowId) {
+            rows.delete(rowId);
+          }
+        }
+        continue;
+      }
+
+      if (delta.op === "row.delta" && "rowId" in delta && "path" in delta && "append" in delta) {
+        const existing = rows.get(delta.rowId);
+        if (!existing) {
+          continue;
+        }
+        if (
+          delta.path === "text" &&
+          (existing.kind === "assistantText" || existing.kind === "reasoning") &&
+          "text" in existing
+        ) {
+          const updated: V4Row = { ...existing, text: existing.text + delta.append };
+          rows.set(delta.rowId, updated);
+          const item = rowToTimelineItem(updated);
+          if (item) {
+            events.push({ type: "timeline.item", sessionId: paseoSessionId, item });
+          }
+        } else if (
+          delta.path === "inputText" &&
+          existing.kind === "toolCall" &&
+          "toolCallId" in existing
+        ) {
+          const updated: V4Row = {
+            ...existing,
+            inputText: (existing.inputText ?? "") + delta.append,
+          };
+          rows.set(delta.rowId, updated);
+        }
+        continue;
+      }
+
+      if (delta.op === "state.updated" && "patch" in delta) {
+        if (delta.patch.revision !== undefined) {
+          revision = delta.patch.revision;
+        }
+        if (delta.patch.pendingInteractions !== undefined) {
+          syncPendingInteractions(delta.patch.pendingInteractions, events);
+        }
+        if (delta.patch.control !== undefined) {
+          emitPhaseTransition(delta.patch.control, events);
+        }
+      }
+    }
+
+    return events;
+  }
+
+  return {
+    applyWireFrame(rawFrame) {
+      const parsed = v4ConversationWireFrameSchema.safeParse(rawFrame);
+      if (!parsed.success) {
+        return [];
+      }
+
+      const wire = parsed.data;
+      if (wire.kind === "complete") {
+        return applyLogicalFrame(wire.frame);
+      }
+
+      let bucket = fragments.get(wire.logicalFrameId);
+      if (!bucket) {
+        bucket = new Map<number, string>();
+        fragments.set(wire.logicalFrameId, bucket);
+      }
+      bucket.set(wire.fragmentIndex, wire.dataBase64);
+      if (bucket.size < wire.fragmentCount) {
+        return [];
+      }
+
+      const chunks: Buffer[] = [];
+      for (let i = 0; i < wire.fragmentCount; i += 1) {
+        const piece = bucket.get(i);
+        if (piece === undefined) {
+          return [];
+        }
+        chunks.push(Buffer.from(piece, "base64"));
+      }
+      fragments.delete(wire.logicalFrameId);
+
+      let decodedJson: unknown;
+      try {
+        decodedJson = JSON.parse(Buffer.concat(chunks).toString("utf8"));
+      } catch {
+        return [];
+      }
+
+      const logical = logicalConversationFrameSchema.safeParse(decodedJson);
+      if (!logical.success) {
+        return [];
+      }
+      return applyLogicalFrame(logical.data);
+    },
+
+    getState() {
+      return { logEpoch, seq, revision, phase, activeTurnId };
+    },
+
+    getPermissionActions(permissionId) {
+      return pendingPermissions.get(permissionId)?.actions;
+    },
+  };
+}
+
+export interface V4ResolveInteractionPayload {
+  interactionId: string;
+  answer: {
+    optionId?: string;
+    freeText?: string;
+    action: "accept" | "decline" | "cancel";
+  };
+}
+
+export function mapPermissionResponseToV4Answer(
+  interactionId: string,
+  actions: readonly ProviderPermissionAction[] | undefined,
+  response: ProviderPermissionResponse,
+): V4ResolveInteractionPayload {
+  const matchingOptionId =
+    response.selectedActionId ??
+    actions?.find((action) => action.behavior === response.behavior)?.id;
+
+  const freeText = response.behavior === "deny" ? response.message : undefined;
+  return {
+    interactionId,
+    answer: {
+      ...(matchingOptionId ? { optionId: matchingOptionId } : {}),
+      ...(freeText ? { freeText } : {}),
+      action: response.behavior === "allow" ? "accept" : "decline",
+    },
+  };
+}
