@@ -329,7 +329,7 @@ function buildProviderConfigState(
   };
 }
 
-function defaultResolveCatalog(launch: ProviderLaunch): ProviderCatalog {
+export function defaultResolveCatalog(launch: ProviderLaunch): ProviderCatalog {
   const effectiveLaunch = withBuiltinProviderConfigEnv(launch);
   const builtinPath =
     effectiveLaunch.env.ZCODE_BUILTIN_PROVIDER_CONFIG_FILE ?? DEFAULT_BUILTIN_PROVIDER_CONFIG_FILE;
