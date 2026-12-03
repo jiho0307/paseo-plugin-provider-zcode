@@ -56,7 +56,7 @@ interface KeyringModule {
 
 const KEYRING_PACKAGE_NAME = ["@napi-rs", "keyring"].join("/");
 const ZCODE_UNPACKED_KEYRING_PATH =
-  "/usr/lib/zcode/app.asar.unpacked/node_modules/@napi-rs/keyring";
+  "/usr/lib/zcode/app.asar.unpacked/node_modules/@napi-rs/keyring-linux-x64-gnu/keyring.linux-x64-gnu.node";
 
 function isKeyringModule(value: unknown): value is KeyringModule {
   return (
@@ -79,8 +79,11 @@ function loadKeyringModule(): KeyringModule | null {
     const localRequire = createRequire(import.meta.url);
     candidates.push(() => localRequire(KEYRING_PACKAGE_NAME));
   }
-  const zcodeRequire = createRequire(`${ZCODE_UNPACKED_KEYRING_PATH}/package.json`);
-  candidates.push(() => zcodeRequire(ZCODE_UNPACKED_KEYRING_PATH));
+  if (process.platform === "linux" && process.arch === "x64") {
+    // Paseo evaluates the bundle without a module URL, and ZCode unpacks only the native binding.
+    const zcodeRequire = createRequire(ZCODE_UNPACKED_KEYRING_PATH);
+    candidates.push(() => zcodeRequire(ZCODE_UNPACKED_KEYRING_PATH));
+  }
 
   for (const load of candidates) {
     try {

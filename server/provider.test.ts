@@ -15,10 +15,11 @@ interface RecordedRpc {
   params: unknown;
 }
 
-function createFakeZCodeTransport() {
+function createFakeZCodeTransport(initialFrame?: ZCodeNotification) {
   const calls: RecordedRpc[] = [];
   const notificationListeners: Array<(notification: ZCodeNotification) => void> = [];
   let closed = false;
+  let promptAck: unknown = { status: "accepted", commandId: "cmd-next" };
 
   const transport: ZCodeTransport = {
     async request(
@@ -39,10 +40,15 @@ function createFakeZCodeTransport() {
             commandId: "cmd-1",
             result: { type: "createSession", sessionId: "zcode-sess-1" },
           };
+        } else if (type === "sendText") {
+          result = promptAck;
         } else {
           result = { status: "accepted", commandId: "cmd-next" };
         }
       } else if (method === "v4/conversation/subscribe") {
+        if (initialFrame) {
+          emitNotification(initialFrame);
+        }
         result = {
           ack: {
             subscriptionId: "sub-1",
@@ -89,6 +95,9 @@ function createFakeZCodeTransport() {
     transport,
     calls,
     emitNotification,
+    setPromptAck(ack: unknown) {
+      promptAck = ack;
+    },
     isClosed: () => closed,
   };
 }
@@ -294,7 +303,10 @@ describe("createZCodeNativeProvider", () => {
               control: { phase: "running" },
               pendingInteractions: [],
               rows: {
-                window: [{ rowId: 1, kind: "assistantText", text: "Hi!", state: "streaming" }],
+                window: [
+                  { rowId: 0, kind: "turnHeader", sourceCommandId: "msg-1", state: "running" },
+                  { rowId: 1, kind: "assistantText", text: "Hi!", state: "streaming" },
+                ],
               },
             },
           },
@@ -312,13 +324,42 @@ describe("createZCodeNativeProvider", () => {
       {
         type: "session.turn",
         sessionId: "paseo-1",
-        turnId: "zcode-turn-1",
+        turnId: "msg-1",
         state: "started",
       },
       {
         type: "timeline.item",
         sessionId: "paseo-1",
         item: { id: "zcode-row-1", type: "assistant_message", text: "Hi!" },
+      },
+    ]);
+
+    events.length = 0;
+    fake.setPromptAck({
+      commandId: "msg-2",
+      status: "failed",
+      reasonCode: "modelUnavailable",
+      message: "Model missing from provider registry",
+    });
+    await connection.send({
+      type: "session.prompt",
+      sessionId: "paseo-1",
+      prompt: {
+        clientMessageId: "msg-2",
+        delivery: "auto",
+        input: { type: "message", content: [{ type: "text", text: "Hello again!" }] },
+      },
+    });
+    await flushMicrotasks();
+    expect(events).toEqual([
+      {
+        type: "session.prompt_result",
+        sessionId: "paseo-1",
+        clientMessageId: "msg-2",
+        result: {
+          type: "failed",
+          error: { code: "modelUnavailable", message: "Model missing from provider registry" },
+        },
       },
     ]);
 
@@ -359,7 +400,41 @@ describe("createZCodeNativeProvider", () => {
   });
 
   it("resumes an existing ZCode session from persistence without calling createSession", async () => {
-    const fake = createFakeZCodeTransport();
+    const fake = createFakeZCodeTransport({
+      method: "v4/conversation/frame",
+      params: {
+        wireVersion: 3,
+        kind: "complete",
+        deliveryKind: "initial",
+        logicalFrameId: "initial",
+        logicalFrameOrdinal: 1,
+        topic: "conversation/zcode-existing-99",
+        subscriptionId: "sub-1",
+        frame: {
+          topic: "conversation/zcode-existing-99",
+          subscriptionId: "sub-1",
+          fromSeq: 0,
+          toSeq: 1,
+          sentAt: 1_700_000_000_000,
+          payload: {
+            kind: "snapshot",
+            snapshot: {
+              protocolVersion: 1,
+              sessionId: "zcode-existing-99",
+              logEpoch: "epoch-1",
+              seq: 1,
+              revision: 1,
+              control: { phase: "completedSuccess" },
+              rows: { window: [] },
+              usage: {
+                contextWindow: { usedTokens: 125, maxTokens: 1_000_000 },
+                cumulative: { inputTokens: 100, outputTokens: 25, cacheReadTokens: 20 },
+              },
+            },
+          },
+        },
+      },
+    });
     const provider = createZCodeNativeProvider({
       createTransport: () => fake.transport,
       prepareTransport: async () => {},
@@ -404,6 +479,8 @@ describe("createZCodeNativeProvider", () => {
       },
     });
 
+    const events: ProviderEvent[] = [];
+    connection.onEvent((event) => events.push(event));
     await connection.send({
       type: "session.open",
       requestId: "req-resume",
@@ -422,6 +499,19 @@ describe("createZCodeNativeProvider", () => {
       topic: "conversation/zcode-existing-99",
       clientMode: "desktop-continuous",
     });
+    expect(events.filter((event) => event.type === "session.usage")).toEqual([
+      {
+        type: "session.usage",
+        sessionId: "paseo-resumed",
+        usage: {
+          inputTokens: 100,
+          outputTokens: 25,
+          cachedInputTokens: 20,
+          contextWindowUsedTokens: 125,
+          contextWindowMaxTokens: 1_000_000,
+        },
+      },
+    ]);
 
     await connection.close();
   });
