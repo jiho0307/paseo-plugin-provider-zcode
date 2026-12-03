@@ -30,6 +30,9 @@ npm install
 paseo plugin install "$PWD"
 ```
 
+Update ZCode using the same method you used to install it. On Arch Linux, update the AUR
+`zcode-bin` package.
+
 Plugins run unsandboxed with the daemon user's access. The plugin reads ZCode's local credential
 and configuration files read-only to authenticate the `app-server` subprocess; it never writes
 them or returns tokens to clients.

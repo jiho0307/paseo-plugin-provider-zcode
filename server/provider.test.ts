@@ -172,6 +172,74 @@ describe("createZCodeNativeProvider", () => {
     expect(provider.label).toBe("ZCode");
     expect(provider.icon).toBe("icon.svg");
     expect(provider.command).toEqual(DEFAULT_ZCODE_COMMAND);
+    expect(provider.docsUrl).toBe(
+      "https://github.com/jiho0307/paseo-plugin-provider-zcode#requirements",
+    );
+  });
+
+  it("reports an unreadable built-in configuration from the effective launch", async () => {
+    const configPath = "/custom/zcode-builtin.json";
+    const provider = createZCodeNativeProvider({
+      async accessBuiltinConfig(path) {
+        expect(path).toBe(configPath);
+        return Promise.reject(new Error("File is unreadable"));
+      },
+    });
+
+    await expect(
+      provider.status?.({
+        launch: {
+          command: DEFAULT_ZCODE_COMMAND[0],
+          args: [],
+          env: { ZCODE_BUILTIN_PROVIDER_CONFIG_FILE: ` ${configPath} ` },
+        },
+      }),
+    ).resolves.toEqual({
+      available: false,
+      diagnostic: `Cannot read ZCode built-in provider configuration: ${configPath}`,
+    });
+  });
+
+  it("inspects the CLI version using the resolved launch and its environment", async () => {
+    const signal = new AbortController().signal;
+    const provider = createZCodeNativeProvider({
+      async runVersionCommand(command, args, options) {
+        expect(command).toBe("/custom/node");
+        expect(args).toEqual(["/custom/zcode.cjs", "--version"]);
+        expect(options).toMatchObject({
+          env: { PATH: "/custom/bin", ZCODE_BUILTIN_PROVIDER_CONFIG_FILE: "/custom/provider.json" },
+          signal,
+        });
+        return { stdout: "0.18.3\n", stderr: "" };
+      },
+    });
+
+    await expect(
+      provider.installation?.inspect?.({
+        launch: {
+          resolved: true,
+          command: "/custom/node",
+          args: ["/custom/zcode.cjs", "app-server", "--stdio"],
+          env: { PATH: "/custom/bin", ZCODE_BUILTIN_PROVIDER_CONFIG_FILE: "/custom/provider.json" },
+        },
+        signal,
+      }),
+    ).resolves.toEqual({ status: "installed", version: "0.18.3" });
+  });
+
+  it("reports an unresolved CLI as not installed", async () => {
+    const provider = createZCodeNativeProvider({
+      async runVersionCommand() {
+        throw new Error("An unresolved CLI cannot be probed");
+      },
+    });
+
+    await expect(
+      provider.installation?.inspect?.({
+        launch: { resolved: false, command: "zcode", args: [], env: {} },
+        signal: new AbortController().signal,
+      }),
+    ).resolves.toEqual({ status: "not_installed" });
   });
 
   it("rejects connect when protocol version 1 is not offered", async () => {

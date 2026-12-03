@@ -1,7 +1,9 @@
 import { randomUUID } from "node:crypto";
-import { mkdir, rm, writeFile } from "node:fs/promises";
+import { constants } from "node:fs";
+import { access, mkdir, rm, writeFile } from "node:fs/promises";
 import { homedir, tmpdir } from "node:os";
 import { basename, join } from "node:path";
+import { execCommand } from "@getpaseo/plugin/server";
 import {
   negotiateProviderCapabilities,
   requireProviderCapabilities,
@@ -171,6 +173,8 @@ class UnavailableZCodeModelError extends Error {
 }
 
 export interface ZCodeNativeProviderDependencies {
+  accessBuiltinConfig?(path: string, mode: number): Promise<void>;
+  runVersionCommand?: typeof execCommand;
   createTransport?(launch: ProviderLaunch): ZCodeTransport;
   prepareTransport?(transport: ZCodeTransport, launch: ProviderLaunch): Promise<void>;
   resolveCatalog?(launch: ProviderLaunch): ProviderCatalog;
@@ -216,12 +220,16 @@ function withBuiltinProviderConfigEnv(launch: ProviderLaunch): ProviderLaunch {
     env: {
       ...launch.env,
       // ZCode uses the supplied builtin path for its revision only when both paths are explicit.
-      ZCODE_BUILTIN_PROVIDER_CONFIG_FILE:
-        launch.env.ZCODE_BUILTIN_PROVIDER_CONFIG_FILE?.trim() ||
-        DEFAULT_BUILTIN_PROVIDER_CONFIG_FILE,
+      ZCODE_BUILTIN_PROVIDER_CONFIG_FILE: builtinProviderConfigPath(launch),
       ZCODE_PERSONAL_PROVIDER_CONFIG_FILE: personalProviderConfigFilePath(launch.env),
     },
   };
+}
+
+function builtinProviderConfigPath(launch: ProviderLaunch): string {
+  return (
+    launch.env.ZCODE_BUILTIN_PROVIDER_CONFIG_FILE?.trim() || DEFAULT_BUILTIN_PROVIDER_CONFIG_FILE
+  );
 }
 
 function defaultCreateTransport(launch: ProviderLaunch): ZCodeTransport {
@@ -248,8 +256,7 @@ async function defaultPrepareTransport(
     resolveProjectToken: (family, options) => tokenResolver.resolve(family, options),
   });
 
-  const builtinPath =
-    effectiveLaunch.env.ZCODE_BUILTIN_PROVIDER_CONFIG_FILE ?? DEFAULT_BUILTIN_PROVIDER_CONFIG_FILE;
+  const builtinPath = builtinProviderConfigPath(launch);
   const builtinRaw = readBuiltinProviderConfigFile(builtinPath);
   const entitledFamilies = detectEntitledCodingPlanFamilies(readStore());
   const accountConfig = buildAccountProviderConfig(builtinRaw, builtinPath, entitledFamilies);
@@ -461,8 +468,7 @@ function parsePlanModeChange(
 
 export function defaultResolveCatalog(launch: ProviderLaunch): ProviderCatalog {
   const effectiveLaunch = withBuiltinProviderConfigEnv(launch);
-  const builtinPath =
-    effectiveLaunch.env.ZCODE_BUILTIN_PROVIDER_CONFIG_FILE ?? DEFAULT_BUILTIN_PROVIDER_CONFIG_FILE;
+  const builtinPath = builtinProviderConfigPath(launch);
   const builtinRaw = readBuiltinProviderConfigFile(builtinPath);
   const credentialsPath = defaultCredentialsFilePath(effectiveLaunch.env);
   const store = readCredentialStore(
@@ -514,6 +520,8 @@ export function defaultResolveCatalog(launch: ProviderLaunch): ProviderCatalog {
 export function createZCodeNativeProvider(
   deps: ZCodeNativeProviderDependencies = {},
 ): ProviderRegistration {
+  const accessBuiltinConfig = deps.accessBuiltinConfig ?? access;
+  const runVersionCommand = deps.runVersionCommand ?? execCommand;
   const createTransport = deps.createTransport ?? defaultCreateTransport;
   const prepareTransport = deps.prepareTransport ?? defaultPrepareTransport;
   const resolveCatalog = deps.resolveCatalog ?? defaultResolveCatalog;
@@ -527,7 +535,38 @@ export function createZCodeNativeProvider(
     label: "ZCode",
     description: "Native ZCode provider connecting directly to ZCode app-server over stdio",
     icon: "icon.svg",
+    docsUrl: "https://github.com/jiho0307/paseo-plugin-provider-zcode#requirements",
     command: DEFAULT_ZCODE_COMMAND,
+    async status({ launch }) {
+      if (!launch) {
+        return { available: false, diagnostic: "No ZCode launch command is configured" };
+      }
+      const path = builtinProviderConfigPath(launch);
+      try {
+        await accessBuiltinConfig(path, constants.R_OK);
+      } catch {
+        return {
+          available: false,
+          diagnostic: `Cannot read ZCode built-in provider configuration: ${path}`,
+        };
+      }
+      return { available: true };
+    },
+    installation: {
+      async inspect({ launch, signal }) {
+        if (!launch?.resolved) {
+          return { status: "not_installed" };
+        }
+        const appServerIndex = launch.args.indexOf("app-server");
+        const args = appServerIndex < 0 ? launch.args : launch.args.slice(0, appServerIndex);
+        const { stdout } = await runVersionCommand(launch.command, [...args, "--version"], {
+          env: withBuiltinProviderConfigEnv(launch).env,
+          signal,
+          timeout: 10_000,
+        });
+        return { status: "installed", version: stdout.trim() || undefined };
+      },
+    },
     async connect(request) {
       if (!request.versions.includes(1)) {
         throw new UnsupportedProviderProtocolError(request.versions);

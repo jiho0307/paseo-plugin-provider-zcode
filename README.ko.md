@@ -30,6 +30,9 @@ npm install
 paseo plugin install "$PWD"
 ```
 
+ZCode는 처음 설치할 때 사용한 방식으로 업데이트합니다. Arch Linux에서는 AUR의 `zcode-bin`
+패키지를 업데이트합니다.
+
 플러그인은 샌드박스 없이 데몬 사용자 권한으로 실행됩니다. 이 플러그인은 `app-server` 하위
 프로세스 인증을 위해 ZCode의 로컬 자격 증명 및 설정 파일을 읽기 전용으로만 읽으며, 해당 파일을
 수정하거나 클라이언트에 토큰을 반환하지 않습니다.
