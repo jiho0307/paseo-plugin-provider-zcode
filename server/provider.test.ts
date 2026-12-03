@@ -536,6 +536,106 @@ describe("createZCodeNativeProvider", () => {
     await connection.close();
   });
 
+  it("renders text-based attachments into sendText payload text", async () => {
+    const { fake, connection } = await openImageSession();
+
+    await connection.send({
+      type: "session.prompt",
+      sessionId: "paseo-1",
+      prompt: {
+        clientMessageId: "att-1",
+        delivery: "auto",
+        input: {
+          type: "message",
+          content: [
+            { type: "text", text: "Please address these." },
+            {
+              type: "forge_change_request",
+              mimeType: "application/paseo-forge-change-request",
+              forge: "gitlab",
+              number: 12,
+              title: "Fix retry",
+              url: "https://gitlab.com/org/repo/-/merge_requests/12",
+              baseRefName: "main",
+              headRefName: "fix/retry",
+            },
+            {
+              type: "github_issue",
+              mimeType: "application/github-issue",
+              number: 34,
+              title: "Retry hangs",
+              url: "https://github.com/org/repo/issues/34",
+            },
+            {
+              type: "review",
+              mimeType: "application/paseo-review",
+              cwd: "/tmp/repo",
+              mode: "uncommitted",
+              comments: [
+                {
+                  filePath: "src/retry.ts",
+                  side: "new",
+                  lineNumber: 10,
+                  body: "Handle timeout here.",
+                  context: {
+                    hunkHeader: "@@ -9,2 +9,2 @@",
+                    targetLine: {
+                      oldLineNumber: null,
+                      newLineNumber: 10,
+                      type: "add",
+                      content: "await retry();",
+                    },
+                    lines: [
+                      {
+                        oldLineNumber: null,
+                        newLineNumber: 10,
+                        type: "add",
+                        content: "await retry();",
+                      },
+                    ],
+                  },
+                },
+              ],
+            },
+          ],
+        },
+      },
+    });
+    await flushMicrotasks();
+
+    expect(fake.calls.at(-1)?.params).toEqual({
+      clientId: expect.any(String),
+      issuedAt: expect.any(Number),
+      sessionId: "zcode-sess-1",
+      type: "sendText",
+      commandId: "att-1",
+      payload: {
+        text: [
+          "Please address these.",
+          [
+            "GitLab MR !12: Fix retry",
+            "https://gitlab.com/org/repo/-/merge_requests/12",
+            "Base: main",
+            "Head: fix/retry",
+          ].join("\n"),
+          ["GitHub Issue #34: Retry hangs", "https://github.com/org/repo/issues/34"].join("\n"),
+          [
+            "Paseo review attachment (uncommitted)",
+            "CWD: /tmp/repo",
+            "",
+            "Comment 1: src/retry.ts:new:10",
+            "Handle timeout here.",
+            "@@ -9,2 +9,2 @@",
+            ">  - 10 +await retry();",
+          ].join("\n"),
+        ].join("\n\n"),
+        mode: "build",
+        planEnabled: false,
+      },
+    });
+    await connection.close();
+  });
+
   it("removes staged images when ZCode rejects the prompt", async () => {
     const { fake, connection, removed } = await openImageSession();
     fake.setPromptAck({ commandId: "img-1", status: "failed", message: "busy" });

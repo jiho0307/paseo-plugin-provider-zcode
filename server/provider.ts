@@ -36,6 +36,7 @@ import {
   resolveAccountProviderAuth,
   resolveBuiltinModelCatalog,
 } from "./auth/runtime-headers";
+import { renderPromptAttachmentAsText } from "./prompt-attachments";
 import {
   createStdioTransport,
   spawnZCodeProcessChannel,
@@ -294,9 +295,7 @@ async function buildPromptInput(
   const parts: string[] = [];
   const attachments: ZCodeAttachmentRef[] = [];
   for (const item of prompt.input.content) {
-    if (item.type === "text") {
-      parts.push(item.text);
-    } else if (item.type === "image") {
+    if (item.type === "image") {
       const path = await stageImage(item.data, item.mimeType);
       attachments.push({
         ref: path,
@@ -311,9 +310,11 @@ async function buildPromptInput(
         mime: item.mimeType,
         bytes: item.size,
       });
+    } else {
+      parts.push(renderPromptAttachmentAsText(item));
     }
   }
-  return { text: parts.join("\n"), attachments };
+  return { text: parts.join("\n\n"), attachments };
 }
 
 function parsePersistedZCodeSessionId(persistence: ProviderPersistence | undefined): string | null {
