@@ -1,4 +1,8 @@
-import type { ProviderEvent, ProviderSessionConfig } from "@getpaseo/plugin/server/provider";
+import type {
+  ProviderEvent,
+  ProviderInput,
+  ProviderSessionConfig,
+} from "@getpaseo/plugin/server/provider";
 import { describe, expect, it } from "vitest";
 import {
   createZCodeNativeProvider,
@@ -19,6 +23,7 @@ interface RecordedRpc {
 function createFakeZCodeTransport(initialFrame?: ZCodeNotification) {
   const calls: RecordedRpc[] = [];
   const notificationListeners: Array<(notification: ZCodeNotification) => void> = [];
+  const closeListeners: Array<(error?: Error) => void> = [];
   let closed = false;
   let promptAck: unknown = { status: "accepted", commandId: "cmd-next" };
 
@@ -85,7 +90,8 @@ function createFakeZCodeTransport(initialFrame?: ZCodeNotification) {
     onStderr() {
       return () => {};
     },
-    onClose() {
+    onClose(listener) {
+      closeListeners.push(listener);
       return () => {};
     },
     async close() {
@@ -107,6 +113,11 @@ function createFakeZCodeTransport(initialFrame?: ZCodeNotification) {
       promptAck = ack;
     },
     isClosed: () => closed,
+    emitClose(error?: Error) {
+      for (const listener of Array.from(closeListeners)) {
+        listener(error);
+      }
+    },
   };
 }
 
@@ -127,11 +138,9 @@ const PLAN_MODE_CONTROL = {
   defaultValue: false,
 };
 
+// setImmediate runs after every pending promise continuation, however deep the await chain is.
 async function flushMicrotasks(): Promise<void> {
-  await Promise.resolve();
-  await Promise.resolve();
-  await Promise.resolve();
-  await Promise.resolve();
+  await new Promise<void>((resolve) => setImmediate(resolve));
 }
 
 describe("personalProviderConfigFilePath", () => {
@@ -253,6 +262,203 @@ describe("createZCodeNativeProvider", () => {
       type: "sendText",
       payload: { text: "/init notes" },
     });
+    await connection.close();
+  });
+
+  function snapshotFrame(seq: number, phase: string, turnState: string): ZCodeNotification {
+    return {
+      method: "v4/conversation/frame",
+      params: {
+        wireVersion: 3,
+        kind: "complete",
+        deliveryKind: "initial",
+        logicalFrameId: `f-${seq}`,
+        logicalFrameOrdinal: seq,
+        topic: "conversation/zcode-sess-1",
+        subscriptionId: "sub-1",
+        frame: {
+          topic: "conversation/zcode-sess-1",
+          subscriptionId: "sub-1",
+          fromSeq: seq - 1,
+          toSeq: seq,
+          sentAt: 1_700_000_000_000,
+          payload: {
+            kind: "snapshot",
+            snapshot: {
+              protocolVersion: 1,
+              sessionId: "zcode-sess-1",
+              logEpoch: "epoch-1",
+              seq,
+              revision: seq,
+              control: { phase },
+              pendingInteractions: [],
+              rows: {
+                window: [
+                  { rowId: 0, kind: "turnHeader", sourceCommandId: "img-1", state: turnState },
+                ],
+              },
+            },
+          },
+        },
+      },
+    };
+  }
+
+  async function openImageSession(
+    stage: (data: string) => Promise<string> = async () => "/staged/image-1.png",
+  ) {
+    const fake = createFakeZCodeTransport();
+    const staged: Array<{ data: string; mimeType: string }> = [];
+    const removed: string[] = [];
+    const provider = createZCodeNativeProvider({
+      createTransport: () => fake.transport,
+      prepareTransport: async () => {},
+      resolveCatalog: () => ({ models: [], modes: [] }),
+      imageStaging: {
+        async stage(data, mimeType) {
+          staged.push({ data, mimeType });
+          return stage(data);
+        },
+        async remove(path) {
+          removed.push(path);
+        },
+      },
+    });
+    const connection = await provider.connect({
+      versions: [1],
+      capabilities: ["prompt.message", "prompt.image"],
+      launch: { command: DEFAULT_ZCODE_COMMAND[0], args: [], env: {} },
+    });
+    await connection.send({
+      type: "session.open",
+      requestId: "open",
+      sessionId: "paseo-1",
+      config: DEFAULT_SESSION_CONFIG,
+      history: "replay",
+    });
+    await flushMicrotasks();
+    return { fake, connection, staged, removed };
+  }
+
+  const IMAGE_PROMPT: ProviderInput = {
+    type: "session.prompt",
+    sessionId: "paseo-1",
+    prompt: {
+      clientMessageId: "img-1",
+      delivery: "auto",
+      input: {
+        type: "message",
+        content: [
+          { type: "text", text: "What is this?" },
+          { type: "image", data: "aGVsbG8=", mimeType: "image/png" },
+          {
+            type: "uploaded_file",
+            id: "up-1",
+            fileName: "notes.pdf",
+            mimeType: "application/pdf",
+            size: 42,
+            path: "/uploads/notes.pdf",
+          },
+        ],
+      },
+    },
+  };
+
+  it("sends images and uploaded files to ZCode as local path attachments", async () => {
+    const { fake, connection, staged, removed } = await openImageSession();
+
+    await connection.send(IMAGE_PROMPT);
+    await flushMicrotasks();
+
+    expect(staged).toEqual([{ data: "aGVsbG8=", mimeType: "image/png" }]);
+    expect(fake.calls.at(-1)?.params).toMatchObject({
+      type: "sendText",
+      payload: {
+        text: "What is this?",
+        attachments: [
+          { ref: "/staged/image-1.png", fileName: "image-1.png", mime: "image/png", bytes: 5 },
+          { ref: "/uploads/notes.pdf", fileName: "notes.pdf", mime: "application/pdf", bytes: 42 },
+        ],
+      },
+    });
+
+    fake.emitNotification(snapshotFrame(1, "running", "running"));
+    expect(removed).toEqual([]);
+    fake.emitNotification(snapshotFrame(2, "completedSuccess", "completed"));
+    await flushMicrotasks();
+    expect(removed).toEqual(["/staged/image-1.png"]);
+    await connection.close();
+  });
+
+  it("removes staged images when ZCode rejects the prompt", async () => {
+    const { fake, connection, removed } = await openImageSession();
+    fake.setPromptAck({ commandId: "img-1", status: "failed", message: "busy" });
+
+    await connection.send(IMAGE_PROMPT);
+    await flushMicrotasks();
+
+    expect(removed).toEqual(["/staged/image-1.png"]);
+    await connection.close();
+  });
+
+  it("removes already staged images when staging a later image fails", async () => {
+    const { connection, removed } = await openImageSession(async (data) => {
+      if (data === "Ynll") {
+        throw new Error("disk full");
+      }
+      return "/staged/first.png";
+    });
+    const events: ProviderEvent[] = [];
+    connection.onEvent((event) => events.push(event));
+
+    await connection.send({
+      type: "session.prompt",
+      sessionId: "paseo-1",
+      prompt: {
+        clientMessageId: "img-2",
+        delivery: "auto",
+        input: {
+          type: "message",
+          content: [
+            { type: "image", data: "aGk=", mimeType: "image/png" },
+            { type: "image", data: "Ynll", mimeType: "image/png" },
+          ],
+        },
+      },
+    });
+    await flushMicrotasks();
+
+    expect(events).toEqual([
+      {
+        type: "session.prompt_result",
+        sessionId: "paseo-1",
+        clientMessageId: "img-2",
+        result: { type: "failed", error: { message: "disk full" } },
+      },
+    ]);
+    expect(removed).toEqual(["/staged/first.png"]);
+    await connection.close();
+  });
+
+  it("removes staged images of unfinished turns when the connection closes", async () => {
+    const { connection, removed } = await openImageSession();
+
+    await connection.send(IMAGE_PROMPT);
+    await flushMicrotasks();
+    expect(removed).toEqual([]);
+
+    await connection.close();
+    expect(removed).toEqual(["/staged/image-1.png"]);
+  });
+
+  it("removes staged images of unfinished turns when the ZCode process exits", async () => {
+    const { fake, connection, removed } = await openImageSession();
+
+    await connection.send(IMAGE_PROMPT);
+    await flushMicrotasks();
+    fake.emitClose(new Error("exited"));
+
+    expect(removed).toEqual(["/staged/image-1.png"]);
     await connection.close();
   });
 

@@ -1,6 +1,7 @@
 import { randomUUID } from "node:crypto";
-import { homedir } from "node:os";
-import { join } from "node:path";
+import { mkdir, rm, writeFile } from "node:fs/promises";
+import { homedir, tmpdir } from "node:os";
+import { basename, join } from "node:path";
 import {
   negotiateProviderCapabilities,
   requireProviderCapabilities,
@@ -65,6 +66,7 @@ const DEFAULT_BUILTIN_PROVIDER_CONFIG_FILE = "/usr/lib/zcode/config/provider/zco
 const SUPPORTED_CAPABILITIES = [
   "prompt.message",
   "prompt.command",
+  "prompt.image",
   "session.persistence",
   "session.configure",
   "permission",
@@ -165,6 +167,14 @@ export interface ZCodeNativeProviderDependencies {
   prepareTransport?(transport: ZCodeTransport, launch: ProviderLaunch): Promise<void>;
   resolveCatalog?(launch: ProviderLaunch): ProviderCatalog;
   loadMcpConfig?(cwd: string, launch: ProviderLaunch): ZCodeMcpConfig;
+  imageStaging?: ImageStaging;
+}
+
+/** Local files that carry inline prompt images to ZCode, which accepts attachments only by path. */
+export interface ImageStaging {
+  /** Writes a base64 image to disk and returns its absolute path. */
+  stage(data: string, mimeType: string): Promise<string>;
+  remove(path: string): Promise<void>;
 }
 
 interface ActiveSession {
@@ -244,19 +254,61 @@ async function defaultPrepareTransport(
   }
 }
 
-function extractPromptText(prompt: ProviderPrompt): string {
+interface ZCodeAttachmentRef {
+  ref: string;
+  fileName: string;
+  mime: string;
+  bytes: number;
+}
+
+const defaultImageStaging: ImageStaging = {
+  async stage(data, mimeType) {
+    const dir = join(tmpdir(), "paseo-zcode-attachments");
+    await mkdir(dir, { recursive: true, mode: 0o700 });
+    const path = join(dir, `${randomUUID()}.${mimeType.split("/")[1]?.split(/[+;]/)[0] ?? "bin"}`);
+    await writeFile(path, Buffer.from(data, "base64"), { flag: "wx", mode: 0o600 });
+    return path;
+  },
+  async remove(path) {
+    await rm(path, { force: true });
+  },
+};
+
+async function buildPromptInput(
+  prompt: ProviderPrompt,
+  stageImage: (data: string, mimeType: string) => Promise<string>,
+): Promise<{ text: string; attachments: ZCodeAttachmentRef[] }> {
   if (prompt.input.type === "command") {
     const args = prompt.input.arguments.trim();
-    return args.length > 0 ? `/${prompt.input.name} ${args}` : `/${prompt.input.name}`;
+    return {
+      text: args.length > 0 ? `/${prompt.input.name} ${args}` : `/${prompt.input.name}`,
+      attachments: [],
+    };
   }
 
   const parts: string[] = [];
+  const attachments: ZCodeAttachmentRef[] = [];
   for (const item of prompt.input.content) {
     if (item.type === "text") {
       parts.push(item.text);
+    } else if (item.type === "image") {
+      const path = await stageImage(item.data, item.mimeType);
+      attachments.push({
+        ref: path,
+        fileName: basename(path),
+        mime: item.mimeType,
+        bytes: Buffer.byteLength(item.data, "base64"),
+      });
+    } else if (item.type === "uploaded_file") {
+      attachments.push({
+        ref: item.path,
+        fileName: item.fileName,
+        mime: item.mimeType,
+        bytes: item.size,
+      });
     }
   }
-  return parts.join("\n");
+  return { text: parts.join("\n"), attachments };
 }
 
 function parsePersistedZCodeSessionId(persistence: ProviderPersistence | undefined): string | null {
@@ -457,6 +509,7 @@ export function createZCodeNativeProvider(
   const createTransport = deps.createTransport ?? defaultCreateTransport;
   const prepareTransport = deps.prepareTransport ?? defaultPrepareTransport;
   const resolveCatalog = deps.resolveCatalog ?? defaultResolveCatalog;
+  const imageStaging = deps.imageStaging ?? defaultImageStaging;
   const loadMcpConfig =
     deps.loadMcpConfig ??
     ((cwd: string, launch: ProviderLaunch) => loadLocalZCodeMcpConfig(cwd, launch.env));
@@ -486,6 +539,7 @@ export function createZCodeNativeProvider(
         capabilities,
         () => resolveCatalog(launch),
         (cwd) => loadMcpConfig(cwd, launch),
+        imageStaging,
       );
     },
   };
@@ -496,6 +550,7 @@ function createConnection(
   capabilities: readonly string[],
   getCatalog: () => ProviderCatalog,
   loadMcpConfig: (cwd: string) => ZCodeMcpConfig,
+  imageStaging: ImageStaging,
 ): ProviderConnection {
   const connectionId = `paseo-conn-${randomUUID()}`;
   const clientId = `paseo-client-${randomUUID()}`;
@@ -503,9 +558,35 @@ function createConnection(
   const sessions = new Map<string, ActiveSession>();
   const sessionsByTopic = new Map<string, ActiveSession>();
   const openingFrames = new Map<string, Array<{ subscriptionId: string; params: unknown }>>();
+  // ZCode reads a staged image once, when the turn builds its first model request, and keeps the
+  // bytes in its own session store; a queued prompt may run long after sendText is acknowledged.
+  // ZCode discards queued inputs when a session resumes, so files are useless once the process ends.
+  const stagedImagesByTurn = new Map<string, string[]>();
   let closed = false;
 
+  function releaseStagedImages(turnId: string): void {
+    const paths = stagedImagesByTurn.get(turnId);
+    if (!paths) {
+      return;
+    }
+    stagedImagesByTurn.delete(turnId);
+    for (const path of paths) {
+      void imageStaging.remove(path).catch(() => {});
+    }
+  }
+
+  function releaseAllStagedImages(): void {
+    for (const turnId of Array.from(stagedImagesByTurn.keys())) {
+      releaseStagedImages(turnId);
+    }
+  }
+
   function emit(event: ProviderEvent): void {
+    if (event.type === "session.turn" && event.state !== "started") {
+      releaseStagedImages(event.turnId);
+    } else if (event.type === "session.prompt_result" && event.result.type === "failed") {
+      releaseStagedImages(event.clientMessageId);
+    }
     if (closed) {
       return;
     }
@@ -577,6 +658,7 @@ function createConnection(
     }
     sessions.clear();
     sessionsByTopic.clear();
+    releaseAllStagedImages();
   });
 
   async function handleSessionOpen(
@@ -922,7 +1004,13 @@ function createConnection(
     }
 
     try {
-      const text = extractPromptText(input.prompt);
+      const turnId = input.prompt.clientMessageId;
+      // Registered per file so a failure while staging a later image still releases earlier ones.
+      const { text, attachments } = await buildPromptInput(input.prompt, async (data, mimeType) => {
+        const path = await imageStaging.stage(data, mimeType);
+        stagedImagesByTurn.set(turnId, [...(stagedImagesByTurn.get(turnId) ?? []), path]);
+        return path;
+      });
       const state = session.projection.getState();
       const modelSelection = buildZCodeModelSelection(
         session.providerId,
@@ -940,6 +1028,7 @@ function createConnection(
           type: "sendText",
           payload: {
             text,
+            ...(attachments.length > 0 ? { attachments } : {}),
             ...(input.prompt.delivery === "steer" ? { requestedDelivery: "guide" } : {}),
             ...(modelSelection ? { modelSelection } : {}),
             ...(VALID_ZCODE_MODES.has(session.mode) ? { mode: session.mode } : {}),
@@ -1160,6 +1249,7 @@ function createConnection(
       sessionsByTopic.clear();
       listeners.clear();
       await transport.close();
+      releaseAllStagedImages();
     },
   };
 }
