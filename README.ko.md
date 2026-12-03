@@ -64,10 +64,10 @@ Paseo 0.19.0이 정의한 provider capability와 이 플러그인의 지원 현�
 | `session.archive`             | ❌   | ZCode 미지원: V4에 보관(archive) 명령이 없음                                                                                                  |
 | `session.unarchive`           | ❌   | ZCode 미지원: V4에 보관(archive) 명령이 없음                                                                                                  |
 | `session.launch_wrap`         | ❌   | 미구현                                                                                                                                        |
-| `session.metrics`             | ❌   | 미구현: 컨텍스트 사용량은 `session.usage`로 보고함                                                                                            |
-| `session.revert.files`        | ❌   | 미구현: ZCode에 `applyFileRewind` 명령이 있음                                                                                                 |
-| `session.revert.conversation` | ❌   | 미구현: ZCode는 메시지를 편집할 때만 기록을 잘라냄(`editUserQuery`)                                                                           |
-| `session.revert.both`         | ❌   | 미구현                                                                                                                                        |
+| `session.metrics`             | ✅   | 현재 런타임의 누적 토큰 사용량을 보고하고, 성공한 실시간 턴에 메트릭을 표시합니다.                                                            |
+| `session.revert.files`        | ❌   | ZCode는 한 턴의 파일 변경만 복원합니다.                                                                                                       |
+| `session.revert.conversation` | ❌   | ZCode는 최신 사용자 입력을 편집해 다시 실행할 때 기록을 잘라냅니다.                                                                           |
+| `session.revert.both`         | ❌   | ZCode는 파일과 기록을 되돌린 뒤 편집한 최신 사용자 입력을 다시 실행합니다.                                                                    |
 | `session.subsession`          | ❌   | 미구현: 서브에이전트는 부모 타임라인에 도구 호출로 표시됨                                                                                     |
 | `permission`                  | ✅   |                                                                                                                                               |
 | `permission.tool_policy`      | ✅   |                                                                                                                                               |

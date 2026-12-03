@@ -64,10 +64,10 @@ the gap is in this plugin or in ZCode Protocol V4.
 | `session.archive`             | ❌     | Not supported by ZCode: V4 has no archive command                                                                                              |
 | `session.unarchive`           | ❌     | Not supported by ZCode: V4 has no archive command                                                                                              |
 | `session.launch_wrap`         | ❌     | Not implemented                                                                                                                                |
-| `session.metrics`             | ❌     | Not implemented; context usage is reported as `session.usage`                                                                                  |
-| `session.revert.files`        | ❌     | Not implemented; ZCode provides `applyFileRewind`                                                                                              |
-| `session.revert.conversation` | ❌     | Not implemented; ZCode truncates history only when editing a message (`editUserQuery`)                                                         |
-| `session.revert.both`         | ❌     | Not implemented                                                                                                                                |
+| `session.metrics`             | ✅     | Reports cumulative token usage for the current runtime and adds metrics to successful live turns.                                              |
+| `session.revert.files`        | ❌     | ZCode restores file changes from one turn at a time.                                                                                           |
+| `session.revert.conversation` | ❌     | ZCode only trims history when editing and rerunning the latest user input.                                                                     |
+| `session.revert.both`         | ❌     | ZCode couples file restoration and history trimming with rerunning the latest user input.                                                      |
 | `session.subsession`          | ❌     | Not implemented; subagents appear as tool calls in the parent timeline                                                                         |
 | `permission`                  | ✅     |                                                                                                                                                |
 | `permission.tool_policy`      | ✅     |                                                                                                                                                |
