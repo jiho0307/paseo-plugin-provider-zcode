@@ -739,6 +739,16 @@ describe("createV4SessionProjection", () => {
           preTokens: 120_000,
         },
       },
+      {
+        type: "timeline.item",
+        sessionId: "paseo-sess-6",
+        item: {
+          id: "zcode-row-3",
+          type: "notification",
+          level: "info",
+          message: "Using zai/GLM-5.3-Flash",
+        },
+      },
     ]);
 
     expect(
@@ -909,5 +919,531 @@ describe("createV4SessionProjection", () => {
       type: "todo",
       items: [{ text: "Verify history", status: "completed", completed: true }],
     });
+  });
+
+  it("projects ExitPlanMode tool calls into plan tool_call items with approval outcome", () => {
+    const pending = conversationRowSchema.parse({
+      rowId: 30,
+      kind: "toolCall",
+      toolCallId: "tc-plan-1",
+      toolName: "ExitPlanMode",
+      status: "pendingApproval",
+      input: { plan: "# Plan\n1. Add tests\n2. Implement" },
+      approvalInteractionId: "int-plan-1",
+    });
+    const approved = conversationRowSchema.parse({
+      rowId: 30,
+      kind: "toolCall",
+      toolCallId: "tc-plan-1",
+      toolName: "ExitPlanMode",
+      status: "success",
+      input: { plan: "# Plan\n1. Add tests\n2. Implement" },
+    });
+    const rejected = conversationRowSchema.parse({
+      rowId: 31,
+      kind: "toolCall",
+      toolCallId: "tc-plan-2",
+      toolName: "ExitPlanMode",
+      status: "error",
+      input: { plan: "# Rejected plan" },
+      error: { code: "plan_rejected", message: "Needs revision" },
+    });
+    const cancelled = conversationRowSchema.parse({
+      rowId: 32,
+      kind: "toolCall",
+      toolCallId: "tc-plan-3",
+      toolName: "ExitPlanMode",
+      status: "cancelled",
+      input: { plan: "# Canceled plan" },
+    });
+
+    expect(rowToTimelineItem(pending)).toEqual({
+      id: "zcode-row-30",
+      type: "tool_call",
+      callId: "tc-plan-1",
+      name: "ExitPlanMode",
+      status: "running",
+      error: null,
+      detail: { type: "plan", text: "# Plan\n1. Add tests\n2. Implement" },
+      metadata: { zcodeStatus: "pendingApproval", approvalInteractionId: "int-plan-1" },
+    });
+    expect(rowToTimelineItem(approved)).toEqual({
+      id: "zcode-row-30",
+      type: "tool_call",
+      callId: "tc-plan-1",
+      name: "plan_approval",
+      status: "completed",
+      error: null,
+      detail: { type: "plan", text: "# Plan\n1. Add tests\n2. Implement" },
+      metadata: { zcodeStatus: "success", approved: true },
+    });
+    expect(rowToTimelineItem(rejected)).toEqual({
+      id: "zcode-row-31",
+      type: "tool_call",
+      callId: "tc-plan-2",
+      name: "plan_approval",
+      status: "completed",
+      error: null,
+      detail: { type: "plan", text: "# Rejected plan" },
+      metadata: { zcodeStatus: "error", approved: false },
+    });
+    expect(rowToTimelineItem(cancelled)).toEqual({
+      id: "zcode-row-32",
+      type: "tool_call",
+      callId: "tc-plan-3",
+      name: "plan_approval",
+      status: "canceled",
+      error: null,
+      detail: { type: "plan", text: "# Canceled plan" },
+      metadata: { zcodeStatus: "cancelled" },
+    });
+  });
+
+  it("projects Agent/Task tool calls and paired subagent rows into sub_agent tool_call items", () => {
+    const projection = createV4SessionProjection("paseo-sess-7");
+    expect(
+      projection.applyWireFrame(
+        completeFrame("sub-1", 0, 1, {
+          kind: "snapshot",
+          snapshot: {
+            protocolVersion: 1,
+            sessionId: "z-sess-1",
+            logEpoch: "epoch-1",
+            seq: 1,
+            revision: 1,
+            control: { phase: "running" },
+            rows: {
+              window: [
+                {
+                  rowId: 1,
+                  kind: "toolCall",
+                  toolCallId: "tc-agent-1",
+                  toolName: "Agent",
+                  status: "running",
+                  input: { subagent_type: "Explore", description: "Inspect V4 rows" },
+                },
+              ],
+            },
+          },
+        }),
+      ),
+    ).toEqual([
+      { type: "session.turn", sessionId: "paseo-sess-7", turnId: "zcode-turn-1", state: "started" },
+      {
+        type: "timeline.item",
+        sessionId: "paseo-sess-7",
+        item: {
+          id: "zcode-row-1",
+          type: "tool_call",
+          callId: "tc-agent-1",
+          name: "Agent",
+          status: "running",
+          error: null,
+          detail: {
+            type: "sub_agent",
+            subAgentType: "Explore",
+            description: "Inspect V4 rows",
+            log: "",
+          },
+          metadata: { zcodeStatus: "running" },
+        },
+      },
+    ]);
+
+    expect(
+      projection.applyWireFrame(
+        completeFrame("sub-1", 1, 2, {
+          kind: "deltas",
+          deltas: [
+            {
+              op: "row.appended",
+              row: {
+                rowId: 2,
+                kind: "subagent",
+                parentToolCallId: "tc-agent-1",
+                subagentType: "Explore",
+                status: "success",
+                summaryText: "Found 9 V4 row kinds",
+                childSessionId: "z-child-1",
+                backgrounded: true,
+                workId: "work-1",
+              },
+            },
+            {
+              op: "row.upserted",
+              row: {
+                rowId: 1,
+                kind: "toolCall",
+                toolCallId: "tc-agent-1",
+                toolName: "Agent",
+                status: "success",
+                input: { subagent_type: "Explore", description: "Inspect V4 rows" },
+                output: { text: "Found 9 V4 row kinds" },
+              },
+            },
+          ],
+        }),
+      ),
+    ).toEqual([
+      {
+        type: "timeline.item",
+        sessionId: "paseo-sess-7",
+        item: {
+          id: "zcode-row-2",
+          type: "tool_call",
+          callId: "tc-agent-1",
+          name: "Agent",
+          status: "completed",
+          error: null,
+          detail: {
+            type: "sub_agent",
+            subAgentType: "Explore",
+            description: "Inspect V4 rows",
+            childSessionId: "z-child-1",
+            log: "Found 9 V4 row kinds",
+          },
+          metadata: {
+            zcodeStatus: "success",
+            backgrounded: true,
+            workId: "work-1",
+            zcodeChildSessionId: "z-child-1",
+          },
+        },
+      },
+      {
+        type: "timeline.item",
+        sessionId: "paseo-sess-7",
+        item: {
+          id: "zcode-row-1",
+          type: "tool_call",
+          callId: "tc-agent-1",
+          name: "Agent",
+          status: "completed",
+          error: null,
+          detail: {
+            type: "sub_agent",
+            subAgentType: "Explore",
+            description: "Inspect V4 rows",
+            childSessionId: "z-child-1",
+            log: "Found 9 V4 row kinds",
+          },
+          metadata: { zcodeStatus: "success", zcodeChildSessionId: "z-child-1" },
+        },
+      },
+    ]);
+
+    const standaloneFailed = conversationRowSchema.parse({
+      rowId: 9,
+      kind: "subagent",
+      entityId: "sub-ent-9",
+      subagentType: "Plan",
+      status: "failed",
+      summaryText: "Timed out",
+    });
+    expect(rowToTimelineItem(standaloneFailed)).toEqual({
+      id: "zcode-row-9",
+      type: "tool_call",
+      callId: "sub-ent-9",
+      name: "Plan",
+      status: "failed",
+      error: "Timed out",
+      detail: {
+        type: "sub_agent",
+        subAgentType: "Plan",
+        log: "Timed out",
+      },
+      metadata: { zcodeStatus: "failed" },
+    });
+  });
+
+  it("projects timeline markers, system user inputs, artifacts, and failed hooks into notification items with deduplication", () => {
+    const projection = createV4SessionProjection("paseo-sess-8");
+    expect(
+      projection.applyWireFrame(
+        completeFrame("sub-1", 0, 1, {
+          kind: "snapshot",
+          snapshot: {
+            protocolVersion: 1,
+            sessionId: "z-sess-1",
+            logEpoch: "epoch-1",
+            seq: 1,
+            revision: 1,
+            control: { phase: "completedSuccess" },
+            rows: {
+              window: [
+                {
+                  rowId: 1,
+                  kind: "timelineMarker",
+                  marker: {
+                    type: "modelChange",
+                    fromProvider: "zhipu",
+                    fromModel: "GLM-5.3-Flash",
+                    toProvider: "zhipu",
+                    toModel: "GLM-5.4",
+                    toThought: "medium",
+                  },
+                },
+                {
+                  rowId: 2,
+                  kind: "timelineMarker",
+                  marker: { type: "retryNotice", attempt: 2, reasonCode: "rate_limit" },
+                },
+                {
+                  rowId: 3,
+                  kind: "timelineMarker",
+                  marker: { type: "goalVerify", iteration: 1, outcome: "running" },
+                },
+                {
+                  rowId: 4,
+                  kind: "userInput",
+                  text: "Background task finished",
+                  origin: "backgroundResult",
+                },
+                {
+                  rowId: 5,
+                  kind: "artifact",
+                  displayName: "report.pdf",
+                  artifactType: "pdf",
+                  sizeBytes: 2048,
+                },
+                {
+                  rowId: 6,
+                  kind: "hookInvocation",
+                  hookEventName: "PreToolUse",
+                  state: "completed",
+                  executions: [
+                    {
+                      didExecute: true,
+                      state: "completed",
+                      outcome: "success",
+                      displayName: "ok-hook",
+                    },
+                  ],
+                },
+              ],
+            },
+          },
+        }),
+      ),
+    ).toEqual([
+      {
+        type: "timeline.item",
+        sessionId: "paseo-sess-8",
+        item: {
+          id: "zcode-row-1",
+          type: "notification",
+          level: "info",
+          message: "Model switched zhipu/GLM-5.3-Flash -> zhipu/GLM-5.4",
+        },
+      },
+      {
+        type: "timeline.item",
+        sessionId: "paseo-sess-8",
+        item: {
+          id: "zcode-row-2",
+          type: "notification",
+          level: "warning",
+          message: "ZCode is retrying the model request (attempt 2: rate_limit).",
+        },
+      },
+      {
+        type: "timeline.item",
+        sessionId: "paseo-sess-8",
+        item: {
+          id: "zcode-row-4",
+          type: "notification",
+          level: "info",
+          message: "Background task finished",
+        },
+      },
+      {
+        type: "timeline.item",
+        sessionId: "paseo-sess-8",
+        item: {
+          id: "zcode-row-5",
+          type: "notification",
+          level: "info",
+          message: "report.pdf (pdf, 2048 bytes)",
+        },
+      },
+    ]);
+
+    expect(
+      projection.applyWireFrame(
+        completeFrame("sub-1", 1, 2, {
+          kind: "deltas",
+          deltas: [
+            {
+              op: "row.upserted",
+              row: {
+                rowId: 2,
+                kind: "timelineMarker",
+                marker: { type: "retryNotice", attempt: 2, reasonCode: "rate_limit" },
+              },
+            },
+            {
+              op: "row.upserted",
+              row: {
+                rowId: 3,
+                kind: "timelineMarker",
+                marker: {
+                  type: "goalVerify",
+                  iteration: 1,
+                  outcome: "failed",
+                  detail: "Tests failed",
+                },
+              },
+            },
+            {
+              op: "row.appended",
+              row: {
+                rowId: 7,
+                kind: "hookInvocation",
+                hookEventName: "PreToolUse",
+                state: "failed",
+                executions: [
+                  {
+                    didExecute: true,
+                    state: "failed",
+                    outcome: "blocked",
+                    displayName: "lint-guard",
+                    blockReason: "Disallowed command",
+                  },
+                ],
+              },
+            },
+          ],
+        }),
+      ),
+    ).toEqual([
+      {
+        type: "timeline.item",
+        sessionId: "paseo-sess-8",
+        item: {
+          id: "zcode-row-3",
+          type: "notification",
+          level: "error",
+          message: "Goal verification: failed - Tests failed",
+        },
+      },
+      {
+        type: "timeline.item",
+        sessionId: "paseo-sess-8",
+        item: {
+          id: "zcode-row-7",
+          type: "notification",
+          level: "warning",
+          message: "PreToolUse hook blocked: lint-guard (Disallowed command)",
+        },
+      },
+    ]);
+  });
+
+  it("emits error timeline items when phase is error without an active turn, without duplicating turn_failed errors", () => {
+    const resumed = createV4SessionProjection("paseo-sess-9");
+    expect(
+      resumed.applyWireFrame(
+        completeFrame("sub-1", 0, 5, {
+          kind: "snapshot",
+          snapshot: {
+            protocolVersion: 1,
+            sessionId: "z-sess-1",
+            logEpoch: "epoch-1",
+            seq: 5,
+            revision: 2,
+            control: {
+              phase: "error",
+              lastError: { code: "provider_error", message: "Upstream 503" },
+            },
+            rows: {
+              window: [{ rowId: 1, kind: "userInput", text: "Hello", origin: "realUser" }],
+            },
+          },
+        }),
+      ),
+    ).toEqual([
+      {
+        type: "timeline.item",
+        sessionId: "paseo-sess-9",
+        item: { id: "zcode-row-1", type: "user_message", text: "Hello" },
+      },
+      {
+        type: "timeline.item",
+        sessionId: "paseo-sess-9",
+        item: { id: "zcode-error-5", type: "error", message: "Upstream 503" },
+      },
+    ]);
+
+    // Repeated state.updated with the same error does not duplicate the error item.
+    expect(
+      resumed.applyWireFrame(
+        completeFrame("sub-1", 5, 6, {
+          kind: "deltas",
+          deltas: [
+            {
+              op: "state.updated",
+              patch: {
+                control: {
+                  phase: "error",
+                  lastError: { code: "provider_error", message: "Upstream 503" },
+                },
+              },
+            },
+          ],
+        }),
+      ),
+    ).toEqual([]);
+
+    // Active running turn failing emits session.turn failed only (Paseo adds the error item itself).
+    expect(
+      resumed.applyWireFrame(
+        completeFrame("sub-1", 6, 7, {
+          kind: "deltas",
+          deltas: [
+            { op: "state.updated", patch: { control: { phase: "running" } } },
+            {
+              op: "state.updated",
+              patch: {
+                control: {
+                  phase: "error",
+                  lastError: { code: "rate_limit", message: "Quota exceeded" },
+                },
+              },
+            },
+          ],
+        }),
+      ),
+    ).toEqual([
+      { type: "session.turn", sessionId: "paseo-sess-9", turnId: "zcode-turn-1", state: "started" },
+      {
+        type: "session.turn",
+        sessionId: "paseo-sess-9",
+        turnId: "zcode-turn-1",
+        state: "failed",
+        error: { code: "rate_limit", message: "Quota exceeded" },
+      },
+    ]);
+
+    // history: "skip" does not emit historical snapshot errors.
+    const skipped = createV4SessionProjection("paseo-sess-10", false);
+    expect(
+      skipped.applyWireFrame(
+        completeFrame("sub-1", 0, 3, {
+          kind: "snapshot",
+          snapshot: {
+            protocolVersion: 1,
+            sessionId: "z-sess-1",
+            logEpoch: "epoch-1",
+            seq: 3,
+            revision: 1,
+            control: {
+              phase: "error",
+              lastError: { code: "provider_error", message: "Old error" },
+            },
+            rows: { window: [] },
+          },
+        }),
+      ),
+    ).toEqual([]);
   });
 });
