@@ -891,6 +891,70 @@ describe("createZCodeNativeProvider", () => {
 
     await connection.close();
   });
+
+  it("creates sessions with Paseo MCP servers merged with ZCode's own servers", async () => {
+    const fake = createFakeZCodeTransport();
+    const loadedFor: string[] = [];
+    const provider = createZCodeNativeProvider({
+      createTransport: () => fake.transport,
+      prepareTransport: async () => {},
+      resolveCatalog: () => ({ models: [], modes: DEFAULT_ZCODE_MODES }),
+      loadMcpConfig: (cwd) => {
+        loadedFor.push(cwd);
+        return {
+          enabled: true,
+          servers: [{ name: "files", scope: "user", command: "fs-mcp", args: [], env: [] }],
+          warnings: ["Ignored /x/zcode.json: invalid JSON"],
+        };
+      },
+    });
+    const connection = await provider.connect({
+      versions: [1],
+      capabilities: ["prompt.message"],
+      launch: { command: DEFAULT_ZCODE_COMMAND[0], args: [], env: {} },
+    });
+    const events: ProviderEvent[] = [];
+    connection.onEvent((event) => events.push(event));
+    await connection.send({
+      type: "session.open",
+      requestId: "open",
+      sessionId: "paseo-1",
+      config: {
+        ...DEFAULT_SESSION_CONFIG,
+        mcpServers: { paseo: { type: "http", url: "http://127.0.0.1:6767/mcp" } },
+      },
+      history: "replay",
+    });
+    await flushMicrotasks();
+
+    expect(fake.calls[0]).toMatchObject({
+      method: "v4/command",
+      params: {
+        type: "createSession",
+        payload: {
+          mcpServers: [
+            { name: "paseo", type: "http", url: "http://127.0.0.1:6767/mcp", headers: [] },
+            { name: "files", scope: "user", command: "fs-mcp", args: [], env: [] },
+          ],
+        },
+      },
+    });
+    expect(loadedFor).toEqual(["/tmp/workspace"]);
+    expect(events.filter((event) => event.type === "session.notice")).toEqual([
+      {
+        type: "session.notice",
+        sessionId: "paseo-1",
+        notice: {
+          id: "zcode-mcp-config",
+          severity: "warning",
+          title: "Some ZCode MCP servers were not attached",
+          description: "Ignored /x/zcode.json: invalid JSON",
+        },
+      },
+    ]);
+    await connection.close();
+  });
+
   it("rejects unknown provider options without changing the session", async () => {
     const fake = createFakeZCodeTransport();
     const provider = createZCodeNativeProvider({
