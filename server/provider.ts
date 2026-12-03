@@ -72,6 +72,7 @@ const SUPPORTED_CAPABILITIES = [
   "prompt.message",
   "prompt.command",
   "prompt.image",
+  "prompt.steer",
   "session.persistence",
   "session.list",
   "session.configure",
@@ -116,6 +117,7 @@ const promptAckSchema = z.object({
   status: z.enum(["accepted", "rejected", "stale", "duplicate", "noop", "failed"]),
   reasonCode: z.string().optional(),
   message: z.string().optional(),
+  result: z.object({ type: z.string(), delivery: z.string().optional() }).optional(),
 });
 
 const workspacePresentationSchema = z.object({
@@ -1063,6 +1065,17 @@ function createConnection(
 
     try {
       const state = session.projection.getState();
+      const steering = input.prompt.delivery === "steer";
+      const steeredTurnId = steering ? state.activeTurnId : null;
+      if (steering && !steeredTurnId) {
+        emit({
+          type: "session.prompt_result",
+          sessionId: input.sessionId,
+          clientMessageId: input.prompt.clientMessageId,
+          result: { type: "failed", error: { message: "No active ZCode turn to steer" } },
+        });
+        return;
+      }
       const modelSelection = buildZCodeModelSelection(
         session.providerId,
         session.model,
@@ -1134,7 +1147,7 @@ function createConnection(
           payload: {
             text,
             ...(attachments.length > 0 ? { attachments } : {}),
-            ...(input.prompt.delivery === "steer" ? { requestedDelivery: "guide" } : {}),
+            ...(steering ? { requestedDelivery: "guide" } : {}),
             ...(modelSelection ? { modelSelection } : {}),
             ...(VALID_ZCODE_MODES.has(session.mode) ? { mode: session.mode } : {}),
             planEnabled: session.planEnabled,
@@ -1144,20 +1157,43 @@ function createConnection(
         { resultSchema: promptAckSchema, timeoutMs: 15_000 },
       );
 
+      const accepted = ack.status === "accepted" || ack.status === "duplicate";
+      if (
+        accepted &&
+        steeredTurnId &&
+        attachments.length > 0 &&
+        ack.result?.type === "inputAccepted" &&
+        ack.result.delivery === "queue"
+      ) {
+        emit({
+          type: "session.notice",
+          sessionId: input.sessionId,
+          notice: {
+            id: "guide.attachmentsUnsupported",
+            severity: "warning",
+            title: "ZCode queued the message with attachments",
+            description: "ZCode will process it in a separate turn.",
+          },
+        });
+      }
+
+      // ZCode already owns the input, including queued attachments. A different result
+      // would make Paseo replace the running turn and submit the same message again.
       emit({
         type: "session.prompt_result",
         sessionId: input.sessionId,
         clientMessageId: input.prompt.clientMessageId,
-        result:
-          ack.status === "accepted" || ack.status === "duplicate"
-            ? { type: "turn", turnId: input.prompt.clientMessageId }
-            : {
-                type: "failed",
-                error: {
-                  ...(ack.reasonCode ? { code: ack.reasonCode } : {}),
-                  message: ack.message ?? `ZCode prompt ${ack.status}`,
-                },
+        result: accepted
+          ? steeredTurnId
+            ? { type: "steer", turnId: steeredTurnId }
+            : { type: "turn", turnId }
+          : {
+              type: "failed",
+              error: {
+                ...(ack.reasonCode ? { code: ack.reasonCode } : {}),
+                message: ack.message ?? `ZCode prompt ${ack.status}`,
               },
+            },
       });
     } catch (error) {
       emit({

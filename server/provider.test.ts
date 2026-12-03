@@ -411,7 +411,12 @@ describe("createZCodeNativeProvider", () => {
     await connection.close();
   });
 
-  function snapshotFrame(seq: number, phase: string, turnState: string): ZCodeNotification {
+  function snapshotFrame(
+    seq: number,
+    phase: string,
+    turnState: string,
+    commandId = "img-1",
+  ): ZCodeNotification {
     return {
       method: "v4/conversation/frame",
       params: {
@@ -440,7 +445,7 @@ describe("createZCodeNativeProvider", () => {
               pendingInteractions: [],
               rows: {
                 window: [
-                  { rowId: 0, kind: "turnHeader", sourceCommandId: "img-1", state: turnState },
+                  { rowId: 0, kind: "turnHeader", sourceCommandId: commandId, state: turnState },
                 ],
               },
             },
@@ -472,7 +477,7 @@ describe("createZCodeNativeProvider", () => {
     });
     const connection = await provider.connect({
       versions: [1],
-      capabilities: ["prompt.message", "prompt.image"],
+      capabilities: ["prompt.message", "prompt.image", "prompt.steer"],
       launch: { command: DEFAULT_ZCODE_COMMAND[0], args: [], env: {} },
     });
     await connection.send({
@@ -531,6 +536,122 @@ describe("createZCodeNativeProvider", () => {
     fake.emitNotification(snapshotFrame(1, "running", "running"));
     expect(removed).toEqual([]);
     fake.emitNotification(snapshotFrame(2, "completedSuccess", "completed"));
+    await flushMicrotasks();
+    expect(removed).toEqual(["/staged/image-1.png"]);
+    await connection.close();
+  });
+
+  it.each(["accepted", "duplicate"])("returns the active turn for a %s guide", async (status) => {
+    const { fake, connection } = await openImageSession();
+    expect(connection.capabilities).toEqual(["prompt.message", "prompt.image", "prompt.steer"]);
+    fake.emitNotification(snapshotFrame(1, "running", "running", "active-1"));
+    fake.setPromptAck({ status, commandId: "guide-1" });
+    const events: ProviderEvent[] = [];
+    connection.onEvent((event) => events.push(event));
+
+    await connection.send({
+      type: "session.prompt",
+      sessionId: "paseo-1",
+      prompt: {
+        clientMessageId: "guide-1",
+        delivery: "steer",
+        input: { type: "message", content: [{ type: "text", text: "Keep going" }] },
+      },
+    });
+    await flushMicrotasks();
+
+    expect(fake.calls.at(-1)?.params).toMatchObject({
+      commandId: "guide-1",
+      type: "sendText",
+      payload: { text: "Keep going", requestedDelivery: "guide" },
+    });
+    expect(events).toEqual([
+      {
+        type: "session.prompt_result",
+        sessionId: "paseo-1",
+        clientMessageId: "guide-1",
+        result: { type: "steer", turnId: "active-1" },
+      },
+    ]);
+    await connection.close();
+  });
+
+  it("declines steer without an active turn before staging attachments", async () => {
+    const { fake, connection, staged } = await openImageSession();
+    const callCount = fake.calls.length;
+    const events: ProviderEvent[] = [];
+    connection.onEvent((event) => events.push(event));
+
+    await connection.send({
+      ...IMAGE_PROMPT,
+      prompt: { ...IMAGE_PROMPT.prompt, delivery: "steer" },
+    });
+    await flushMicrotasks();
+
+    expect(fake.calls).toHaveLength(callCount);
+    expect(staged).toEqual([]);
+    expect(events).toEqual([
+      {
+        type: "session.prompt_result",
+        sessionId: "paseo-1",
+        clientMessageId: "img-1",
+        result: { type: "failed", error: { message: "No active ZCode turn to steer" } },
+      },
+    ]);
+    await connection.close();
+  });
+
+  it("keeps a queued steer image until its own turn finishes", async () => {
+    const { fake, connection, removed } = await openImageSession();
+    fake.emitNotification(snapshotFrame(1, "running", "running", "active-1"));
+    fake.setPromptAck({
+      status: "accepted",
+      commandId: "img-1",
+      result: { type: "inputAccepted", delivery: "queue", inputId: "img-1" },
+    });
+    const events: ProviderEvent[] = [];
+    connection.onEvent((event) => events.push(event));
+
+    await connection.send({
+      ...IMAGE_PROMPT,
+      prompt: { ...IMAGE_PROMPT.prompt, delivery: "steer" },
+    });
+    await flushMicrotasks();
+
+    expect(fake.calls.at(-1)?.params).toMatchObject({
+      commandId: "img-1",
+      type: "sendText",
+      payload: {
+        requestedDelivery: "guide",
+        attachments: [
+          { ref: "/staged/image-1.png", fileName: "image-1.png", mime: "image/png", bytes: 5 },
+          { ref: "/uploads/notes.pdf", fileName: "notes.pdf", mime: "application/pdf", bytes: 42 },
+        ],
+      },
+    });
+    expect(events).toEqual([
+      {
+        type: "session.notice",
+        sessionId: "paseo-1",
+        notice: {
+          id: "guide.attachmentsUnsupported",
+          severity: "warning",
+          title: "ZCode queued the message with attachments",
+          description: "ZCode will process it in a separate turn.",
+        },
+      },
+      {
+        type: "session.prompt_result",
+        sessionId: "paseo-1",
+        clientMessageId: "img-1",
+        result: { type: "steer", turnId: "active-1" },
+      },
+    ]);
+
+    fake.emitNotification(snapshotFrame(2, "completedSuccess", "completed", "active-1"));
+    fake.emitNotification(snapshotFrame(3, "running", "running"));
+    expect(removed).toEqual([]);
+    fake.emitNotification(snapshotFrame(4, "completedSuccess", "completed"));
     await flushMicrotasks();
     expect(removed).toEqual(["/staged/image-1.png"]);
     await connection.close();
