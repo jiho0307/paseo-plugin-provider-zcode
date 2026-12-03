@@ -1,0 +1,371 @@
+import { describe, expect, it } from "vitest";
+import {
+  attachHostReverseRpcResponders,
+  buildAccountProviderConfig,
+  createProjectTokenResolver,
+  detectEntitledCodingPlanFamilies,
+  extractCodingPlanLoginToken,
+  resolveAccountProviderAuth,
+} from "./runtime-headers";
+import type { ZCodeNotification, ZCodeRequestId, ZCodeServerRequest } from "../transport/protocol";
+import type { ZCodeTransport } from "../transport/stdio";
+
+function createFakeTransport() {
+  const responses: Array<{ id: ZCodeRequestId; result: unknown }> = [];
+  const serverRequestListeners: Array<(req: ZCodeServerRequest) => void> = [];
+
+  const transport: ZCodeTransport = {
+    async request() {
+      return {};
+    },
+    notify() {},
+    respond(id, result) {
+      responses.push({ id, result });
+    },
+    respondError() {},
+    onNotification(_listener: (notification: ZCodeNotification) => void) {
+      return () => {};
+    },
+    onServerRequest(listener) {
+      serverRequestListeners.push(listener);
+      return () => {
+        const idx = serverRequestListeners.indexOf(listener);
+        if (idx >= 0) {
+          serverRequestListeners.splice(idx, 1);
+        }
+      };
+    },
+    onStderr() {
+      return () => {};
+    },
+    onClose() {
+      return () => {};
+    },
+    async close() {},
+  };
+
+  function emitServerRequest(request: ZCodeServerRequest): void {
+    for (const listener of serverRequestListeners) {
+      listener(request);
+    }
+  }
+
+  return { transport, responses, emitServerRequest };
+}
+
+describe("runtime-headers", () => {
+  it("extracts direct zai/bigmodel OAuth tokens and linked bigmodel token when bound to active user", () => {
+    expect(extractCodingPlanLoginToken({ "oauth:zai:access_token": "Bearer zai-jwt" }, "zai")).toBe(
+      "zai-jwt",
+    );
+
+    expect(
+      extractCodingPlanLoginToken(
+        {
+          "oauth:active_provider": "zai_cn",
+          "oauth:zai_cn:user_info": JSON.stringify({ user_id: "user-42" }),
+          "oauth:linked_bigmodel": JSON.stringify({
+            userId: "user-42",
+            accessToken: "linked-bm-jwt",
+          }),
+        },
+        "bigmodel",
+      ),
+    ).toBe("linked-bm-jwt");
+
+    expect(
+      extractCodingPlanLoginToken(
+        {
+          "oauth:active_provider": "zai_cn",
+          "oauth:zai_cn:user_info": JSON.stringify({ user_id: "user-99" }),
+          "oauth:linked_bigmodel": JSON.stringify({
+            userId: "user-42",
+            accessToken: "stale-jwt",
+          }),
+        },
+        "bigmodel",
+      ),
+    ).toBeNull();
+  });
+
+  it("exchanges an OAuth login token for a cached project access token", async () => {
+    const requestedUrls: string[] = [];
+    let nowMs = 1_700_000_000_000;
+
+    const resolver = createProjectTokenResolver({
+      readStore: () => ({
+        "oauth:zai:access_token": "zai-login-jwt",
+      }),
+      now: () => nowMs,
+      fetchJson: async (url) => {
+        requestedUrls.push(url);
+        if (url.endsWith("/api/biz/customer/getCustomerInfo")) {
+          return {
+            data: {
+              organizations: [
+                {
+                  id: "org-1",
+                  name: "默认机构",
+                  projects: [{ id: "proj-1", name: "默认项目", projectType: "1" }],
+                },
+              ],
+            },
+          };
+        }
+        if (url.endsWith("/api/biz/v1/organization/org-1/projects/proj-1/api_keys")) {
+          return {
+            data: [{ id: "key-1", name: "zcode-api-key" }],
+          };
+        }
+        if (
+          url.endsWith(
+            "/api/biz/v1/organization/org-1/projects/proj-1/api_keys/key-1/access_tokens",
+          )
+        ) {
+          return {
+            data: {
+              accessToken: "pat-token-1",
+              expiresIn: 3600,
+            },
+          };
+        }
+        throw new Error(`Unexpected URL: ${url}`);
+      },
+    });
+
+    const first = await resolver.resolve("zai");
+    expect(first).toEqual({
+      token: "pat-token-1",
+      apiKeyId: "key-1",
+      accountScope: first.accountScope,
+    });
+    expect(requestedUrls).toEqual([
+      "https://api.z.ai/api/biz/customer/getCustomerInfo",
+      "https://api.z.ai/api/biz/v1/organization/org-1/projects/proj-1/api_keys",
+      "https://api.z.ai/api/biz/v1/organization/org-1/projects/proj-1/api_keys/key-1/access_tokens",
+    ]);
+
+    // Second call within TTL uses cache without extra network requests.
+    nowMs += 10_000;
+    const second = await resolver.resolve("zai");
+    expect(second.token).toBe("pat-token-1");
+    expect(requestedUrls).toHaveLength(3);
+  });
+
+  it("builds provider/updateAccountConfig payload from zcode-builtin.json", () => {
+    const builtin = {
+      revision: 47,
+      config: {
+        providerConfigRules: {
+          providerRules: [
+            {
+              providerId: "account:zai-individual-coding-plan",
+              config: {
+                builtinModelIds: ["glm-5", "glm-4.7"],
+                access: {
+                  type: "zhipu-account",
+                  accountType: "zai",
+                  mode: "individual-coding-plan",
+                },
+              },
+            },
+            {
+              providerId: "account:bigmodel-individual-coding-plan",
+              config: {
+                builtinModelIds: ["glm-5"],
+                access: {
+                  type: "zhipu-account",
+                  accountType: "bigmodel",
+                  mode: "individual-coding-plan",
+                },
+              },
+            },
+          ],
+        },
+      },
+    };
+
+    const payload = buildAccountProviderConfig(builtin, new Set(["zai"]), () => 12345);
+
+    expect(payload).toEqual({
+      revision: "account:paseo-native:12345",
+      basedOnZCodeBuiltinRevision: "47",
+      providers: {
+        "account:zai-individual-coding-plan": {
+          builtinModelIds: ["glm-5", "glm-4.7"],
+          access: { type: "zhipu-account", entitled: true },
+        },
+        "account:bigmodel-individual-coding-plan": {
+          builtinModelIds: ["glm-5"],
+          access: { type: "zhipu-account", entitled: false },
+        },
+      },
+      states: {
+        "account:zai-individual-coding-plan": {
+          availability: "available",
+          entitled: true,
+          current: true,
+        },
+        "account:bigmodel-individual-coding-plan": {
+          availability: "unavailable",
+          entitled: false,
+          current: false,
+        },
+      },
+    });
+  });
+
+  it("answers runtime preferences, reply language, and provider runtime headers reverse RPCs", async () => {
+    const { transport, responses, emitServerRequest } = createFakeTransport();
+
+    attachHostReverseRpcResponders(transport, {
+      resolveAccountAuth: () => ({ type: "oauth", family: "zai" }),
+      resolveProjectToken: async (family) => {
+        expect(family).toBe("zai");
+        return {
+          token: "pat-live-1",
+          apiKeyId: "key-1",
+          accountScope: "scope-1",
+        };
+      },
+    });
+
+    emitServerRequest({ id: 10, method: "session/requestRuntimePreferences", params: {} });
+    emitServerRequest({ id: 11, method: "session/readReplyLanguage", params: {} });
+    emitServerRequest({
+      id: 12,
+      method: "interaction/requestProviderRuntimeHeaders",
+      params: { providerId: "account:zai-individual-coding-plan" },
+    });
+
+    await Promise.resolve();
+    await Promise.resolve();
+
+    expect(responses).toEqual([
+      {
+        id: 10,
+        result: {
+          nativeSearchEnhancementsEnabled: false,
+          memoryEnabled: false,
+          askUserQuestionAutoResolutionEnabled: false,
+        },
+      },
+      {
+        id: 11,
+        result: { language: "auto" },
+      },
+      {
+        id: 12,
+        result: {
+          headersApplied: true,
+          requestAuth: {
+            apiKey: "pat-live-1",
+            apiKeyId: "key-1",
+            accountScope: "scope-1",
+          },
+        },
+      },
+    ]);
+  });
+
+  it("follows the ZCode auth source when choosing between a manual key and OAuth", () => {
+    const providerId = "account:zai-individual-coding-plan";
+    const manualKey = (identity: string) =>
+      `account-provider:coding-plan:${providerId}:account:${identity}:api-key`;
+    const oauthToken = { "oauth:zai:access_token": "Bearer zai-jwt" };
+
+    expect(
+      resolveAccountProviderAuth(providerId, {
+        ...oauthToken,
+        [`account-provider:${providerId}:identity`]: "key-1",
+        [`account-provider:${providerId}:auth-source`]: "manual",
+        [manualKey("key-1")]: "sk-manual",
+      }),
+    ).toEqual({ type: "api-key", apiKey: "sk-manual" });
+    expect(
+      resolveAccountProviderAuth(providerId, {
+        [`account-provider:${providerId}:identity`]: "key-2",
+        [`account-provider:${providerId}:auth-source`]: "manual",
+        [manualKey("key-1")]: "sk-stale",
+      }),
+    ).toBe(null);
+    expect(
+      resolveAccountProviderAuth(providerId, {
+        ...oauthToken,
+        [`account-provider:${providerId}:identity`]: "user-1",
+        [`account-provider:${providerId}:auth-source`]: "oauth",
+        [manualKey("key-1")]: "sk-stale",
+      }),
+    ).toEqual({ type: "oauth", family: "zai" });
+    expect(resolveAccountProviderAuth(providerId, oauthToken)).toEqual({
+      type: "oauth",
+      family: "zai",
+    });
+    expect(
+      resolveAccountProviderAuth(providerId, {
+        [`account-provider:${providerId}:auth-source`]: "oauth",
+      }),
+    ).toBe(null);
+    expect(resolveAccountProviderAuth("zai-api", oauthToken)).toBe(null);
+
+    expect(detectEntitledCodingPlanFamilies(oauthToken)).toEqual(new Set(["zai"]));
+    expect(detectEntitledCodingPlanFamilies({})).toEqual(new Set());
+  });
+
+  it("answers runtime headers with the manual key or an OAuth project token per auth source", async () => {
+    const { transport, responses, emitServerRequest } = createFakeTransport();
+    const exchanged: string[] = [];
+
+    attachHostReverseRpcResponders(transport, {
+      resolveAccountAuth: (providerId) =>
+        providerId === "account:zai-individual-coding-plan"
+          ? { type: "api-key", apiKey: "sk-manual" }
+          : providerId === "account:bigmodel-individual-coding-plan"
+            ? { type: "oauth", family: "bigmodel" }
+            : null,
+      resolveProjectToken: async (family) => {
+        exchanged.push(family);
+        return { token: "pat-bm", apiKeyId: "k", accountScope: "s" };
+      },
+    });
+
+    emitServerRequest({
+      id: 20,
+      method: "interaction/requestProviderRuntimeHeaders",
+      params: { providerId: "account:zai-individual-coding-plan" },
+    });
+    emitServerRequest({
+      id: 21,
+      method: "interaction/requestProviderRuntimeHeaders",
+      params: { providerId: "account:bigmodel-individual-coding-plan" },
+    });
+    emitServerRequest({
+      id: 22,
+      method: "interaction/requestProviderRuntimeHeaders",
+      params: { providerId: "account:zai-team-coding-plan" },
+    });
+
+    await Promise.resolve();
+    await Promise.resolve();
+
+    expect(exchanged).toEqual(["bigmodel"]);
+    expect(responses).toEqual([
+      { id: 20, result: { headersApplied: true, requestAuth: { apiKey: "sk-manual" } } },
+      {
+        id: 22,
+        result: {
+          headersApplied: false,
+          errorMessage:
+            "Unsupported account provider for runtime headers: account:zai-team-coding-plan",
+        },
+      },
+      {
+        id: 21,
+        result: {
+          headersApplied: true,
+          requestAuth: { apiKey: "pat-bm", apiKeyId: "k", accountScope: "s" },
+        },
+      },
+    ]);
+  });
+});
