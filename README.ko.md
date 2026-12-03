@@ -50,29 +50,29 @@ ZCode는 처음 설치할 때 사용한 방식으로 업데이트합니다. Arch
 Paseo 0.19.0이 정의한 provider capability와 이 플러그인의 지원 현황입니다. ❌ 항목의 비고에는
 이 플러그인이 아직 구현하지 않은 것인지, ZCode Protocol V4가 지원하지 않는 것인지를 적었습니다.
 
-| Capability                    | 지원 | 비고                                                                                                                                          |
-| ----------------------------- | ---- | --------------------------------------------------------------------------------------------------------------------------------------------- |
-| `prompt.message`              | ✅   |                                                                                                                                               |
-| `prompt.command`              | ✅   |                                                                                                                                               |
-| `prompt.image`                | ✅   | [비정상 종료 시 이미지 파일이 남을 수 있음](docs/known-limitations/image-files-after-abrupt-shutdown.md)                                      |
-| `prompt.steer`                | ✅   |                                                                                                                                               |
-| `prompt.output_schema`        | ❌   | ZCode 미지원: V4 프롬프트에 출력 스키마를 지정할 수 없음                                                                                      |
-| `session.persistence`         | ✅   | [이어하기 시 MCP 서버](docs/known-limitations/mcp-servers-on-resume.md)                                                                       |
-| `session.list`                | ✅   | [디렉터리 범위](docs/known-limitations/session-import-directory-scope.md), [인덱스 크기](docs/known-limitations/session-import-index-size.md) |
-| `session.configure`           | ✅   |                                                                                                                                               |
-| `session.can_stop_runtime`    | ❌   | 미구현: Paseo 기본 유휴 정책을 따름                                                                                                           |
-| `session.archive`             | ❌   | ZCode 미지원: V4에 보관(archive) 명령이 없음                                                                                                  |
-| `session.unarchive`           | ❌   | ZCode 미지원: V4에 보관(archive) 명령이 없음                                                                                                  |
-| `session.launch_wrap`         | ❌   | 미구현                                                                                                                                        |
-| `session.metrics`             | ✅   | 현재 런타임의 누적 토큰 사용량을 보고하고, 성공한 실시간 턴에 메트릭을 표시합니다.                                                            |
-| `session.revert.files`        | ❌   | ZCode는 한 턴의 파일 변경만 복원합니다.                                                                                                       |
-| `session.revert.conversation` | ❌   | ZCode는 최신 사용자 입력을 편집해 다시 실행할 때 기록을 잘라냅니다.                                                                           |
-| `session.revert.both`         | ❌   | ZCode는 파일과 기록을 되돌린 뒤 편집한 최신 사용자 입력을 다시 실행합니다.                                                                    |
-| `session.subsession`          | ❌   | 미구현: 서브에이전트는 부모 타임라인에 도구 호출로 표시됨                                                                                     |
-| `permission`                  | ✅   |                                                                                                                                               |
-| `permission.tool_policy`      | ✅   |                                                                                                                                               |
-| `request.cancel`              | ❌   | 미구현                                                                                                                                        |
-| `timeline.plugin`             | ❌   | 미구현                                                                                                                                        |
+| Capability                    | 지원 | 비고                                                                                                                                                                                                                                      |
+| ----------------------------- | ---- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `prompt.message`              | ✅   |                                                                                                                                                                                                                                           |
+| `prompt.command`              | ✅   |                                                                                                                                                                                                                                           |
+| `prompt.image`                | ✅   | [비정상 종료 시 이미지 파일이 남을 수 있음](docs/known-limitations/image-files-after-abrupt-shutdown.md)                                                                                                                                  |
+| `prompt.steer`                | ✅   |                                                                                                                                                                                                                                           |
+| `prompt.output_schema`        | ❌   | [ZCode V4에 출력 스키마 필드가 없음](docs/known-limitations/prompt-output-schemas-unsupported.md)                                                                                                                                         |
+| `session.persistence`         | ✅   | [세션 재개 시 Paseo MCP 서버가 누락됨](docs/known-limitations/paseo-mcp-servers-missing-after-resume.md)                                                                                                                                  |
+| `session.list`                | ✅   | [한 디렉터리에서만 가져올 수 있음](docs/known-limitations/session-import-limited-to-one-directory.md), [초기 인덱스에는 디렉터리당 최대 200개 세션이 포함됨](docs/known-limitations/session-import-cold-index-limited-to-200-sessions.md) |
+| `session.configure`           | ✅   |                                                                                                                                                                                                                                           |
+| `session.can_stop_runtime`    | ❌   | 미구현: Paseo 기본 유휴 정책을 따름                                                                                                                                                                                                       |
+| `session.archive`             | ❌   | ZCode 미지원: V4에 보관(archive) 명령이 없음                                                                                                                                                                                              |
+| `session.unarchive`           | ❌   | ZCode 미지원: V4에 보관(archive) 명령이 없음                                                                                                                                                                                              |
+| `session.launch_wrap`         | ❌   | 미구현                                                                                                                                                                                                                                    |
+| `session.metrics`             | ✅   | 현재 런타임의 누적 토큰 사용량을 보고하고, 성공한 실시간 턴에 메트릭을 표시합니다.                                                                                                                                                        |
+| `session.revert.files`        | ❌   | ZCode는 한 턴의 파일 변경만 복원합니다.                                                                                                                                                                                                   |
+| `session.revert.conversation` | ❌   | ZCode는 최신 사용자 입력을 편집해 다시 실행할 때 기록을 잘라냅니다.                                                                                                                                                                       |
+| `session.revert.both`         | ❌   | ZCode는 파일과 기록을 되돌린 뒤 편집한 최신 사용자 입력을 다시 실행합니다.                                                                                                                                                                |
+| `session.subsession`          | ❌   | 미구현: 서브에이전트는 부모 타임라인에 도구 호출로 표시됨                                                                                                                                                                                 |
+| `permission`                  | ✅   |                                                                                                                                                                                                                                           |
+| `permission.tool_policy`      | ✅   |                                                                                                                                                                                                                                           |
+| `request.cancel`              | ❌   | 미구현                                                                                                                                                                                                                                    |
+| `timeline.plugin`             | ❌   | 미구현                                                                                                                                                                                                                                    |
 
 현재 제한 사항은 [docs/known-limitations](docs/known-limitations)를 참고하세요.
 
