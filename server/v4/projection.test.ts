@@ -1,5 +1,10 @@
 import { describe, expect, it } from "vitest";
-import { createV4SessionProjection, mapPermissionResponseToV4Answer } from "./projection";
+import {
+  conversationRowSchema,
+  createV4SessionProjection,
+  mapPermissionResponseToV4Answer,
+  rowToTimelineItem,
+} from "./projection";
 
 function completeFrame(
   subscriptionId: string,
@@ -487,6 +492,204 @@ describe("createV4SessionProjection", () => {
       mode: "guarded",
       planEnabled: true,
       planTransitionId: "tc-enter",
+    });
+  });
+
+  it("projects succeeded TodoWrite tool calls into todo timeline items without emitting tool_call", () => {
+    const projection = createV4SessionProjection("paseo-sess-5");
+    const snapshotEvents = projection.applyWireFrame(
+      completeFrame("sub-1", 0, 1, {
+        kind: "snapshot",
+        snapshot: {
+          protocolVersion: 1,
+          sessionId: "z-sess-5",
+          logEpoch: "epoch-1",
+          seq: 1,
+          revision: 1,
+          control: { phase: "running" },
+          rows: { window: [] },
+        },
+      }),
+    );
+    expect(snapshotEvents).toEqual([
+      {
+        type: "session.turn",
+        sessionId: "paseo-sess-5",
+        turnId: "zcode-turn-1",
+        state: "started",
+      },
+    ]);
+
+    expect(
+      projection.applyWireFrame(
+        completeFrame("sub-1", 1, 2, {
+          kind: "deltas",
+          deltas: [
+            {
+              op: "row.appended",
+              row: {
+                rowId: 10,
+                kind: "toolCall",
+                toolCallId: "tc-todo-1",
+                toolName: "TodoWrite",
+                status: "inputStreaming",
+                inputText: "",
+              },
+            },
+            {
+              op: "row.upserted",
+              row: {
+                rowId: 10,
+                kind: "toolCall",
+                toolCallId: "tc-todo-1",
+                toolName: "TodoWrite",
+                status: "running",
+                input: {
+                  todos: [
+                    { content: "Inspect schema", status: "completed", priority: "high" },
+                    { content: "Add projection", status: "in_progress", priority: "medium" },
+                  ],
+                },
+              },
+            },
+          ],
+        }),
+      ),
+    ).toEqual([]);
+
+    expect(
+      projection.applyWireFrame(
+        completeFrame("sub-1", 2, 3, {
+          kind: "deltas",
+          deltas: [
+            {
+              op: "row.upserted",
+              row: {
+                rowId: 10,
+                kind: "toolCall",
+                toolCallId: "tc-todo-1",
+                toolName: "TodoWrite",
+                status: "success",
+                input: {
+                  todos: [
+                    { content: "Inspect schema", status: "completed", priority: "high" },
+                    { content: "Add projection", status: "in_progress", priority: "medium" },
+                    { content: "Run tests", status: "pending", priority: "low" },
+                  ],
+                },
+                output: { text: "{}" },
+              },
+            },
+          ],
+        }),
+      ),
+    ).toEqual([
+      {
+        type: "timeline.item",
+        sessionId: "paseo-sess-5",
+        item: {
+          id: "zcode-row-10",
+          type: "todo",
+          items: [
+            { text: "Inspect schema", status: "completed", completed: true },
+            { text: "Add projection", status: "in_progress", completed: false },
+            { text: "Run tests", status: "pending", completed: false },
+          ],
+        },
+      },
+    ]);
+
+    expect(
+      projection.applyWireFrame(
+        completeFrame("sub-1", 3, 4, {
+          kind: "deltas",
+          deltas: [
+            {
+              op: "row.appended",
+              row: {
+                rowId: 11,
+                kind: "toolCall",
+                toolCallId: "tc-todo-2",
+                toolName: "TodoWrite",
+                status: "error",
+                error: { code: "invalid_input", message: "Bad todos" },
+              },
+            },
+            {
+              op: "row.appended",
+              row: {
+                rowId: 12,
+                kind: "toolCall",
+                toolCallId: "tc-todo-3",
+                toolName: "todo_write",
+                status: "success",
+                output: {
+                  text: JSON.stringify({
+                    todos: [
+                      { id: "t-1", content: "Ship", status: "completed", activeForm: "Shipping" },
+                    ],
+                  }),
+                },
+              },
+            },
+            {
+              op: "row.appended",
+              row: {
+                rowId: 13,
+                kind: "toolCall",
+                toolCallId: "tc-todo-4",
+                toolName: "TodoWrite",
+                status: "success",
+                input: { todos: [] },
+              },
+            },
+          ],
+        }),
+      ),
+    ).toEqual([
+      {
+        type: "timeline.item",
+        sessionId: "paseo-sess-5",
+        item: {
+          id: "zcode-row-12",
+          type: "todo",
+          items: [
+            {
+              id: "t-1",
+              text: "Ship",
+              status: "completed",
+              completed: true,
+              activeForm: "Shipping",
+            },
+          ],
+        },
+      },
+      {
+        type: "timeline.item",
+        sessionId: "paseo-sess-5",
+        item: {
+          id: "zcode-row-13",
+          type: "todo",
+          items: [],
+        },
+      },
+    ]);
+  });
+
+  it("maps historical rows directly via rowToTimelineItem for older history pages", () => {
+    const todoSuccess = conversationRowSchema.parse({
+      rowId: 22,
+      kind: "toolCall",
+      toolCallId: "tc-h-1",
+      toolName: "TodoWrite",
+      status: "success",
+      input: { todos: [{ content: "Verify history", status: "completed", priority: "high" }] },
+    });
+
+    expect(rowToTimelineItem(todoSuccess)).toEqual({
+      id: "zcode-row-22",
+      type: "todo",
+      items: [{ text: "Verify history", status: "completed", completed: true }],
     });
   });
 });
