@@ -114,6 +114,7 @@ describe("createZCodeNativeProvider", () => {
 
     expect(provider.id).toBe(ZCODE_NATIVE_PROVIDER_ID);
     expect(provider.label).toBe("ZCode Native");
+    expect(provider.icon).toBe("icon.svg");
     expect(provider.command).toEqual(DEFAULT_ZCODE_COMMAND);
   });
 
@@ -330,6 +331,60 @@ describe("createZCodeNativeProvider", () => {
       topic: "conversation/zcode-existing-99",
       clientMode: "desktop-continuous",
     });
+
+    await connection.close();
+  });
+
+  it("responds to catalog requests with ZCode modes and models", async () => {
+    const fake = createFakeZCodeTransport();
+    const provider = createZCodeNativeProvider({
+      createTransport: () => fake.transport,
+      prepareTransport: async () => {},
+      resolveCatalog: () => ({
+        models: [{ id: "glm-5", label: "glm-5", isDefault: true }],
+        modes: [
+          { id: "build", label: "Build" },
+          { id: "plan", label: "Plan" },
+        ],
+        defaultModel: "glm-5",
+        defaultMode: "build",
+      }),
+    });
+
+    const connection = await provider.connect({
+      versions: [1],
+      capabilities: ["prompt.message", "session.persistence"],
+      launch: {
+        command: DEFAULT_ZCODE_COMMAND[0],
+        args: DEFAULT_ZCODE_COMMAND.slice(1),
+        env: {},
+      },
+    });
+
+    const events: ProviderEvent[] = [];
+    connection.onEvent((event) => {
+      events.push(event);
+    });
+
+    await connection.send({ type: "catalog", requestId: "req-cat" });
+    await flushMicrotasks();
+
+    expect(events).toEqual([
+      {
+        type: "catalog",
+        requestId: "req-cat",
+        catalog: {
+          models: [{ id: "glm-5", label: "glm-5", isDefault: true }],
+          modes: [
+            { id: "build", label: "Build" },
+            { id: "plan", label: "Plan" },
+          ],
+          defaultModel: "glm-5",
+          defaultMode: "build",
+        },
+      },
+      { type: "request.completed", requestId: "req-cat" },
+    ]);
 
     await connection.close();
   });

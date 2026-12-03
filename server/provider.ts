@@ -2,10 +2,13 @@ import { randomUUID } from "node:crypto";
 import {
   negotiateProviderCapabilities,
   requireProviderCapabilities,
+  type ProviderCatalog,
   type ProviderConnection,
   type ProviderEvent,
   type ProviderInput,
   type ProviderLaunch,
+  type ProviderMode,
+  type ProviderModel,
   type ProviderPersistence,
   type ProviderPrompt,
   type ProviderRegistration,
@@ -117,6 +120,7 @@ export class SessionNotFoundError extends Error {
 export interface ZCodeNativeProviderDependencies {
   createTransport?(launch: ProviderLaunch): ZCodeTransport;
   prepareTransport?(transport: ZCodeTransport, launch: ProviderLaunch): Promise<void>;
+  resolveCatalog?(launch: ProviderLaunch): ProviderCatalog;
 }
 
 interface ActiveSession {
@@ -202,16 +206,73 @@ function parsePersistedZCodeSessionId(persistence: ProviderPersistence | undefin
   return parsed.success ? parsed.data.zcodeSessionId : null;
 }
 
+const DEFAULT_ZCODE_MODES: readonly ProviderMode[] = [
+  { id: "plan", label: "Plan", description: "Plan without editing files or running commands" },
+  { id: "build", label: "Build", description: "Default coding mode with tool approvals" },
+  { id: "edit", label: "Edit", description: "Auto-approve file edits" },
+  { id: "guarded", label: "Guarded", description: "Strict approval checks" },
+  {
+    id: "yolo",
+    label: "Yolo",
+    description: "Approve tool calls automatically",
+    isUnattended: true,
+  },
+];
+
+function defaultResolveCatalog(launch: ProviderLaunch): ProviderCatalog {
+  const effectiveLaunch = withBuiltinProviderConfigEnv(launch);
+  const builtinPath =
+    effectiveLaunch.env.ZCODE_BUILTIN_PROVIDER_CONFIG_FILE ?? DEFAULT_BUILTIN_PROVIDER_CONFIG_FILE;
+  const builtinRaw = readBuiltinProviderConfigFile(builtinPath);
+  const credentialsPath = defaultCredentialsFilePath(effectiveLaunch.env);
+  const store = readCredentialStore(
+    credentialsPath,
+    createDefaultCredentialStoreDependencies(effectiveLaunch.env),
+  );
+  const entitled = detectEntitledCodingPlanFamilies(store);
+  const accountConfig = buildAccountProviderConfig(builtinRaw, entitled);
+
+  const seenModels = new Set<string>();
+  const models: ProviderModel[] = [];
+
+  if (accountConfig) {
+    const providerEntries = Object.entries(accountConfig.providers);
+    const entitledEntries = providerEntries.filter(([, cfg]) => cfg.access.entitled);
+    const sourceEntries = entitledEntries.length > 0 ? entitledEntries : providerEntries;
+    for (const [, cfg] of sourceEntries) {
+      for (const modelId of cfg.builtinModelIds ?? []) {
+        if (!seenModels.has(modelId)) {
+          seenModels.add(modelId);
+          models.push({
+            id: modelId,
+            label: modelId,
+            ...(models.length === 0 ? { isDefault: true } : {}),
+          });
+        }
+      }
+    }
+  }
+
+  return {
+    models,
+    modes: DEFAULT_ZCODE_MODES,
+    ...(models[0] ? { defaultModel: models[0].id } : {}),
+    defaultMode: "build",
+  };
+}
+
 export function createZCodeNativeProvider(
   deps: ZCodeNativeProviderDependencies = {},
 ): ProviderRegistration {
   const createTransport = deps.createTransport ?? defaultCreateTransport;
   const prepareTransport = deps.prepareTransport ?? defaultPrepareTransport;
+  const resolveCatalog = deps.resolveCatalog ?? defaultResolveCatalog;
 
   return {
     id: ZCODE_NATIVE_PROVIDER_ID,
     label: "ZCode Native",
     description: "Native ZCode provider connecting directly to ZCode app-server over stdio",
+    icon: "icon.svg",
     command: DEFAULT_ZCODE_COMMAND,
     async connect(request) {
       if (!request.versions.includes(1)) {
@@ -227,7 +288,7 @@ export function createZCodeNativeProvider(
       );
       const transport = createTransport(launch);
       await prepareTransport(transport, launch);
-      return createConnection(transport, capabilities);
+      return createConnection(transport, capabilities, () => resolveCatalog(launch));
     },
   };
 }
@@ -235,6 +296,7 @@ export function createZCodeNativeProvider(
 function createConnection(
   transport: ZCodeTransport,
   capabilities: readonly string[],
+  getCatalog: () => ProviderCatalog,
 ): ProviderConnection {
   const connectionId = `paseo-conn-${randomUUID()}`;
   const clientId = `paseo-client-${randomUUID()}`;
@@ -532,6 +594,17 @@ function createConnection(
       return;
     }
     switch (input.type) {
+      case "catalog":
+        emit({
+          type: "catalog",
+          requestId: input.requestId,
+          catalog: getCatalog(),
+        });
+        emit({
+          type: "request.completed",
+          requestId: input.requestId,
+        });
+        return;
       case "session.open":
         void handleSessionOpen(input);
         return;
