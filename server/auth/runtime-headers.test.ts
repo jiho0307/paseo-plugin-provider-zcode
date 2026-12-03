@@ -5,6 +5,7 @@ import {
   createProjectTokenResolver,
   detectEntitledCodingPlanFamilies,
   extractCodingPlanLoginToken,
+  findPersonalCodingPlanApiKey,
   resolveAccountProviderAuth,
   resolveBuiltinModelCatalog,
 } from "./runtime-headers";
@@ -470,5 +471,85 @@ describe("runtime-headers", () => {
         contextWindowMaxTokens: 1_000_000,
       },
     ]);
+  });
+
+  it("adds Coding Plan API key providers from the personal provider config", () => {
+    const builtin = {
+      revision: 47,
+      config: {
+        providerConfigRules: {
+          templateRules: [
+            {
+              templateId: "zai-api",
+              config: { builtinModelIds: ["GLM-5.4", "GLM-5-Turbo", "GLM-5.3-Flash"] },
+            },
+          ],
+          providerRules: [
+            {
+              providerId: "account:zai-individual-coding-plan",
+              config: {
+                builtinModelIds: ["GLM-5.3-Flash"],
+                access: { type: "zhipu-account", accountType: "zai" },
+              },
+            },
+          ],
+        },
+        modelConfigRules: {
+          modelRules: [
+            {
+              modelMatch: ".*",
+              config: {
+                properties: { contextWindow: 1_000_000 },
+                optionSpecs: { reasoningLevel: { values: ["low", "high"] } },
+              },
+            },
+          ],
+          templateModelRules: [
+            { templateId: "zai-api", modelId: "GLM-5.4", config: { enabled: true } },
+            { templateId: "zai-api", modelId: "GLM-5-Turbo", config: { enabled: false } },
+          ],
+        },
+      },
+    };
+    const personal = {
+      schemaVersion: 1,
+      config: {
+        providerConfigRules: {
+          providerRules: [
+            {
+              providerId: "zai-api",
+              templateId: "zai-api",
+              config: { access: { type: "zhipu-coding-plan-api-key", apiKey: "zai-key" } },
+            },
+            {
+              providerId: "custom-openai",
+              config: { access: { type: "api-key", apiKey: "other-key" } },
+            },
+          ],
+        },
+      },
+    };
+
+    const entry = (providerId: string, modelId: string) => ({
+      providerId,
+      modelId,
+      reasoningLevels: ["low", "high"],
+      defaultReasoningLevel: "high",
+      contextWindowMaxTokens: 1_000_000,
+    });
+    expect(resolveBuiltinModelCatalog(builtin, new Set(), personal)).toEqual([
+      entry("zai-api", "GLM-5.4"),
+      entry("zai-api", "GLM-5.3-Flash"),
+    ]);
+    expect(resolveBuiltinModelCatalog(builtin, new Set(["zai"]), personal)).toEqual([
+      entry("account:zai-individual-coding-plan", "GLM-5.3-Flash"),
+      entry("zai-api", "GLM-5.4"),
+    ]);
+    expect(findPersonalCodingPlanApiKey(personal, "zai-api")).toEqual({
+      providerId: "zai-api",
+      apiKey: "zai-key",
+    });
+    expect(findPersonalCodingPlanApiKey(personal, "bigmodel-api")).toBe(null);
+    expect(findPersonalCodingPlanApiKey(null, "zai-api")).toBe(null);
   });
 });

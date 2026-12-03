@@ -3,6 +3,7 @@ import { describe, expect, it } from "vitest";
 import {
   createZCodeNativeProvider,
   DEFAULT_ZCODE_COMMAND,
+  personalProviderConfigFilePath,
   ProviderConnectionClosedError,
   UnsupportedProviderProtocolError,
   ZCODE_NATIVE_PROVIDER_ID,
@@ -116,6 +117,20 @@ async function flushMicrotasks(): Promise<void> {
   await Promise.resolve();
   await Promise.resolve();
 }
+
+describe("personalProviderConfigFilePath", () => {
+  it("prefers the launch override over the data base directory default", () => {
+    expect(personalProviderConfigFilePath({ ZCODE_DATA_BASE_DIR: "/data" })).toBe(
+      "/data/.zcode/v2/provider_config.json",
+    );
+    expect(
+      personalProviderConfigFilePath({
+        ZCODE_DATA_BASE_DIR: "/data",
+        ZCODE_PERSONAL_PROVIDER_CONFIG_FILE: "/custom/provider_config.json",
+      }),
+    ).toBe("/custom/provider_config.json");
+  });
+});
 
 describe("createZCodeNativeProvider", () => {
   it("registers zcode-native metadata and default app-server command", () => {
