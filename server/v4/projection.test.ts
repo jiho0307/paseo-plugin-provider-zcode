@@ -29,6 +29,44 @@ function completeFrame(
 }
 
 describe("createV4SessionProjection", () => {
+  it("skips initial history while retaining rows for live updates", () => {
+    const projection = createV4SessionProjection("paseo-sess-1", false);
+    expect(
+      projection.applyWireFrame(
+        completeFrame("sub-1", 0, 1, {
+          kind: "snapshot",
+          snapshot: {
+            protocolVersion: 1,
+            sessionId: "z-sess-1",
+            logEpoch: "epoch-1",
+            seq: 1,
+            revision: 1,
+            control: { phase: "running" },
+            rows: {
+              window: [{ rowId: 1, kind: "assistantText", text: "Hello", state: "streaming" }],
+            },
+          },
+        }),
+      ),
+    ).toEqual([
+      { type: "session.turn", sessionId: "paseo-sess-1", turnId: "zcode-turn-1", state: "started" },
+    ]);
+    expect(
+      projection.applyWireFrame(
+        completeFrame("sub-1", 1, 2, {
+          kind: "deltas",
+          deltas: [{ op: "row.delta", rowId: 1, path: "text", append: " again" }],
+        }),
+      ),
+    ).toEqual([
+      {
+        type: "timeline.item",
+        sessionId: "paseo-sess-1",
+        item: { id: "zcode-row-1", type: "assistant_message", text: "Hello again" },
+      },
+    ]);
+  });
+
   it("reports usage from snapshots and replaces it on usage deltas", () => {
     const projection = createV4SessionProjection("paseo-sess-1");
     const cumulative = {

@@ -53,6 +53,10 @@ import {
   type ZCodeMcpConfig,
 } from "./mcp-servers";
 
+import { readSessionsIndex } from "./v4/sessions-index";
+import { historySnapshotFrameSchema, readOlderHistory } from "./v4/history";
+import { subscribeToSnapshot, unsubscribeV4 } from "./v4/subscription";
+
 export const ZCODE_NATIVE_PROVIDER_ID = "zcode";
 
 export const DEFAULT_ZCODE_COMMAND = [
@@ -68,6 +72,7 @@ const SUPPORTED_CAPABILITIES = [
   "prompt.command",
   "prompt.image",
   "session.persistence",
+  "session.list",
   "session.configure",
   "permission",
 ] as const;
@@ -661,10 +666,48 @@ function createConnection(
     releaseAllStagedImages();
   });
 
+  async function handleSessions(
+    input: Extract<ProviderInput, { type: "sessions" }>,
+  ): Promise<void> {
+    try {
+      const cwd = input.cwd;
+      const entries = cwd ? await readSessionsIndex(transport, cwd) : [];
+      const query = input.query?.trim().toLowerCase();
+      const sessions = cwd
+        ? entries
+            .filter(
+              ({ title, lastAssistantPreview }) =>
+                !query ||
+                [title, lastAssistantPreview, basename(cwd)].some((value) =>
+                  value?.toLowerCase().includes(query),
+                ),
+            )
+            .sort((a, b) => b.lastActivityAt - a.lastActivityAt)
+            .slice(0, input.limit)
+            .map(({ sessionId, title, lastAssistantPreview, lastActivityAt }) => ({
+              persistence: { version: 1, data: { zcodeSessionId: sessionId, workspacePath: cwd } },
+              cwd,
+              title,
+              ...(lastAssistantPreview ? { description: lastAssistantPreview } : {}),
+              updatedAt: new Date(lastActivityAt).toISOString(),
+            }))
+        : [];
+      emit({ type: "sessions", requestId: input.requestId, sessions });
+      emit({ type: "request.completed", requestId: input.requestId });
+    } catch (error) {
+      emit({
+        type: "request.failed",
+        requestId: input.requestId,
+        error: { message: error instanceof Error ? error.message : String(error) },
+      });
+    }
+  }
+
   async function handleSessionOpen(
     input: Extract<ProviderInput, { type: "session.open" }>,
   ): Promise<void> {
     let openingTopic: string | undefined;
+    let openingSubscriptionId: string | undefined;
     try {
       const catalog = getCatalog();
       const requestedModelId = input.config.model ?? catalog.defaultModel;
@@ -698,6 +741,7 @@ function createConnection(
       };
 
       let zcodeSessionId = parsePersistedZCodeSessionId(input.persistence);
+      const replayHistory = zcodeSessionId !== null && input.history === "replay";
       let mcpWarnings: string[] = [];
 
       if (!zcodeSessionId) {
@@ -739,23 +783,30 @@ function createConnection(
       // The subscribe ACK and initial frames can arrive in the same stdout chunk.
       const pendingFrames: Array<{ subscriptionId: string; params: unknown }> = [];
       openingFrames.set(topic, pendingFrames);
-      const subscribed = await transport.request(
-        "v4/conversation/subscribe",
-        {
-          topic,
-          connectionId,
-          clientMode: "desktop-continuous",
-        },
-        { resultSchema: subscribeAckResultSchema, timeoutMs: 15_000 },
-      );
+      const history = replayHistory
+        ? await subscribeToSnapshot(transport, topic, connectionId, historySnapshotFrameSchema)
+        : null;
+      const subscriptionId =
+        history?.subscriptionId ??
+        (
+          await transport.request(
+            "v4/conversation/subscribe",
+            { topic, connectionId, clientMode: "desktop-continuous" },
+            { resultSchema: subscribeAckResultSchema, timeoutMs: 15_000 },
+          )
+        ).ack.subscriptionId;
+      openingSubscriptionId = subscriptionId;
+      const olderItems = history
+        ? await readOlderHistory(transport, zcodeSessionId, history.snapshot)
+        : [];
 
       const session: ActiveSession = {
         paseoSessionId: input.sessionId,
         zcodeSessionId,
         workspacePath: input.config.cwd,
         topic,
-        subscriptionId: subscribed.ack.subscriptionId,
-        projection: createV4SessionProjection(input.sessionId),
+        subscriptionId,
+        projection: createV4SessionProjection(input.sessionId, input.history === "replay"),
         ...(providerId ? { providerId } : {}),
         ...(requestedModelId ? { model: requestedModelId } : {}),
         mode,
@@ -800,6 +851,9 @@ function createConnection(
         sessionId: input.sessionId,
         config: buildProviderConfigState(catalog, session),
       });
+      for (const item of olderItems) {
+        emit({ type: "timeline.item", sessionId: input.sessionId, item });
+      }
       for (const frame of pendingFrames) {
         if (frame.subscriptionId === session.subscriptionId) {
           for (const event of session.projection.applyWireFrame(frame.params)) {
@@ -862,6 +916,9 @@ function createConnection(
     } finally {
       if (openingTopic) {
         openingFrames.delete(openingTopic);
+        if (openingSubscriptionId) {
+          await unsubscribeV4(transport, openingTopic, connectionId, openingSubscriptionId);
+        }
       }
     }
   }
@@ -1148,19 +1205,7 @@ function createConnection(
     if (session) {
       sessions.delete(input.sessionId);
       sessionsByTopic.delete(session.topic);
-      try {
-        await transport.request(
-          "v4/conversation/unsubscribe",
-          {
-            topic: session.topic,
-            subscriptionId: session.subscriptionId,
-            connectionId,
-          },
-          { timeoutMs: 5_000 },
-        );
-      } catch {
-        // Best-effort unsubscribe during close.
-      }
+      await unsubscribeV4(transport, session.topic, connectionId, session.subscriptionId);
     }
 
     emit({ type: "session.closed", sessionId: input.sessionId });
@@ -1182,6 +1227,9 @@ function createConnection(
           type: "request.completed",
           requestId: input.requestId,
         });
+        return;
+      case "sessions":
+        void handleSessions(input);
         return;
       case "session.open":
         void handleSessionOpen(input);
