@@ -56,6 +56,19 @@ const permissionPayloadSchema = z.object({
   options: z.array(permissionOptionSchema),
 });
 
+const planApprovalPayloadSchema = z.object({
+  kind: z.literal("userInput"),
+  toolCallId: z.string().optional(),
+  input: z.object({ plan: z.string() }).optional(),
+  schema: z.object({ interaction: z.literal("plan_approval") }),
+});
+
+const sessionConfigSchema = z.object({
+  mode: z.string(),
+  planEnabled: z.boolean().optional(),
+  planTransition: z.object({ toolCallId: z.string() }).optional(),
+});
+
 const pendingInteractionSchema = z.object({
   interactionId: z.string(),
   kind: z.string(),
@@ -139,6 +152,7 @@ const conversationSnapshotSchema = z.object({
   revision: z.number(),
   control: sessionControlSchema,
   usage: sessionUsageSchema.optional(),
+  config: sessionConfigSchema.optional(),
   pendingInteractions: z.array(pendingInteractionSchema).default([]),
   rows: z.object({
     window: z.array(conversationRowSchema),
@@ -149,6 +163,7 @@ const statePatchSchema = z.object({
   revision: z.number().optional(),
   control: sessionControlSchema.optional(),
   usage: sessionUsageSchema.optional(),
+  config: sessionConfigSchema.optional(),
   pendingInteractions: z.array(pendingInteractionSchema).optional(),
 });
 
@@ -211,12 +226,20 @@ export interface V4SessionProjectionState {
   revision: number;
   phase: V4SessionPhase | null;
   activeTurnId: string | null;
+  config: V4SessionConfig | null;
+}
+
+export interface V4SessionConfig {
+  mode: string;
+  planEnabled: boolean;
+  /** Changes when a ZCode tool (EnterPlanMode, ExitPlanMode) toggles plan mode. */
+  planTransitionId: string | null;
 }
 
 export interface V4SessionProjection {
   applyWireFrame(rawFrame: unknown): ProviderEvent[];
   getState(): V4SessionProjectionState;
-  getPermissionActions(permissionId: string): readonly ProviderPermissionAction[] | undefined;
+  getPermissionRequest(permissionId: string): ProviderPermissionRequest | undefined;
 }
 
 function toJsonValue(value: unknown): JsonValue {
@@ -440,12 +463,41 @@ function isRejectOption(option: { optionId: string; kind?: string }): boolean {
   );
 }
 
+function mapPlanApprovalInteraction(
+  interaction: z.infer<typeof pendingInteractionSchema>,
+): ProviderPermissionRequest | null {
+  const parsed = planApprovalPayloadSchema.safeParse(interaction.payload);
+  if (!parsed.success) {
+    return null;
+  }
+
+  return {
+    id: interaction.interactionId,
+    name: "ExitPlanMode",
+    kind: "plan",
+    title: "Plan",
+    description: "Review the proposed plan before implementation starts.",
+    ...(parsed.data.input ? { input: { plan: parsed.data.input.plan } } : {}),
+    actions: [
+      { id: "dismiss", label: "Dismiss", behavior: "deny", variant: "danger", intent: "dismiss" },
+      {
+        id: "implement",
+        label: "Implement",
+        behavior: "allow",
+        variant: "primary",
+        intent: "implement",
+      },
+    ],
+    ...(parsed.data.toolCallId ? { metadata: { toolCallId: parsed.data.toolCallId } } : {}),
+  };
+}
+
 function mapPermissionInteraction(
   interaction: z.infer<typeof pendingInteractionSchema>,
 ): ProviderPermissionRequest | null {
   const parsed = permissionPayloadSchema.safeParse(interaction.payload);
   if (!parsed.success) {
-    return null;
+    return mapPlanApprovalInteraction(interaction);
   }
 
   const actions: ProviderPermissionAction[] = parsed.data.options.map((option) => {
@@ -481,6 +533,15 @@ export function createV4SessionProjection(paseoSessionId: string): V4SessionProj
   let phase: V4SessionPhase | null = null;
   let activeTurnId: string | null = null;
   let turnCounter = 0;
+  let config: V4SessionConfig | null = null;
+
+  function applyConfig(next: z.infer<typeof sessionConfigSchema>): void {
+    config = {
+      mode: next.mode,
+      planEnabled: next.planEnabled ?? false,
+      planTransitionId: next.planTransition?.toolCallId ?? null,
+    };
+  }
 
   const rows = new Map<number, V4Row>();
   const pendingPermissions = new Map<string, ProviderPermissionRequest>();
@@ -620,6 +681,9 @@ export function createV4SessionProjection(paseoSessionId: string): V4SessionProj
       }
 
       syncPendingInteractions(snapshot.pendingInteractions, events);
+      if (snapshot.config) {
+        applyConfig(snapshot.config);
+      }
       if (snapshot.usage) {
         events.push(usageEvent(snapshot.usage));
       }
@@ -697,6 +761,9 @@ export function createV4SessionProjection(paseoSessionId: string): V4SessionProj
         if (delta.patch.revision !== undefined) {
           revision = delta.patch.revision;
         }
+        if (delta.patch.config) {
+          applyConfig(delta.patch.config);
+        }
         if (delta.patch.pendingInteractions !== undefined) {
           syncPendingInteractions(delta.patch.pendingInteractions, events);
         }
@@ -756,11 +823,11 @@ export function createV4SessionProjection(paseoSessionId: string): V4SessionProj
     },
 
     getState() {
-      return { logEpoch, seq, revision, phase, activeTurnId };
+      return { logEpoch, seq, revision, phase, activeTurnId, config };
     },
 
-    getPermissionActions(permissionId) {
-      return pendingPermissions.get(permissionId)?.actions;
+    getPermissionRequest(permissionId) {
+      return pendingPermissions.get(permissionId);
     },
   };
 }
@@ -771,17 +838,37 @@ export interface V4ResolveInteractionPayload {
     optionId?: string;
     freeText?: string;
     action: "accept" | "decline" | "cancel";
+    content?: { answer: string };
   };
 }
 
+// ZCode reads a plan approval from `content.answer`: "approve" approves, and any other text is
+// feedback that sends the plan back for revision.
+const PLAN_APPROVAL_APPROVE = "approve";
+
 export function mapPermissionResponseToV4Answer(
   interactionId: string,
-  actions: readonly ProviderPermissionAction[] | undefined,
+  request: ProviderPermissionRequest | undefined,
   response: ProviderPermissionResponse,
 ): V4ResolveInteractionPayload {
+  if (request?.kind === "plan") {
+    if (response.behavior === "allow") {
+      return {
+        interactionId,
+        answer: { action: "accept", content: { answer: PLAN_APPROVAL_APPROVE } },
+      };
+    }
+    return {
+      interactionId,
+      answer: response.message
+        ? { action: "accept", content: { answer: response.message } }
+        : { action: "decline" },
+    };
+  }
+
   const matchingOptionId =
     response.selectedActionId ??
-    actions?.find((action) => action.behavior === response.behavior)?.id;
+    request?.actions?.find((action) => action.behavior === response.behavior)?.id;
 
   const freeText = response.behavior === "deny" ? response.message : undefined;
   return {

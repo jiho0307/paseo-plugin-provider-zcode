@@ -3,6 +3,7 @@ import { describe, expect, it } from "vitest";
 import {
   createZCodeNativeProvider,
   DEFAULT_ZCODE_COMMAND,
+  DEFAULT_ZCODE_MODES,
   personalProviderConfigFilePath,
   ProviderConnectionClosedError,
   UnsupportedProviderProtocolError,
@@ -117,6 +118,15 @@ const DEFAULT_SESSION_CONFIG: ProviderSessionConfig = {
   persist: true,
 };
 
+const PLAN_MODE_CONTROL = {
+  type: "toggle",
+  key: "plan_mode",
+  label: "Plan mode",
+  description: "Plan before editing.",
+  icon: "lightbulb",
+  defaultValue: false,
+};
+
 async function flushMicrotasks(): Promise<void> {
   await Promise.resolve();
   await Promise.resolve();
@@ -162,6 +172,33 @@ describe("createZCodeNativeProvider", () => {
         },
       }),
     ).rejects.toThrow(UnsupportedProviderProtocolError);
+  });
+
+  it("offers the ZCode desktop permission modes with their desktop labels", () => {
+    expect(DEFAULT_ZCODE_MODES).toEqual([
+      {
+        id: "build",
+        label: "Ask before changes",
+        description: "Ask before file changes.",
+        icon: "Shield",
+        colorTier: "safe",
+      },
+      {
+        id: "guarded",
+        label: "Autonomous mode",
+        description: "Ask when there's risk",
+        icon: "ShieldCheck",
+        colorTier: "moderate",
+      },
+      {
+        id: "yolo",
+        label: "Full access",
+        description: "Run with fewer confirmations.",
+        icon: "ShieldOff",
+        colorTier: "dangerous",
+        isUnattended: true,
+      },
+    ]);
   });
 
   it("publishes ZCode workspace slash commands and accepts selected commands", async () => {
@@ -323,6 +360,8 @@ describe("createZCodeNativeProvider", () => {
             { id: "high", label: "High", isDefault: true },
             { id: "max", label: "Max" },
           ],
+          controls: [PLAN_MODE_CONTROL],
+          providerOptions: { plan_mode: false },
         },
       },
       {
@@ -698,7 +737,7 @@ describe("createZCodeNativeProvider", () => {
 
     const connection = await provider.connect({
       versions: [1],
-      capabilities: ["prompt.message", "session.persistence", "session.configure"],
+      capabilities: ["prompt.message", "session.persistence", "session.configure", "permission"],
       launch: {
         command: DEFAULT_ZCODE_COMMAND[0],
         args: DEFAULT_ZCODE_COMMAND.slice(1),
@@ -710,6 +749,7 @@ describe("createZCodeNativeProvider", () => {
       "prompt.message",
       "session.persistence",
       "session.configure",
+      "permission",
     ]);
 
     const events: ProviderEvent[] = [];
@@ -724,8 +764,9 @@ describe("createZCodeNativeProvider", () => {
       config: {
         ...DEFAULT_SESSION_CONFIG,
         model: "GLM-5.3-Flash",
-        mode: "plan",
+        mode: "guarded",
         thinkingOption: "max",
+        providerOptions: { plan_mode: true },
       },
       history: "replay",
     });
@@ -742,7 +783,8 @@ describe("createZCodeNativeProvider", () => {
             provider: "account:zai-individual-coding-plan",
             model: "GLM-5.3-Flash",
             thought: "max",
-            mode: "plan",
+            mode: "guarded",
+            planEnabled: true,
             modelSelection: {
               providerId: "account:zai-individual-coding-plan",
               modelId: "GLM-5.3-Flash",
@@ -763,6 +805,7 @@ describe("createZCodeNativeProvider", () => {
       changes: {
         model: "GLM-5-Turbo",
         mode: "yolo",
+        providerOptions: { plan_mode: false },
       },
     });
     await flushMicrotasks();
@@ -806,6 +849,8 @@ describe("createZCodeNativeProvider", () => {
             { id: "disabled", label: "Disabled" },
             { id: "enabled", label: "Enabled", isDefault: true },
           ],
+          controls: [PLAN_MODE_CONTROL],
+          providerOptions: { plan_mode: false },
         },
       },
       { type: "request.completed", requestId: "req-cfg-1" },
@@ -834,6 +879,7 @@ describe("createZCodeNativeProvider", () => {
         payload: {
           text: "Ping",
           mode: "yolo",
+          planEnabled: false,
           modelSelection: {
             providerId: "account:zai-individual-coding-plan",
             modelId: "GLM-5-Turbo",
@@ -843,6 +889,118 @@ describe("createZCodeNativeProvider", () => {
       },
     });
 
+    await connection.close();
+  });
+  it("rejects unknown provider options without changing the session", async () => {
+    const fake = createFakeZCodeTransport();
+    const provider = createZCodeNativeProvider({
+      createTransport: () => fake.transport,
+      prepareTransport: async () => {},
+      resolveCatalog: () => ({ models: [], modes: DEFAULT_ZCODE_MODES }),
+    });
+    const connection = await provider.connect({
+      versions: [1],
+      capabilities: ["prompt.message", "session.configure"],
+      launch: { command: DEFAULT_ZCODE_COMMAND[0], args: [], env: {} },
+    });
+    const events: ProviderEvent[] = [];
+    connection.onEvent((event) => events.push(event));
+    await connection.send({
+      type: "session.open",
+      requestId: "open",
+      sessionId: "paseo-1",
+      config: DEFAULT_SESSION_CONFIG,
+      history: "replay",
+    });
+    await flushMicrotasks();
+    events.length = 0;
+
+    await connection.send({
+      type: "session.configure",
+      requestId: "cfg",
+      sessionId: "paseo-1",
+      changes: { providerOptions: { plan_mode: true, fast: true } },
+    });
+    await flushMicrotasks();
+
+    expect(events).toEqual([
+      {
+        type: "request.failed",
+        requestId: "cfg",
+        error: { message: "Unsupported ZCode option: fast" },
+      },
+    ]);
+    await connection.close();
+  });
+
+  it("follows plan mode changes that ZCode tools make", async () => {
+    const fake = createFakeZCodeTransport();
+    const provider = createZCodeNativeProvider({
+      createTransport: () => fake.transport,
+      prepareTransport: async () => {},
+      resolveCatalog: () => ({ models: [], modes: DEFAULT_ZCODE_MODES }),
+    });
+    const connection = await provider.connect({
+      versions: [1],
+      capabilities: ["prompt.message", "session.configure"],
+      launch: { command: DEFAULT_ZCODE_COMMAND[0], args: [], env: {} },
+    });
+    const events: ProviderEvent[] = [];
+    connection.onEvent((event) => events.push(event));
+    await connection.send({
+      type: "session.open",
+      requestId: "open",
+      sessionId: "paseo-1",
+      config: { ...DEFAULT_SESSION_CONFIG, mode: "guarded" },
+      history: "replay",
+    });
+    await flushMicrotasks();
+    events.length = 0;
+
+    function emitConfigFrame(toSeq: number, config: Record<string, unknown>): void {
+      fake.emitNotification({
+        method: "v4/conversation/frame",
+        params: {
+          wireVersion: 3,
+          kind: "complete",
+          deliveryKind: "online",
+          logicalFrameId: `f-${toSeq}`,
+          logicalFrameOrdinal: toSeq,
+          topic: "conversation/zcode-sess-1",
+          subscriptionId: "sub-1",
+          frame: {
+            topic: "conversation/zcode-sess-1",
+            subscriptionId: "sub-1",
+            fromSeq: toSeq - 1,
+            toSeq,
+            sentAt: 1_700_000_000_000,
+            payload: { kind: "deltas", deltas: [{ op: "state.updated", patch: { config } }] },
+          },
+        },
+      });
+    }
+
+    emitConfigFrame(1, { mode: "guarded", planEnabled: false });
+    emitConfigFrame(2, {
+      mode: "guarded",
+      planEnabled: true,
+      planTransition: { toolCallId: "tc-enter", planEnabled: true },
+    });
+
+    expect(events).toEqual([
+      {
+        type: "session.config",
+        sessionId: "paseo-1",
+        config: {
+          mode: "guarded",
+          models: [],
+          modes: DEFAULT_ZCODE_MODES,
+          thinkingOptions: [],
+          controls: [PLAN_MODE_CONTROL],
+          providerOptions: { plan_mode: true },
+        },
+      },
+    ]);
     await connection.close();
   });
 });
