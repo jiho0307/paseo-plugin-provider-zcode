@@ -6,7 +6,6 @@ import {
   personalProviderConfigFilePath,
   ProviderConnectionClosedError,
   UnsupportedProviderProtocolError,
-  ZCODE_NATIVE_PROVIDER_ID,
 } from "./provider";
 import type { ZCodeNotification, ZCodeServerRequest } from "./transport/protocol";
 import type { ZCodeTransport } from "./transport/stdio";
@@ -46,6 +45,13 @@ function createFakeZCodeTransport(initialFrame?: ZCodeNotification) {
         } else {
           result = { status: "accepted", commandId: "cmd-next" };
         }
+      } else if (method === "workspace/readPresentation") {
+        result = {
+          slashCommands: [
+            { name: "compact", description: "Compact context", inputHint: "/compact" },
+            { name: "init", description: "Initialize workspace", inputHint: "/init [notes]" },
+          ],
+        };
       } else if (method === "v4/conversation/subscribe") {
         if (initialFrame) {
           emitNotification(initialFrame);
@@ -133,11 +139,11 @@ describe("personalProviderConfigFilePath", () => {
 });
 
 describe("createZCodeNativeProvider", () => {
-  it("registers zcode-native metadata and default app-server command", () => {
+  it("registers ZCode metadata and the default app-server command", () => {
     const provider = createZCodeNativeProvider();
 
-    expect(provider.id).toBe(ZCODE_NATIVE_PROVIDER_ID);
-    expect(provider.label).toBe("ZCode Native");
+    expect(provider.id).toBe("zcode");
+    expect(provider.label).toBe("ZCode");
     expect(provider.icon).toBe("icon.svg");
     expect(provider.command).toEqual(DEFAULT_ZCODE_COMMAND);
   });
@@ -156,6 +162,61 @@ describe("createZCodeNativeProvider", () => {
         },
       }),
     ).rejects.toThrow(UnsupportedProviderProtocolError);
+  });
+
+  it("publishes ZCode workspace slash commands and accepts selected commands", async () => {
+    const fake = createFakeZCodeTransport();
+    const provider = createZCodeNativeProvider({
+      createTransport: () => fake.transport,
+      prepareTransport: async () => {},
+      resolveCatalog: () => ({ models: [], modes: [] }),
+    });
+    const connection = await provider.connect({
+      versions: [1],
+      capabilities: ["prompt.message", "prompt.command"],
+      launch: { command: DEFAULT_ZCODE_COMMAND[0], args: [], env: {} },
+    });
+    const events: ProviderEvent[] = [];
+    connection.onEvent((event) => events.push(event));
+
+    await connection.send({
+      type: "session.open",
+      requestId: "open",
+      sessionId: "paseo-1",
+      config: DEFAULT_SESSION_CONFIG,
+      history: "replay",
+    });
+    await flushMicrotasks();
+
+    expect(fake.calls.find(({ method }) => method === "workspace/readPresentation")).toEqual({
+      method: "workspace/readPresentation",
+      params: { workspace: { workspacePath: "/tmp/workspace", workspaceKey: "/tmp/workspace" } },
+    });
+    expect(events.find(({ type }) => type === "session.commands")).toEqual({
+      type: "session.commands",
+      sessionId: "paseo-1",
+      commands: [
+        { name: "compact", description: "Compact context" },
+        { name: "init", description: "Initialize workspace", argumentHint: "[notes]" },
+      ],
+    });
+    expect(events.at(-2)?.type).toBe("session.ready");
+
+    await connection.send({
+      type: "session.prompt",
+      sessionId: "paseo-1",
+      prompt: {
+        clientMessageId: "slash-1",
+        delivery: "auto",
+        input: { type: "command", name: "init", arguments: "notes" },
+      },
+    });
+    await flushMicrotasks();
+    expect(fake.calls.at(-1)?.params).toMatchObject({
+      type: "sendText",
+      payload: { text: "/init notes" },
+    });
+    await connection.close();
   });
 
   it("opens a fresh V4 session, streams deltas, handles interrupt, and closes cleanly", async () => {

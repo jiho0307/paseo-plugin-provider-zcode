@@ -45,7 +45,7 @@ import {
   type V4SessionProjection,
 } from "./v4/projection";
 
-export const ZCODE_NATIVE_PROVIDER_ID = "zcode-native";
+export const ZCODE_NATIVE_PROVIDER_ID = "zcode";
 
 export const DEFAULT_ZCODE_COMMAND = [
   "/usr/lib/zcode/glm/zcode.cjs",
@@ -57,6 +57,7 @@ const DEFAULT_BUILTIN_PROVIDER_CONFIG_FILE = "/usr/lib/zcode/config/provider/zco
 
 const SUPPORTED_CAPABILITIES = [
   "prompt.message",
+  "prompt.command",
   "session.persistence",
   "session.configure",
 ] as const;
@@ -103,6 +104,16 @@ const promptAckSchema = z.object({
   message: z.string().optional(),
 });
 
+const workspacePresentationSchema = z.object({
+  slashCommands: z.array(
+    z.object({
+      name: z.string().min(1),
+      description: z.string(),
+      inputHint: z.string().optional(),
+    }),
+  ),
+});
+
 const frameTopicSchema = z.object({
   topic: z.string().min(1),
   subscriptionId: z.string().min(1),
@@ -124,7 +135,7 @@ export class ProviderConnectionClosedError extends Error {
 
 export class MissingProviderLaunchError extends Error {
   constructor() {
-    super("Paseo did not supply a launch configuration for zcode-native");
+    super(`Paseo did not supply a launch configuration for ${ZCODE_NATIVE_PROVIDER_ID}`);
     this.name = "MissingProviderLaunchError";
   }
 }
@@ -390,7 +401,7 @@ export function createZCodeNativeProvider(
 
   return {
     id: ZCODE_NATIVE_PROVIDER_ID,
-    label: "ZCode Native",
+    label: "ZCode",
     description: "Native ZCode provider connecting directly to ZCode app-server over stdio",
     icon: "icon.svg",
     command: DEFAULT_ZCODE_COMMAND,
@@ -591,6 +602,40 @@ function createConnection(
           for (const event of session.projection.applyWireFrame(frame.params)) {
             emit(event);
           }
+        }
+      }
+      openingFrames.delete(topic);
+      openingTopic = undefined;
+      if (capabilities.includes("prompt.command")) {
+        try {
+          const { slashCommands } = await transport.request(
+            "workspace/readPresentation",
+            {
+              workspace: {
+                workspacePath: session.workspacePath,
+                workspaceKey: session.workspacePath,
+              },
+            },
+            { resultSchema: workspacePresentationSchema, timeoutMs: 5_000 },
+          );
+          emit({
+            type: "session.commands",
+            sessionId: input.sessionId,
+            commands: slashCommands.map(({ name, description, inputHint }) => {
+              const argumentHint = inputHint?.replace(/^\/\S+\s*/, "");
+              return { name, description, ...(argumentHint ? { argumentHint } : {}) };
+            }),
+          });
+        } catch {
+          emit({
+            type: "session.notice",
+            sessionId: input.sessionId,
+            notice: {
+              id: "zcode-slash-commands",
+              severity: "warning",
+              title: "Could not load ZCode slash commands",
+            },
+          });
         }
       }
       emit({

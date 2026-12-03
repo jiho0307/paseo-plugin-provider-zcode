@@ -173,7 +173,7 @@ function zaiLogins(baseDir: string, personalConfigFile: string) {
 
 export const zaiUsageSource: UsageSourceRegistration = {
   id: "zcode-zai",
-  label: "Z.ai Coding Plan",
+  label: "ZCode",
   icon: "icon.svg",
   provider: ZCODE_NATIVE_PROVIDER_ID,
   providers: [ZCODE_NATIVE_PROVIDER_ID],
@@ -200,7 +200,7 @@ export const zaiUsageSource: UsageSourceRegistration = {
     return [
       {
         key: hashAccountKey(source === "account" ? logins.credentialsPath : personalConfigFile),
-        harness: "ZCode Native",
+        harness: "ZCode",
         input: { baseDir, personalConfigFile, source },
       },
     ];
