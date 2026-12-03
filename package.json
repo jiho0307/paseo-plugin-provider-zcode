@@ -14,7 +14,7 @@
     "lint": "oxlint"
   },
   "dependencies": {
-    "@napi-rs/keyring": "^1.2.0",
+    "@napi-rs/keyring": "^2.1.2",
     "zod": "^4.4.3"
   },
   "devDependencies": {
