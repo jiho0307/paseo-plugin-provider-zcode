@@ -13,10 +13,17 @@ import {
   type sessionConfigSchema,
   type sessionControlSchema,
   type sessionUsageSchema,
+  type subagentProjectionStateSchema,
 } from "./conversation-frame";
 import { createV4FrameReader } from "./frame";
 import { mapPermissionInteraction } from "./permissions";
 import type { V4Row, V4SubagentRow, V4ToolCallRow } from "./rows";
+import {
+  descriptorFromSubagentRow,
+  descriptorFromSubagentSummary,
+  mergeSubagentDescriptor,
+  type V4SubagentDescriptor,
+} from "./subagents";
 import { extractCompactMarker, mapCompactMarker, rowToTimelineItem } from "./timeline";
 import { isSubagentToolName, mapSubagentRow, mapToolCallRow } from "./tool-calls";
 
@@ -26,6 +33,7 @@ export interface V4SessionProjectionState {
   revision: number;
   phase: V4SessionPhase | null;
   activeTurnId: string | null;
+  lastErrorMessage: string | null;
   config: V4SessionConfig | null;
 }
 
@@ -39,6 +47,7 @@ export interface V4SessionConfig {
 export interface V4SessionProjection {
   applyWireFrame(rawFrame: unknown): ProviderEvent[];
   getState(): V4SessionProjectionState;
+  getSubagents(): V4SubagentDescriptor[];
   getPermissionRequest(permissionId: string): ProviderPermissionRequest | undefined;
   getMcpPermissionTool(request: ProviderPermissionRequest): V4ToolCallRow["display"];
 }
@@ -54,6 +63,7 @@ export function createV4SessionProjection(
   paseoSessionId: string,
   replayInitialSnapshot = true,
   reportSessionMetrics = false,
+  isSubsession = false,
 ): V4SessionProjection {
   let isInitialSnapshot = true;
   let logEpoch: string | null = null;
@@ -63,6 +73,7 @@ export function createV4SessionProjection(
   let activeTurnId: string | null = null;
   let activeTurnHeaderId: number | undefined;
   let turnCounter = 0;
+  let lastErrorMessage: string | null = null;
   let lastEmittedErrorMessage: string | null = null;
   let config: V4SessionConfig | null = null;
 
@@ -78,7 +89,53 @@ export function createV4SessionProjection(
   const compactionState = new Map<number, "loading" | "completed">();
   const emittedNotifications = new Map<number, string>();
   const pendingPermissions = new Map<string, ProviderPermissionRequest>();
+  const subagents = new Map<string, V4SubagentDescriptor>();
+  const ignoredHistoricalSubagentIds = new Set<string>();
   const readFrame = createV4FrameReader();
+
+  function recordSubagent(descriptor: V4SubagentDescriptor, skipEnded: boolean): void {
+    const id = descriptor.childSessionId;
+    if (skipEnded) {
+      if (descriptor.status !== "running") {
+        if (!subagents.has(id)) {
+          ignoredHistoricalSubagentIds.add(id);
+        }
+        return;
+      }
+      ignoredHistoricalSubagentIds.delete(id);
+    } else if (ignoredHistoricalSubagentIds.has(id)) {
+      if (descriptor.status !== "running") {
+        return;
+      }
+      ignoredHistoricalSubagentIds.delete(id);
+    }
+    subagents.set(id, mergeSubagentDescriptor(subagents.get(id), descriptor));
+  }
+
+  function recordSubagentRow(row: V4Row, skipEnded: boolean): void {
+    if (row.kind !== "subagent" || !("subagentType" in row)) {
+      return;
+    }
+    const pairedToolCall = row.parentToolCallId
+      ? findPairedToolCall(row.parentToolCallId)
+      : undefined;
+    const descriptor = descriptorFromSubagentRow(row, pairedToolCall);
+    if (descriptor) {
+      recordSubagent(descriptor, skipEnded);
+    }
+  }
+
+  function recordSubagentState(
+    state: z.infer<typeof subagentProjectionStateSchema>,
+    skipEnded: boolean,
+  ): void {
+    for (const summary of state.ended) {
+      recordSubagent(descriptorFromSubagentSummary(summary, "completed"), skipEnded);
+    }
+    for (const summary of state.running) {
+      recordSubagent(descriptorFromSubagentSummary(summary, "running"), skipEnded);
+    }
+  }
 
   function findPairedToolCall(parentToolCallId: string): V4ToolCallRow | undefined {
     for (const candidate of rows.values()) {
@@ -122,7 +179,7 @@ export function createV4SessionProjection(
 
     const compactMarker = extractCompactMarker(row);
     if (!compactMarker) {
-      const item = rowToTimelineItem(row);
+      const item = rowToTimelineItem(row, { isSubsession });
       if (item?.type === "notification") {
         // Paseo appends every notification item it receives, so suppress identical re-upserts.
         const signature = `${item.level}\0${item.message}`;
@@ -226,6 +283,10 @@ export function createV4SessionProjection(
   ): void {
     const prevPhase = phase;
     phase = nextControl.phase;
+    lastErrorMessage =
+      nextControl.phase === "error"
+        ? (nextControl.lastError?.message ?? "ZCode turn failed")
+        : null;
     if (nextControl.phase !== "error") {
       lastEmittedErrorMessage = null;
     }
@@ -367,6 +428,13 @@ export function createV4SessionProjection(
       const hadActiveTurn = activeTurnId !== null;
       const prevErrorMessage = lastEmittedErrorMessage;
       const shouldReplay = replayInitialSnapshot || !isInitialSnapshot;
+      const skipEndedSubagents = !shouldReplay;
+      for (const row of snapshot.rows.window) {
+        recordSubagentRow(row, skipEndedSubagents);
+      }
+      if (snapshot.subagents) {
+        recordSubagentState(snapshot.subagents, skipEndedSubagents);
+      }
       emitPhaseTransition(snapshot.control, events, false);
 
       if (shouldReplay) {
@@ -402,6 +470,7 @@ export function createV4SessionProjection(
     for (const delta of frame.payload.deltas) {
       if (delta.op === "row.appended" && "row" in delta) {
         rows.set(delta.row.rowId, delta.row);
+        recordSubagentRow(delta.row, false);
         const item = projectRow(delta.row);
         if (item) {
           events.push({ type: "timeline.item", sessionId: paseoSessionId, item });
@@ -411,6 +480,7 @@ export function createV4SessionProjection(
 
       if (delta.op === "row.upserted" && "row" in delta) {
         rows.set(delta.row.rowId, delta.row);
+        recordSubagentRow(delta.row, false);
         const item = projectRow(delta.row);
         if (item) {
           events.push({ type: "timeline.item", sessionId: paseoSessionId, item });
@@ -472,6 +542,9 @@ export function createV4SessionProjection(
         if (delta.patch.pendingInteractions !== undefined) {
           syncPendingInteractions(delta.patch.pendingInteractions, events);
         }
+        if (delta.patch.subagents !== undefined) {
+          recordSubagentState(delta.patch.subagents, false);
+        }
         if (delta.patch.control !== undefined) {
           emitPhaseTransition(delta.patch.control, events);
         }
@@ -491,7 +564,11 @@ export function createV4SessionProjection(
     },
 
     getState() {
-      return { logEpoch, seq, revision, phase, activeTurnId, config };
+      return { logEpoch, seq, revision, phase, activeTurnId, lastErrorMessage, config };
+    },
+
+    getSubagents() {
+      return Array.from(subagents.values());
     },
 
     getMcpPermissionTool(request) {

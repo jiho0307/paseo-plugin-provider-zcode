@@ -3,11 +3,15 @@ import type { V4SessionConfig, V4SessionProjection } from "../v4/projection";
 
 export interface ActiveSession {
   paseoSessionId: string;
+  parentSessionId?: string;
   zcodeSessionId: string;
   workspacePath: string;
   topic: string;
   subscriptionId: string;
   projection: V4SessionProjection;
+  childSessionIds: Set<string>;
+  settledSubagentIds: Set<string>;
+  failedSubagentIds: Set<string>;
   pendingTitle?: string;
   toolPolicy?: ProviderToolPolicy;
   autoApprovedPermissions: Set<string>;

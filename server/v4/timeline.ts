@@ -35,7 +35,11 @@ export function extractCompactMarker(row: V4Row): V4CompactMarker | null {
   return null;
 }
 
-function mapUserInputRow(row: V4UserInputRow, id: string): ProviderTimelineItem {
+function mapUserInputRow(
+  row: V4UserInputRow,
+  id: string,
+  isSubsession: boolean,
+): ProviderTimelineItem {
   if (row.source && "sessionId" in row.source) {
     return {
       id,
@@ -52,7 +56,13 @@ function mapUserInputRow(row: V4UserInputRow, id: string): ProviderTimelineItem 
       message: `ZCode extension ${row.source.pluginId} sent: ${row.text}`,
     };
   }
-  if (row.origin !== undefined && row.origin !== "realUser") {
+  // ZCode marks live delegated subagent prompts with origin "mailbox", while cold resume
+  // reconstructs them as regular user inputs; surface both as user_message in subsessions.
+  if (
+    row.origin !== undefined &&
+    row.origin !== "realUser" &&
+    !(isSubsession && row.origin === "mailbox")
+  ) {
     return {
       id,
       type: "notification",
@@ -196,11 +206,14 @@ function mapNotificationMarker(marker: V4TimelineMarker, id: string): ProviderTi
   return null;
 }
 
-export function rowToTimelineItem(row: V4Row): ProviderTimelineItem | null {
+export function rowToTimelineItem(
+  row: V4Row,
+  options?: { isSubsession?: boolean },
+): ProviderTimelineItem | null {
   const id = `zcode-row-${row.rowId}`;
 
   if (row.kind === "userInput" && "text" in row) {
-    return mapUserInputRow(row, id);
+    return mapUserInputRow(row, id, options?.isSubsession ?? false);
   }
 
   if (row.kind === "assistantText" && "text" in row) {

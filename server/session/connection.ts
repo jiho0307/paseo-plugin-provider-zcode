@@ -18,6 +18,12 @@ import { configureSession, syncZCodeConfig } from "./configuration";
 import { openSession } from "./open";
 import { sendPrompt, type ImageStaging } from "./prompt";
 import type { ActiveSession, SessionFrame } from "./state";
+import {
+  closeDescendants,
+  isSubsessionEvent,
+  syncLiveSubsessions,
+  type SubsessionContext,
+} from "./subsessions";
 
 const frameTopicSchema = z.object({
   topic: z.string().min(1),
@@ -59,11 +65,24 @@ export function createConnection(
   const sessions = new Map<string, ActiveSession>();
   const sessionsByTopic = new Map<string, ActiveSession>();
   const openingFrames = new Map<string, SessionFrame[]>();
+  const openingSubsessions = new Set<string>();
   // ZCode reads a staged image once, when the turn builds its first model request, and keeps the
   // bytes in its own session store; a queued prompt may run long after sendText is acknowledged.
   // ZCode discards queued inputs when a session resumes, so files are useless once the process ends.
   const stagedImagesByTurn = new Map<string, string[]>();
   let closed = false;
+
+  const subsessionContext: SubsessionContext = {
+    transport,
+    connectionId,
+    capabilities,
+    sessions,
+    sessionsByTopic,
+    openingFrames,
+    openingSubsessions,
+    isClosed: () => closed,
+    emit,
+  };
 
   async function stageImage(turnId: string, data: string, mimeType: string): Promise<string> {
     const path = await imageStaging.stage(data, mimeType);
@@ -169,13 +188,30 @@ export function createConnection(
     }
     const events = session.projection.applyWireFrame(notification.params);
     for (const event of events) {
+      if (session.parentSessionId && !isSubsessionEvent(event)) {
+        continue;
+      }
       emit(event);
     }
-    syncZCodeConfig(session, getCatalog, emit);
+    if (!session.parentSessionId) {
+      syncZCodeConfig(session, getCatalog, emit);
+    }
+    syncLiveSubsessions(session, subsessionContext);
   });
 
+  function sessionDepth(session: ActiveSession): number {
+    let depth = 0;
+    let parentId = session.parentSessionId;
+    while (parentId) {
+      depth += 1;
+      parentId = sessions.get(parentId)?.parentSessionId;
+    }
+    return depth;
+  }
+
   const offClose = transport.onClose((error) => {
-    for (const session of Array.from(sessions.values())) {
+    const ordered = Array.from(sessions.values()).sort((a, b) => sessionDepth(b) - sessionDepth(a));
+    for (const session of ordered) {
       emit({
         type: "session.closed",
         sessionId: session.paseoSessionId,
@@ -184,6 +220,8 @@ export function createConnection(
     }
     sessions.clear();
     sessionsByTopic.clear();
+    openingFrames.clear();
+    openingSubsessions.clear();
     releaseAllStagedImages();
   });
 
@@ -346,6 +384,7 @@ export function createConnection(
     if (session) {
       sessions.delete(input.sessionId);
       sessionsByTopic.delete(session.topic);
+      await closeDescendants(session, subsessionContext);
       await unsubscribeV4(transport, session.topic, connectionId, session.subscriptionId);
     }
 
@@ -383,6 +422,7 @@ export function createConnection(
           sessions,
           sessionsByTopic,
           openingFrames,
+          subsessionContext,
           emit,
         });
         return;
@@ -457,6 +497,8 @@ export function createConnection(
       offClose();
       sessions.clear();
       sessionsByTopic.clear();
+      openingFrames.clear();
+      openingSubsessions.clear();
       listeners.clear();
       await transport.close();
       releaseAllStagedImages();

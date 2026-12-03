@@ -43,6 +43,22 @@ export const sessionUsageSchema = z.object({
   }),
 });
 
+export const subagentSummarySchema = z.object({
+  childSessionId: z.string().min(1),
+  toolCallId: z.string().min(1).optional(),
+  subagentType: z.string().optional(),
+  title: z.string().optional(),
+  summary: z.string().optional(),
+  status: z.string().optional(),
+});
+
+export const subagentProjectionStateSchema = z.object({
+  revision: z.number().optional(),
+  childSessionIds: z.array(z.string()).optional(),
+  running: z.array(subagentSummarySchema).default([]),
+  ended: z.array(subagentSummarySchema).default([]),
+});
+
 const conversationSnapshotSchema = z.object({
   protocolVersion: z.literal(1),
   sessionId: z.string(),
@@ -53,6 +69,7 @@ const conversationSnapshotSchema = z.object({
   usage: sessionUsageSchema.optional(),
   config: sessionConfigSchema.optional(),
   pendingInteractions: z.array(pendingInteractionSchema).default([]),
+  subagents: subagentProjectionStateSchema.optional(),
   rows: z.object({
     window: z.array(conversationRowSchema),
   }),
@@ -64,6 +81,7 @@ const statePatchSchema = z.object({
   usage: sessionUsageSchema.optional(),
   config: sessionConfigSchema.optional(),
   pendingInteractions: z.array(pendingInteractionSchema).optional(),
+  subagents: subagentProjectionStateSchema.optional(),
 });
 
 const conversationDeltaSchema = z.union([

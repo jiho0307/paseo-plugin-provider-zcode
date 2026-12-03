@@ -31,6 +31,7 @@ const SUPPORTED_CAPABILITIES = [
   "session.list",
   "session.metrics",
   "session.configure",
+  "session.subsession",
   "permission",
   "permission.tool_policy",
 ] as const;

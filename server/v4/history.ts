@@ -1,8 +1,18 @@
 import { z } from "zod";
 import type { ProviderTimelineItem } from "@getpaseo/plugin/server/provider";
 import type { ZCodeTransport } from "../transport/stdio";
-import { conversationRowSchema } from "./rows";
+import { conversationRowSchema, type V4Row, type V4ToolCallRow } from "./rows";
+import {
+  descriptorFromSubagentRow,
+  mergeSubagentDescriptor,
+  type V4SubagentDescriptor,
+} from "./subagents";
 import { rowToTimelineItem } from "./timeline";
+
+export interface OlderHistoryResult {
+  items: ProviderTimelineItem[];
+  subagents: V4SubagentDescriptor[];
+}
 
 export const historySnapshotFrameSchema = z
   .object({
@@ -38,8 +48,9 @@ export async function readOlderHistory(
   transport: ZCodeTransport,
   sessionId: string,
   snapshot: z.infer<typeof historySnapshotFrameSchema>,
-): Promise<ProviderTimelineItem[]> {
-  const pages: ProviderTimelineItem[][] = [];
+  options?: { isSubsession?: boolean },
+): Promise<OlderHistoryResult> {
+  const rowPages: V4Row[][] = [];
   let beforeRowId: number | undefined = snapshot.rows.window[0]?.rowId;
   const firstRowId = snapshot.rows.firstRowId;
   while (beforeRowId !== undefined && firstRowId != null && beforeRowId > firstRowId) {
@@ -57,9 +68,41 @@ export async function readOlderHistory(
     ) {
       throw new HistoryChangedError();
     }
-    const items = page.rows.map(rowToTimelineItem).filter((item) => item !== null);
-    pages.push(items);
+    rowPages.push(page.rows);
     beforeRowId = page.hasMore ? oldest : undefined;
   }
-  return pages.reverse().flat();
+
+  const orderedRows = rowPages.reverse().flat();
+  const toolCallsById = new Map<string, V4ToolCallRow>();
+  for (const row of orderedRows) {
+    if (row.kind === "toolCall" && "toolCallId" in row) {
+      toolCallsById.set(row.toolCallId, row);
+    }
+  }
+
+  const items: ProviderTimelineItem[] = [];
+  const subagents = new Map<string, V4SubagentDescriptor>();
+  for (const row of orderedRows) {
+    const item = rowToTimelineItem(row, options);
+    if (item) {
+      items.push(item);
+    }
+    if (row.kind === "subagent" && "subagentType" in row) {
+      const pairedToolCall = row.parentToolCallId
+        ? toolCallsById.get(row.parentToolCallId)
+        : undefined;
+      const descriptor = descriptorFromSubagentRow(row, pairedToolCall);
+      if (descriptor) {
+        subagents.set(
+          descriptor.childSessionId,
+          mergeSubagentDescriptor(subagents.get(descriptor.childSessionId), descriptor),
+        );
+      }
+    }
+  }
+
+  return {
+    items,
+    subagents: Array.from(subagents.values()),
+  };
 }

@@ -27,7 +27,7 @@ export function isSubagentToolName(toolName: string): boolean {
   return normalized === "agent" || normalized === "task" || normalized === "subagent";
 }
 
-function extractSubagentDescription(
+export function extractSubagentDescription(
   inputRecord: Record<string, JsonValue> | undefined,
 ): string | undefined {
   return (

@@ -21,6 +21,12 @@ import {
   UnavailableZCodeModelError,
 } from "./configuration";
 import type { ActiveSession, SessionFrame } from "./state";
+import {
+  hydrateSubsessions,
+  mergeSubagentDescriptors,
+  syncLiveSubsessions,
+  type SubsessionContext,
+} from "./subsessions";
 
 const persistenceDataSchema = z.object({
   zcodeSessionId: z.string().min(1),
@@ -84,6 +90,7 @@ interface OpenSessionContext {
   sessions: Map<string, ActiveSession>;
   sessionsByTopic: Map<string, ActiveSession>;
   openingFrames: Map<string, SessionFrame[]>;
+  subsessionContext: SubsessionContext;
   emit: (event: ProviderEvent) => void;
 }
 
@@ -99,6 +106,7 @@ export async function openSession(
     sessions,
     sessionsByTopic,
     openingFrames,
+    subsessionContext,
     emit,
   }: OpenSessionContext,
 ): Promise<void> {
@@ -193,9 +201,10 @@ export async function openSession(
         )
       ).ack.subscriptionId;
     openingSubscriptionId = subscriptionId;
-    const olderItems = history
+    const olderHistory = history
       ? await readOlderHistory(transport, zcodeSessionId, history.snapshot)
-      : [];
+      : { items: [], subagents: [] };
+    const olderItems = olderHistory.items;
 
     const session: ActiveSession = {
       paseoSessionId: input.sessionId,
@@ -208,6 +217,9 @@ export async function openSession(
         input.history === "replay",
         capabilities.includes("session.metrics"),
       ),
+      childSessionIds: new Set(),
+      settledSubagentIds: new Set(),
+      failedSubagentIds: new Set(),
       ...(!persistedSessionId && input.config.title?.trim()
         ? { pendingTitle: input.config.title }
         : {}),
@@ -270,6 +282,15 @@ export async function openSession(
     syncZCodeConfig(session, getCatalog, emit);
     openingFrames.delete(topic);
     openingTopic = undefined;
+    if (replayHistory) {
+      const descriptors = mergeSubagentDescriptors([
+        olderHistory.subagents,
+        session.projection.getSubagents(),
+      ]);
+      await hydrateSubsessions(session, descriptors, subsessionContext, { closeTerminal: true });
+    } else {
+      syncLiveSubsessions(session, subsessionContext);
+    }
     if (capabilities.includes("prompt.command")) {
       try {
         const { slashCommands } = await transport.request(
