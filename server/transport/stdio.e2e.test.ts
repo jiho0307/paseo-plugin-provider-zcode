@@ -2,7 +2,7 @@ import { randomUUID } from "node:crypto";
 import { describe, expect, it } from "vitest";
 import { z } from "zod";
 import { attachHostReverseRpcResponders } from "../auth/runtime-headers";
-import { DEFAULT_ZCODE_COMMAND } from "../provider";
+import { DEFAULT_ZCODE_COMMAND } from "../launch";
 import { createStdioTransport, spawnZCodeProcessChannel } from "./stdio";
 
 const DEFAULT_BUILTIN_PROVIDER_CONFIG_FILE = "/usr/lib/zcode/config/provider/zcode-builtin.json";

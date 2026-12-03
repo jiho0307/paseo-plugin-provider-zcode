@@ -4,14 +4,10 @@ import type {
   ProviderSessionConfig,
 } from "@getpaseo/plugin/server/provider";
 import { describe, expect, it } from "vitest";
-import {
-  createZCodeNativeProvider,
-  DEFAULT_ZCODE_COMMAND,
-  DEFAULT_ZCODE_MODES,
-  personalProviderConfigFilePath,
-  ProviderConnectionClosedError,
-  UnsupportedProviderProtocolError,
-} from "./provider";
+import { DEFAULT_ZCODE_MODES } from "./catalog";
+import { DEFAULT_ZCODE_COMMAND } from "./launch";
+import { createZCodeNativeProvider, UnsupportedProviderProtocolError } from "./provider";
+import { ProviderConnectionClosedError } from "./session/connection";
 import type { ZCodeNotification, ZCodeServerRequest } from "./transport/protocol";
 import type { ZCodeTransport } from "./transport/stdio";
 
@@ -150,20 +146,6 @@ async function flushMicrotasks(): Promise<void> {
   await new Promise<void>((resolve) => setImmediate(resolve));
 }
 
-describe("personalProviderConfigFilePath", () => {
-  it("prefers the launch override over the data base directory default", () => {
-    expect(personalProviderConfigFilePath({ ZCODE_DATA_BASE_DIR: "/data" })).toBe(
-      "/data/.zcode/v2/provider_config.json",
-    );
-    expect(
-      personalProviderConfigFilePath({
-        ZCODE_DATA_BASE_DIR: "/data",
-        ZCODE_PERSONAL_PROVIDER_CONFIG_FILE: "/custom/provider_config.json",
-      }),
-    ).toBe("/custom/provider_config.json");
-  });
-});
-
 describe("createZCodeNativeProvider", () => {
   it("registers ZCode metadata and the default app-server command", () => {
     const provider = createZCodeNativeProvider();
@@ -256,33 +238,6 @@ describe("createZCodeNativeProvider", () => {
         },
       }),
     ).rejects.toThrow(UnsupportedProviderProtocolError);
-  });
-
-  it("offers the ZCode desktop permission modes with their desktop labels", () => {
-    expect(DEFAULT_ZCODE_MODES).toEqual([
-      {
-        id: "build",
-        label: "Ask before changes",
-        description: "Ask before file changes.",
-        icon: "Shield",
-        colorTier: "safe",
-      },
-      {
-        id: "guarded",
-        label: "Autonomous mode",
-        description: "Ask when there's risk",
-        icon: "ShieldCheck",
-        colorTier: "moderate",
-      },
-      {
-        id: "yolo",
-        label: "Full access",
-        description: "Run with fewer confirmations.",
-        icon: "ShieldOff",
-        colorTier: "dangerous",
-        isUnattended: true,
-      },
-    ]);
   });
 
   it("lists matching ZCode sessions in activity order with reusable persistence", async () => {

@@ -1,0 +1,320 @@
+import { randomUUID } from "node:crypto";
+import type {
+  ProviderCatalog,
+  ProviderEvent,
+  ProviderInput,
+  ProviderPersistence,
+} from "@getpaseo/plugin/server/provider";
+import { z } from "zod";
+import { VALID_ZCODE_MODES } from "../catalog";
+import { mergeSessionMcpServers, type ZCodeMcpConfig } from "../mcp-servers";
+import type { ZCodeTransport } from "../transport/stdio";
+import { historySnapshotFrameSchema, readOlderHistory } from "../v4/history";
+import { createV4SessionProjection } from "../v4/projection";
+import { subscribeToSnapshot, unsubscribeV4 } from "../v4/subscription";
+import {
+  buildProviderConfigState,
+  buildZCodeModelSelection,
+  extractZCodeProviderId,
+  parsePlanModeChange,
+  syncZCodeConfig,
+  UnavailableZCodeModelError,
+} from "./configuration";
+import type { ActiveSession, SessionFrame } from "./state";
+
+const persistenceDataSchema = z.object({
+  zcodeSessionId: z.string().min(1),
+  workspacePath: z.string().min(1).optional(),
+});
+
+const createSessionResultSchema = z.object({
+  status: z.string().optional(),
+  result: z
+    .object({
+      type: z.literal("createSession"),
+      sessionId: z.string().min(1),
+    })
+    .optional(),
+  ack: z
+    .object({
+      status: z.string().optional(),
+      result: z
+        .object({
+          type: z.literal("createSession"),
+          sessionId: z.string().min(1),
+        })
+        .optional(),
+    })
+    .optional(),
+});
+
+const subscribeAckResultSchema = z.object({
+  ack: z.object({
+    subscriptionId: z.string().min(1),
+    mode: z.enum(["snapshot", "resume"]),
+    logEpoch: z.string().min(1),
+  }),
+});
+
+const workspacePresentationSchema = z.object({
+  slashCommands: z.array(
+    z.object({
+      name: z.string().min(1),
+      description: z.string(),
+      inputHint: z.string().optional(),
+    }),
+  ),
+});
+
+function parsePersistedZCodeSessionId(persistence: ProviderPersistence | undefined): string | null {
+  if (!persistence || persistence.version !== 1) {
+    return null;
+  }
+  const parsed = persistenceDataSchema.safeParse(persistence.data);
+  return parsed.success ? parsed.data.zcodeSessionId : null;
+}
+
+interface OpenSessionContext {
+  transport: ZCodeTransport;
+  clientId: string;
+  connectionId: string;
+  capabilities: readonly string[];
+  getCatalog: () => ProviderCatalog;
+  loadMcpConfig: (cwd: string) => ZCodeMcpConfig;
+  sessions: Map<string, ActiveSession>;
+  sessionsByTopic: Map<string, ActiveSession>;
+  openingFrames: Map<string, SessionFrame[]>;
+  emit: (event: ProviderEvent) => void;
+}
+
+export async function openSession(
+  input: Extract<ProviderInput, { type: "session.open" }>,
+  {
+    transport,
+    clientId,
+    connectionId,
+    capabilities,
+    getCatalog,
+    loadMcpConfig,
+    sessions,
+    sessionsByTopic,
+    openingFrames,
+    emit,
+  }: OpenSessionContext,
+): Promise<void> {
+  let openingTopic: string | undefined;
+  let openingSubscriptionId: string | undefined;
+  try {
+    const catalog = getCatalog();
+    const requestedModelId = input.config.model ?? catalog.defaultModel;
+    const matchedModel = catalog.models.find((entry) => entry.id === requestedModelId);
+    if (requestedModelId && !matchedModel) {
+      throw new UnavailableZCodeModelError(requestedModelId);
+    }
+    const providerId = extractZCodeProviderId(matchedModel);
+    const modelThinkingOptions = matchedModel?.thinkingOptions ?? catalog.thinkingOptions ?? [];
+    const requestedThinking = input.config.thinkingOption;
+    const thinkingOption =
+      requestedThinking &&
+      (modelThinkingOptions.length === 0 ||
+        modelThinkingOptions.some((opt) => opt.id === requestedThinking))
+        ? requestedThinking
+        : (matchedModel?.defaultThinkingOptionId ?? catalog.defaultThinkingOption);
+    const mode =
+      input.config.mode && VALID_ZCODE_MODES.has(input.config.mode)
+        ? input.config.mode
+        : (catalog.defaultMode ?? "build");
+    const planEnabled = parsePlanModeChange(input.config.providerOptions) ?? false;
+
+    const modelSelection = buildZCodeModelSelection(providerId, requestedModelId, thinkingOption);
+    const createConfig = {
+      ...(modelSelection ? { modelSelection } : {}),
+      ...(providerId ? { provider: providerId } : {}),
+      ...(requestedModelId ? { model: requestedModelId } : {}),
+      ...(thinkingOption ? { thought: thinkingOption } : {}),
+      ...(mode ? { mode } : {}),
+      planEnabled,
+    };
+
+    let zcodeSessionId = parsePersistedZCodeSessionId(input.persistence);
+    const replayHistory = zcodeSessionId !== null && input.history === "replay";
+    let mcpWarnings: string[] = [];
+
+    if (!zcodeSessionId) {
+      // ZCode accepts MCP servers only at creation; a resumed session keeps its own config.
+      const { servers: mcpServers, warnings } = mergeSessionMcpServers(
+        input.config.mcpServers,
+        () => loadMcpConfig(input.config.cwd),
+      );
+      mcpWarnings = warnings;
+      const created = await transport.request(
+        "v4/command",
+        {
+          commandId: randomUUID(),
+          clientId,
+          sessionId: null,
+          type: "createSession",
+          payload: {
+            workspaceId: input.config.cwd,
+            cwd: input.config.cwd,
+            ...(mcpServers ? { mcpServers } : {}),
+            ...(Object.keys(createConfig).length > 0 ? { config: createConfig } : {}),
+          },
+          issuedAt: Date.now(),
+        },
+        { resultSchema: createSessionResultSchema, timeoutMs: 15_000 },
+      );
+
+      zcodeSessionId = created.result?.sessionId ?? created.ack?.result?.sessionId ?? null;
+      if (!zcodeSessionId) {
+        throw new Error("ZCode createSession did not return a sessionId");
+      }
+    }
+
+    const topic = `conversation/${zcodeSessionId}`;
+    if (openingFrames.has(topic) || sessionsByTopic.has(topic)) {
+      throw new Error(`ZCode conversation is already subscribed: ${topic}`);
+    }
+    openingTopic = topic;
+    // The subscribe ACK and initial frames can arrive in the same stdout chunk.
+    const pendingFrames: SessionFrame[] = [];
+    openingFrames.set(topic, pendingFrames);
+    const history = replayHistory
+      ? await subscribeToSnapshot(transport, topic, connectionId, historySnapshotFrameSchema)
+      : null;
+    const subscriptionId =
+      history?.subscriptionId ??
+      (
+        await transport.request(
+          "v4/conversation/subscribe",
+          { topic, connectionId, clientMode: "desktop-continuous" },
+          { resultSchema: subscribeAckResultSchema, timeoutMs: 15_000 },
+        )
+      ).ack.subscriptionId;
+    openingSubscriptionId = subscriptionId;
+    const olderItems = history
+      ? await readOlderHistory(transport, zcodeSessionId, history.snapshot)
+      : [];
+
+    const session: ActiveSession = {
+      paseoSessionId: input.sessionId,
+      zcodeSessionId,
+      workspacePath: input.config.cwd,
+      topic,
+      subscriptionId,
+      projection: createV4SessionProjection(input.sessionId, input.history === "replay"),
+      ...(providerId ? { providerId } : {}),
+      ...(requestedModelId ? { model: requestedModelId } : {}),
+      mode,
+      planEnabled,
+      ...(thinkingOption ? { thinkingOption } : {}),
+      zcodeConfig: null,
+    };
+    sessions.set(input.sessionId, session);
+    sessionsByTopic.set(topic, session);
+
+    const persistence: ProviderPersistence = {
+      version: 1,
+      data: {
+        zcodeSessionId,
+        workspacePath: input.config.cwd,
+      },
+    };
+
+    emit({
+      type: "session.opened",
+      requestId: input.requestId,
+      sessionId: input.sessionId,
+      capabilities,
+      restoration: "core",
+      persistence,
+      cwd: input.config.cwd,
+    });
+    if (mcpWarnings.length > 0) {
+      emit({
+        type: "session.notice",
+        sessionId: input.sessionId,
+        notice: {
+          id: "zcode-mcp-config",
+          severity: "warning",
+          title: "Some ZCode MCP servers were not attached",
+          description: mcpWarnings.join("\n"),
+        },
+      });
+    }
+    emit({
+      type: "session.config",
+      sessionId: input.sessionId,
+      config: buildProviderConfigState(catalog, session),
+    });
+    for (const item of olderItems) {
+      emit({ type: "timeline.item", sessionId: input.sessionId, item });
+    }
+    for (const frame of pendingFrames) {
+      if (frame.subscriptionId === session.subscriptionId) {
+        for (const event of session.projection.applyWireFrame(frame.params)) {
+          emit(event);
+        }
+      }
+    }
+    syncZCodeConfig(session, getCatalog, emit);
+    openingFrames.delete(topic);
+    openingTopic = undefined;
+    if (capabilities.includes("prompt.command")) {
+      try {
+        const { slashCommands } = await transport.request(
+          "workspace/readPresentation",
+          {
+            workspace: {
+              workspacePath: session.workspacePath,
+              workspaceKey: session.workspacePath,
+            },
+          },
+          { resultSchema: workspacePresentationSchema, timeoutMs: 5_000 },
+        );
+        emit({
+          type: "session.commands",
+          sessionId: input.sessionId,
+          commands: slashCommands.map(({ name, description, inputHint }) => {
+            const argumentHint = inputHint?.replace(/^\/\S+\s*/, "");
+            return { name, description, ...(argumentHint ? { argumentHint } : {}) };
+          }),
+        });
+      } catch {
+        emit({
+          type: "session.notice",
+          sessionId: input.sessionId,
+          notice: {
+            id: "zcode-slash-commands",
+            severity: "warning",
+            title: "Could not load ZCode slash commands",
+          },
+        });
+      }
+    }
+    emit({
+      type: "session.ready",
+      requestId: input.requestId,
+      sessionId: input.sessionId,
+    });
+    emit({
+      type: "request.completed",
+      requestId: input.requestId,
+    });
+  } catch (error) {
+    emit({
+      type: "request.failed",
+      requestId: input.requestId,
+      error: {
+        message: error instanceof Error ? error.message : String(error),
+      },
+    });
+  } finally {
+    if (openingTopic) {
+      openingFrames.delete(openingTopic);
+      if (openingSubscriptionId) {
+        await unsubscribeV4(transport, openingTopic, connectionId, openingSubscriptionId);
+      }
+    }
+  }
+}

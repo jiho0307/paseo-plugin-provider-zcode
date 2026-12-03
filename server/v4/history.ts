@@ -1,7 +1,8 @@
 import { z } from "zod";
 import type { ProviderTimelineItem } from "@getpaseo/plugin/server/provider";
 import type { ZCodeTransport } from "../transport/stdio";
-import { conversationRowSchema, rowToTimelineItem } from "./projection";
+import { conversationRowSchema } from "./rows";
+import { rowToTimelineItem } from "./timeline";
 
 export const historySnapshotFrameSchema = z
   .object({

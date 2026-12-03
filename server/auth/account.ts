@@ -1,0 +1,121 @@
+import { z } from "zod";
+
+export type CodingPlanFamily = "zai" | "bigmodel";
+
+const linkedBigModelSchema = z.object({
+  userId: z.string().min(1),
+  accessToken: z.string().min(1),
+});
+
+const userInfoSchema = z.object({
+  id: z.string().min(1).optional(),
+  user_id: z.string().min(1).optional(),
+});
+
+function parseJsonSafe(raw: string | undefined): unknown {
+  if (!raw) {
+    return null;
+  }
+  try {
+    return JSON.parse(raw);
+  } catch {
+    return null;
+  }
+}
+
+function stripBearerPrefix(token: string): string {
+  return token.replace(/^Bearer\s+/iu, "").trim();
+}
+
+function resolveActiveAccountId(store: Record<string, string>): string | null {
+  const provider = store["oauth:active_provider"]?.trim();
+  if (!provider) {
+    return null;
+  }
+  const parsed = userInfoSchema.safeParse(parseJsonSafe(store[`oauth:${provider}:user_info`]));
+  if (!parsed.success) {
+    return null;
+  }
+  if (parsed.data.id) {
+    return parsed.data.id;
+  }
+  if ((provider === "zai" || provider === "zai_cn") && parsed.data.user_id) {
+    return parsed.data.user_id;
+  }
+  return null;
+}
+
+export function extractCodingPlanLoginToken(
+  store: Record<string, string>,
+  family: CodingPlanFamily,
+): string | null {
+  if (family === "bigmodel") {
+    const linked = linkedBigModelSchema.safeParse(parseJsonSafe(store["oauth:linked_bigmodel"]));
+    if (linked.success) {
+      const accountId = resolveActiveAccountId(store);
+      if (accountId && linked.data.userId === accountId) {
+        return stripBearerPrefix(linked.data.accessToken);
+      }
+    }
+  }
+  const direct = store[`oauth:${family}:access_token`]?.trim();
+  if (!direct) {
+    return null;
+  }
+  const bare = stripBearerPrefix(direct);
+  return bare.length > 0 ? bare : null;
+}
+
+const FAMILY_DEFAULT_ACCOUNT_PROVIDER_ID: Record<CodingPlanFamily, string> = {
+  zai: "account:zai-individual-coding-plan",
+  bigmodel: "account:bigmodel-individual-coding-plan",
+};
+
+export type AccountProviderAuth =
+  | { type: "api-key"; apiKey: string }
+  | { type: "oauth"; family: CodingPlanFamily };
+
+// Mirrors the ZCode CLI runtime: the recorded auth source picks the credential, and logins never
+// clear the other method's leftovers, so a key under another identity must not be used.
+export function resolveAccountProviderAuth(
+  providerId: string,
+  store: Record<string, string>,
+): AccountProviderAuth | null {
+  const family = familyForProviderId(providerId);
+  if (!family) {
+    return null;
+  }
+  const source = store[`account-provider:${providerId}:auth-source`];
+  if (source === "manual") {
+    const identity = store[`account-provider:${providerId}:identity`]?.trim();
+    const apiKey = identity
+      ? store[
+          `account-provider:coding-plan:${providerId}:account:${encodeURIComponent(identity)}:api-key`
+        ]?.trim()
+      : undefined;
+    return apiKey ? { type: "api-key", apiKey } : null;
+  }
+  return extractCodingPlanLoginToken(store, family) ? { type: "oauth", family } : null;
+}
+
+export function detectEntitledCodingPlanFamilies(
+  store: Record<string, string>,
+): Set<CodingPlanFamily> {
+  const families = new Set<CodingPlanFamily>();
+  for (const family of ["zai", "bigmodel"] as const) {
+    if (resolveAccountProviderAuth(FAMILY_DEFAULT_ACCOUNT_PROVIDER_ID[family], store)) {
+      families.add(family);
+    }
+  }
+  return families;
+}
+
+export function familyForProviderId(providerId: string | undefined): CodingPlanFamily | null {
+  if (providerId === FAMILY_DEFAULT_ACCOUNT_PROVIDER_ID.zai) {
+    return "zai";
+  }
+  if (providerId === FAMILY_DEFAULT_ACCOUNT_PROVIDER_ID.bigmodel) {
+    return "bigmodel";
+  }
+  return null;
+}

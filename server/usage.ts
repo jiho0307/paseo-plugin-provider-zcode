@@ -9,24 +9,20 @@ import {
   type UsageSourceRegistration,
 } from "@getpaseo/plugin/server/usage";
 import { z } from "zod";
+import { type AccountProviderAuth, resolveAccountProviderAuth } from "./auth/account";
 import {
   createDefaultCredentialStoreDependencies,
   defaultCredentialsFilePath,
   readCredentialStore,
 } from "./auth/credential-store";
+import { createDefaultFetchJson, createProjectTokenResolver } from "./auth/project-token";
 import {
-  type AccountProviderAuth,
-  createDefaultFetchJson,
-  createProjectTokenResolver,
   findPersonalCodingPlanApiKey,
   readPersonalProviderConfigFile,
-  resolveAccountProviderAuth,
-} from "./auth/runtime-headers";
-import {
-  defaultResolveCatalog,
-  personalProviderConfigFilePath,
-  ZCODE_NATIVE_PROVIDER_ID,
-} from "./provider";
+} from "./auth/provider-config";
+import { defaultResolveCatalog } from "./catalog";
+import { personalProviderConfigFilePath } from "./launch";
+import { ZCODE_NATIVE_PROVIDER_ID } from "./provider";
 
 const ZAI_ACCOUNT_PROVIDER_ID = "account:zai-individual-coding-plan";
 

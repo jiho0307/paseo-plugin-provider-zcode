@@ -1,0 +1,298 @@
+import { createHash } from "node:crypto";
+import { z } from "zod";
+import { extractCodingPlanLoginToken, type CodingPlanFamily } from "./account";
+
+const FAMILY_ORIGIN: Record<CodingPlanFamily, string> = {
+  zai: "https://api.z.ai",
+  bigmodel: "https://bigmodel.cn",
+};
+
+const ZCODE_KEY_NAME = "zcode-api-key";
+const DEFAULT_ORGANIZATION_NAME = "默认机构";
+const DEFAULT_PROJECT_NAME = "默认项目";
+const TEAM_PROJECT_TYPE = "2";
+const REFRESH_LEAD_MS = 120_000;
+const REQUEST_TIMEOUT_MS = 15_000;
+const DEFAULT_TOKEN_TTL_SEC = 1_800;
+
+export class ProjectTokenError extends Error {
+  readonly code: string;
+
+  constructor(code: string, message: string) {
+    super(message);
+    this.name = "ProjectTokenError";
+    this.code = code;
+  }
+}
+
+export interface ProjectTokenMaterial {
+  token: string;
+  apiKeyId: string;
+  accountScope: string;
+}
+
+export interface ProjectTokenResolveOptions {
+  rejectedFingerprint?: string;
+}
+
+export interface ProjectTokenResolver {
+  resolve(
+    family: CodingPlanFamily,
+    options?: ProjectTokenResolveOptions,
+  ): Promise<ProjectTokenMaterial>;
+}
+
+export interface ProjectTokenResolverDependencies {
+  readStore(): Record<string, string>;
+  fetchJson(url: string, init: RequestInit): Promise<unknown>;
+  now?(): number;
+  clientVersion?: string;
+}
+
+const customerInfoResponseSchema = z.object({
+  data: z.object({
+    organizations: z.array(
+      z.object({
+        organizationId: z.string().min(1),
+        organizationName: z.string().optional(),
+        projects: z
+          .array(
+            z.object({
+              projectId: z.string().min(1),
+              projectName: z.string().optional(),
+              projectType: z.union([z.string(), z.number()]).optional(),
+            }),
+          )
+          .optional(),
+      }),
+    ),
+  }),
+});
+
+const apiKeysResponseSchema = z.object({
+  data: z.array(
+    z.object({
+      apiKey: z.string().min(1),
+      name: z.string().optional(),
+    }),
+  ),
+});
+
+const accessTokenResponseSchema = z.object({
+  data: z.object({
+    accessToken: z.string().min(1),
+    expiresIn: z.number().positive().optional(),
+    expiresAt: z.number().positive().optional(),
+  }),
+});
+
+export function createDefaultFetchJson(): (url: string, init: RequestInit) => Promise<unknown> {
+  return async function fetchJson(url: string, init: RequestInit): Promise<unknown> {
+    const response = await fetch(url, {
+      ...init,
+      signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS),
+    });
+    if (!response.ok) {
+      throw new ProjectTokenError(
+        "project_token_http_error",
+        `ZCode token exchange failed with HTTP ${response.status}`,
+      );
+    }
+    return response.json();
+  };
+}
+
+interface CachedLocation {
+  loginHash: string;
+  organizationId: string;
+  projectId: string;
+  apiKeyId: string;
+}
+
+interface CachedToken {
+  loginHash: string;
+  material: ProjectTokenMaterial;
+  expiresAtMs: number;
+  fingerprint: string;
+}
+
+function sha256Hex(value: string): string {
+  return createHash("sha256").update(value).digest("hex");
+}
+
+export function createProjectTokenResolver(
+  deps: ProjectTokenResolverDependencies,
+): ProjectTokenResolver {
+  const now = deps.now ?? Date.now;
+  const clientVersion = deps.clientVersion ?? "4.1.2";
+  const locations = new Map<CodingPlanFamily, CachedLocation>();
+  const tokens = new Map<CodingPlanFamily, CachedToken>();
+
+  async function resolveLocation(
+    family: CodingPlanFamily,
+    loginToken: string,
+    loginHash: string,
+  ): Promise<CachedLocation> {
+    const cached = locations.get(family);
+    if (cached && cached.loginHash === loginHash) {
+      return cached;
+    }
+
+    const origin = FAMILY_ORIGIN[family];
+    const headers = {
+      Authorization: loginToken,
+      "Content-Type": "application/json",
+      Accept: "application/json",
+    };
+
+    const customerRaw = await deps.fetchJson(`${origin}/api/biz/customer/getCustomerInfo`, {
+      method: "GET",
+      headers,
+    });
+    const customer = customerInfoResponseSchema.safeParse(customerRaw);
+    if (!customer.success) {
+      throw new ProjectTokenError(
+        "project_token_customer_invalid",
+        "Unexpected response while resolving ZCode account organization",
+      );
+    }
+
+    const orgs = customer.data.data.organizations;
+    const chosenOrg =
+      orgs.find((org) => org.organizationName?.includes(DEFAULT_ORGANIZATION_NAME)) ?? orgs[0];
+    if (!chosenOrg) {
+      throw new ProjectTokenError(
+        "project_token_no_organization",
+        "No ZCode organization found for the signed-in account",
+      );
+    }
+
+    const personalProjects = (chosenOrg.projects ?? []).filter(
+      (project) => String(project.projectType ?? "") !== TEAM_PROJECT_TYPE,
+    );
+    const chosenProject =
+      personalProjects.find((project) => project.projectName?.includes(DEFAULT_PROJECT_NAME)) ??
+      personalProjects[0];
+    if (!chosenProject) {
+      throw new ProjectTokenError(
+        "project_token_no_project",
+        "No personal ZCode project found for the signed-in account",
+      );
+    }
+
+    const keysRaw = await deps.fetchJson(
+      `${origin}/api/biz/v1/organization/${encodeURIComponent(chosenOrg.organizationId)}/projects/${encodeURIComponent(chosenProject.projectId)}/api_keys`,
+      {
+        method: "GET",
+        headers: {
+          ...headers,
+          Authorization: family === "zai" ? `Bearer ${loginToken}` : loginToken,
+        },
+      },
+    );
+    const keys = apiKeysResponseSchema.safeParse(keysRaw);
+    if (!keys.success) {
+      throw new ProjectTokenError(
+        "project_token_keys_invalid",
+        "Unexpected response while listing ZCode API keys",
+      );
+    }
+
+    const zcodeKey = keys.data.data.find((entry) => entry.name === ZCODE_KEY_NAME);
+    if (!zcodeKey) {
+      throw new ProjectTokenError(
+        "project_token_key_missing",
+        "No zcode-api-key found; open ZCode Desktop once to provision it",
+      );
+    }
+
+    const location: CachedLocation = {
+      loginHash,
+      organizationId: chosenOrg.organizationId,
+      projectId: chosenProject.projectId,
+      apiKeyId: zcodeKey.apiKey,
+    };
+    locations.set(family, location);
+    return location;
+  }
+
+  return {
+    async resolve(family, options = {}) {
+      const store = deps.readStore();
+      const loginToken = extractCodingPlanLoginToken(store, family);
+      if (!loginToken) {
+        throw new ProjectTokenError(
+          "project_token_not_signed_in",
+          `No ZCode ${family} login session found in local credential store`,
+        );
+      }
+
+      const loginHash = sha256Hex(loginToken);
+      const cached = tokens.get(family);
+      const rejected =
+        options.rejectedFingerprint !== undefined &&
+        cached?.fingerprint === options.rejectedFingerprint;
+
+      if (
+        cached &&
+        cached.loginHash === loginHash &&
+        !rejected &&
+        cached.expiresAtMs - now() > REFRESH_LEAD_MS
+      ) {
+        return cached.material;
+      }
+
+      const location = await resolveLocation(family, loginToken, loginHash);
+      const origin = FAMILY_ORIGIN[family];
+      const tokenRaw = await deps.fetchJson(
+        `${origin}/api/biz/v1/organization/${encodeURIComponent(location.organizationId)}/projects/${encodeURIComponent(location.projectId)}/api_keys/${encodeURIComponent(location.apiKeyId)}/access_tokens`,
+        {
+          method: "POST",
+          headers: {
+            Authorization: `Bearer ${loginToken}`,
+            "Content-Type": "application/json",
+            Accept: "application/json",
+          },
+          body: JSON.stringify({
+            clientType: "zcode",
+            clientVersion,
+          }),
+        },
+      );
+      const parsedToken = accessTokenResponseSchema.safeParse(tokenRaw);
+      if (!parsedToken.success) {
+        throw new ProjectTokenError(
+          "project_token_exchange_invalid",
+          "Unexpected response while minting ZCode project access token",
+        );
+      }
+
+      const expiresAtMs =
+        parsedToken.data.data.expiresAt !== undefined
+          ? parsedToken.data.data.expiresAt * 1_000
+          : now() + (parsedToken.data.data.expiresIn ?? DEFAULT_TOKEN_TTL_SEC) * 1_000;
+
+      const accountScope = sha256Hex(
+        JSON.stringify([
+          family,
+          "individual-coding-plan",
+          null,
+          loginToken,
+          store.zcodejwttoken?.trim() || null,
+        ]),
+      );
+      const material: ProjectTokenMaterial = {
+        token: parsedToken.data.data.accessToken,
+        apiKeyId: location.apiKeyId,
+        accountScope,
+      };
+      tokens.set(family, {
+        loginHash,
+        material,
+        expiresAtMs,
+        fingerprint: sha256Hex(material.token),
+      });
+      return material;
+    },
+  };
+}

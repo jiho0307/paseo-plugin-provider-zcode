@@ -1,0 +1,248 @@
+import { describe, expect, it } from "vitest";
+import {
+  buildAccountProviderConfig,
+  findPersonalCodingPlanApiKey,
+  resolveBuiltinModelCatalog,
+} from "./provider-config";
+
+describe("provider-config", () => {
+  it("builds provider/updateAccountConfig payload from zcode-builtin.json", () => {
+    const builtin = {
+      revision: 47,
+      config: {
+        providerConfigRules: {
+          providerRules: [
+            {
+              providerId: "account:zai-individual-coding-plan",
+              config: {
+                builtinModelIds: ["glm-5", "glm-4.7"],
+                access: {
+                  type: "zhipu-account",
+                  accountType: "zai",
+                  mode: "individual-coding-plan",
+                },
+              },
+            },
+            {
+              providerId: "account:zai-start-plan",
+              config: {
+                builtinModelIds: ["GLM-5-Turbo"],
+                access: { type: "zhipu-account", accountType: "zai", mode: "start-plan" },
+              },
+            },
+            {
+              providerId: "account:bigmodel-individual-coding-plan",
+              config: {
+                builtinModelIds: ["glm-5"],
+                access: {
+                  type: "zhipu-account",
+                  accountType: "bigmodel",
+                  mode: "individual-coding-plan",
+                },
+              },
+            },
+          ],
+        },
+      },
+    };
+
+    const payload = buildAccountProviderConfig(
+      builtin,
+      "/opt/zcode/provider/zcode-builtin.json",
+      new Set(["zai"]),
+      () => 12345,
+    );
+
+    expect(payload).toEqual({
+      revision: "account:paseo-native:12345",
+      basedOnZCodeBuiltinRevision:
+        "zcode-builtin:47:a83c538c3e14ce4e4f5e20acbead2ffc941ac23853a528e71d4db8bedddabd5f",
+      providers: {
+        "account:zai-individual-coding-plan": {
+          builtinModelIds: ["glm-5", "glm-4.7"],
+          access: { type: "zhipu-account", entitled: true },
+        },
+        "account:zai-start-plan": {
+          builtinModelIds: ["GLM-5-Turbo"],
+          access: { type: "zhipu-account", entitled: false },
+        },
+        "account:bigmodel-individual-coding-plan": {
+          builtinModelIds: ["glm-5"],
+          access: { type: "zhipu-account", entitled: false },
+        },
+      },
+      states: {
+        "account:zai-individual-coding-plan": {
+          availability: "available",
+          entitled: true,
+          current: true,
+        },
+        "account:zai-start-plan": {
+          availability: "unavailable",
+          entitled: false,
+          current: false,
+        },
+        "account:bigmodel-individual-coding-plan": {
+          availability: "unavailable",
+          entitled: false,
+          current: false,
+        },
+      },
+    });
+  });
+
+  it("resolves builtin model catalog with cascaded reasoning levels and context windows", () => {
+    const builtin = {
+      revision: 47,
+      config: {
+        providerConfigRules: {
+          providerRules: [
+            {
+              providerId: "account:zai-individual-coding-plan",
+              config: {
+                builtinModelIds: ["GLM-5.3-Flash", "GLM-5.2"],
+                access: { type: "zhipu-account", accountType: "zai" },
+              },
+            },
+            {
+              providerId: "account:zai-start-plan",
+              config: {
+                builtinModelIds: ["GLM-5-Turbo"],
+                access: { type: "zhipu-account", accountType: "zai", mode: "start-plan" },
+              },
+            },
+            {
+              providerId: "account:bigmodel-individual-coding-plan",
+              config: {
+                builtinModelIds: ["GLM-5.3-Flash"],
+                access: { type: "zhipu-account", accountType: "bigmodel" },
+              },
+            },
+          ],
+        },
+        modelConfigRules: {
+          modelRules: [
+            {
+              modelMatch: ".*",
+              config: {
+                properties: { contextWindow: 1_000_000 },
+                optionSpecs: { reasoningLevel: { values: ["low", "high", "max"] } },
+              },
+            },
+            {
+              modelMatch: ".*GLM-5\\.2.*",
+              config: {
+                optionSpecs: { reasoningLevel: { values: ["disabled", "high", "max"] } },
+              },
+            },
+            {
+              modelMatch: ".*GLM-5-Turbo.*",
+              config: {
+                properties: { contextWindow: 200_000 },
+                optionSpecs: { reasoningLevel: { values: ["disabled", "enabled"] } },
+              },
+            },
+          ],
+        },
+      },
+    };
+
+    expect(resolveBuiltinModelCatalog(builtin, new Set())).toEqual([]);
+    expect(resolveBuiltinModelCatalog(builtin, new Set(["zai"]))).toEqual([
+      {
+        providerId: "account:zai-individual-coding-plan",
+        modelId: "GLM-5.3-Flash",
+        reasoningLevels: ["low", "high", "max"],
+        defaultReasoningLevel: "high",
+        contextWindowMaxTokens: 1_000_000,
+      },
+      {
+        providerId: "account:zai-individual-coding-plan",
+        modelId: "GLM-5.2",
+        reasoningLevels: ["disabled", "high", "max"],
+        defaultReasoningLevel: "high",
+        contextWindowMaxTokens: 1_000_000,
+      },
+    ]);
+  });
+
+  it("adds Coding Plan API key providers from the personal provider config", () => {
+    const builtin = {
+      revision: 47,
+      config: {
+        providerConfigRules: {
+          templateRules: [
+            {
+              templateId: "zai-api",
+              config: { builtinModelIds: ["GLM-5.4", "GLM-5-Turbo", "GLM-5.3-Flash"] },
+            },
+          ],
+          providerRules: [
+            {
+              providerId: "account:zai-individual-coding-plan",
+              config: {
+                builtinModelIds: ["GLM-5.3-Flash"],
+                access: { type: "zhipu-account", accountType: "zai" },
+              },
+            },
+          ],
+        },
+        modelConfigRules: {
+          modelRules: [
+            {
+              modelMatch: ".*",
+              config: {
+                properties: { contextWindow: 1_000_000 },
+                optionSpecs: { reasoningLevel: { values: ["low", "high"] } },
+              },
+            },
+          ],
+          templateModelRules: [
+            { templateId: "zai-api", modelId: "GLM-5.4", config: { enabled: true } },
+            { templateId: "zai-api", modelId: "GLM-5-Turbo", config: { enabled: false } },
+          ],
+        },
+      },
+    };
+    const personal = {
+      schemaVersion: 1,
+      config: {
+        providerConfigRules: {
+          providerRules: [
+            {
+              providerId: "zai-api",
+              templateId: "zai-api",
+              config: { access: { type: "zhipu-coding-plan-api-key", apiKey: "zai-key" } },
+            },
+            {
+              providerId: "custom-openai",
+              config: { access: { type: "api-key", apiKey: "other-key" } },
+            },
+          ],
+        },
+      },
+    };
+
+    const entry = (providerId: string, modelId: string) => ({
+      providerId,
+      modelId,
+      reasoningLevels: ["low", "high"],
+      defaultReasoningLevel: "high",
+      contextWindowMaxTokens: 1_000_000,
+    });
+    expect(resolveBuiltinModelCatalog(builtin, new Set(), personal)).toEqual([
+      entry("zai-api", "GLM-5.4"),
+      entry("zai-api", "GLM-5.3-Flash"),
+    ]);
+    expect(resolveBuiltinModelCatalog(builtin, new Set(["zai"]), personal)).toEqual([
+      entry("account:zai-individual-coding-plan", "GLM-5.3-Flash"),
+      entry("zai-api", "GLM-5.4"),
+    ]);
+    expect(findPersonalCodingPlanApiKey(personal, "zai-api")).toEqual({
+      providerId: "zai-api",
+      apiKey: "zai-key",
+    });
+    expect(findPersonalCodingPlanApiKey(personal, "bigmodel-api")).toBe(null);
+    expect(findPersonalCodingPlanApiKey(null, "zai-api")).toBe(null);
+  });
+});

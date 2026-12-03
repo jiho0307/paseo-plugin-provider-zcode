@@ -1,0 +1,369 @@
+import { randomUUID } from "node:crypto";
+import { basename } from "node:path";
+import {
+  requireProviderCapabilities,
+  type ProviderCatalog,
+  type ProviderConnection,
+  type ProviderEvent,
+  type ProviderInput,
+} from "@getpaseo/plugin/server/provider";
+import { z } from "zod";
+import type { ZCodeMcpConfig } from "../mcp-servers";
+import type { ZCodeTransport } from "../transport/stdio";
+import { mapPermissionResponseToV4Answer } from "../v4/permissions";
+import { readSessionsIndex } from "../v4/sessions-index";
+import { unsubscribeV4 } from "../v4/subscription";
+import { configureSession, syncZCodeConfig } from "./configuration";
+import { openSession } from "./open";
+import { sendPrompt, type ImageStaging } from "./prompt";
+import type { ActiveSession, SessionFrame } from "./state";
+
+const frameTopicSchema = z.object({
+  topic: z.string().min(1),
+  subscriptionId: z.string().min(1),
+});
+
+export class ProviderConnectionClosedError extends Error {
+  constructor() {
+    super("Provider connection is closed");
+    this.name = "ProviderConnectionClosedError";
+  }
+}
+
+export class SessionNotFoundError extends Error {
+  constructor(sessionId: string) {
+    super(`Unknown ZCode session: ${sessionId}`);
+    this.name = "SessionNotFoundError";
+  }
+}
+
+export function createConnection(
+  transport: ZCodeTransport,
+  capabilities: readonly string[],
+  getCatalog: () => ProviderCatalog,
+  loadMcpConfig: (cwd: string) => ZCodeMcpConfig,
+  imageStaging: ImageStaging,
+): ProviderConnection {
+  const connectionId = `paseo-conn-${randomUUID()}`;
+  const clientId = `paseo-client-${randomUUID()}`;
+  const listeners = new Set<(event: ProviderEvent) => void>();
+  const sessions = new Map<string, ActiveSession>();
+  const sessionsByTopic = new Map<string, ActiveSession>();
+  const openingFrames = new Map<string, SessionFrame[]>();
+  // ZCode reads a staged image once, when the turn builds its first model request, and keeps the
+  // bytes in its own session store; a queued prompt may run long after sendText is acknowledged.
+  // ZCode discards queued inputs when a session resumes, so files are useless once the process ends.
+  const stagedImagesByTurn = new Map<string, string[]>();
+  let closed = false;
+
+  async function stageImage(turnId: string, data: string, mimeType: string): Promise<string> {
+    const path = await imageStaging.stage(data, mimeType);
+    // Register each file so a failure staging a later image still releases earlier ones.
+    stagedImagesByTurn.set(turnId, [...(stagedImagesByTurn.get(turnId) ?? []), path]);
+    return path;
+  }
+
+  function releaseStagedImages(turnId: string): void {
+    const paths = stagedImagesByTurn.get(turnId);
+    if (!paths) {
+      return;
+    }
+    stagedImagesByTurn.delete(turnId);
+    for (const path of paths) {
+      void imageStaging.remove(path).catch(() => {});
+    }
+  }
+
+  function releaseAllStagedImages(): void {
+    for (const turnId of Array.from(stagedImagesByTurn.keys())) {
+      releaseStagedImages(turnId);
+    }
+  }
+
+  function emit(event: ProviderEvent): void {
+    if (event.type === "session.turn" && event.state !== "started") {
+      releaseStagedImages(event.turnId);
+    } else if (event.type === "session.prompt_result" && event.result.type === "failed") {
+      releaseStagedImages(event.clientMessageId);
+    }
+    if (closed) {
+      return;
+    }
+    for (const listener of Array.from(listeners)) {
+      listener(event);
+    }
+  }
+
+  const offNotifications = transport.onNotification((notification) => {
+    if (notification.method !== "v4/conversation/frame") {
+      return;
+    }
+    const topicParsed = frameTopicSchema.safeParse(notification.params);
+    if (!topicParsed.success) {
+      return;
+    }
+    const { topic, subscriptionId } = topicParsed.data;
+    const pendingFrames = openingFrames.get(topic);
+    if (pendingFrames) {
+      pendingFrames.push({ subscriptionId, params: notification.params });
+      return;
+    }
+    const session = sessionsByTopic.get(topic);
+    if (!session || session.subscriptionId !== subscriptionId) {
+      return;
+    }
+    const events = session.projection.applyWireFrame(notification.params);
+    for (const event of events) {
+      emit(event);
+    }
+    syncZCodeConfig(session, getCatalog, emit);
+  });
+
+  const offClose = transport.onClose((error) => {
+    for (const session of Array.from(sessions.values())) {
+      emit({
+        type: "session.closed",
+        sessionId: session.paseoSessionId,
+        ...(error ? { error: { message: error.message } } : {}),
+      });
+    }
+    sessions.clear();
+    sessionsByTopic.clear();
+    releaseAllStagedImages();
+  });
+
+  async function handleSessions(
+    input: Extract<ProviderInput, { type: "sessions" }>,
+  ): Promise<void> {
+    try {
+      const cwd = input.cwd;
+      const entries = cwd ? await readSessionsIndex(transport, cwd) : [];
+      const query = input.query?.trim().toLowerCase();
+      const sessions = cwd
+        ? entries
+            .filter(
+              ({ title, lastAssistantPreview }) =>
+                !query ||
+                [title, lastAssistantPreview, basename(cwd)].some((value) =>
+                  value?.toLowerCase().includes(query),
+                ),
+            )
+            .sort((a, b) => b.lastActivityAt - a.lastActivityAt)
+            .slice(0, input.limit)
+            .map(({ sessionId, title, lastAssistantPreview, lastActivityAt }) => ({
+              persistence: { version: 1, data: { zcodeSessionId: sessionId, workspacePath: cwd } },
+              cwd,
+              title,
+              ...(lastAssistantPreview ? { description: lastAssistantPreview } : {}),
+              updatedAt: new Date(lastActivityAt).toISOString(),
+            }))
+        : [];
+      emit({ type: "sessions", requestId: input.requestId, sessions });
+      emit({ type: "request.completed", requestId: input.requestId });
+    } catch (error) {
+      emit({
+        type: "request.failed",
+        requestId: input.requestId,
+        error: { message: error instanceof Error ? error.message : String(error) },
+      });
+    }
+  }
+
+  async function handleSessionInterrupt(
+    input: Extract<ProviderInput, { type: "session.interrupt" }>,
+  ): Promise<void> {
+    const session = sessions.get(input.sessionId);
+    if (!session) {
+      emit({
+        type: "request.failed",
+        requestId: input.requestId,
+        error: { message: `Unknown session: ${input.sessionId}` },
+      });
+      return;
+    }
+
+    try {
+      await transport.request(
+        "v4/command",
+        {
+          commandId: randomUUID(),
+          clientId,
+          sessionId: session.zcodeSessionId,
+          type: "stop",
+          payload: {},
+          issuedAt: Date.now(),
+        },
+        { timeoutMs: 10_000 },
+      );
+      emit({ type: "request.completed", requestId: input.requestId });
+    } catch (error) {
+      emit({
+        type: "request.failed",
+        requestId: input.requestId,
+        error: { message: error instanceof Error ? error.message : String(error) },
+      });
+    }
+  }
+
+  async function handleSessionPermission(
+    input: Extract<ProviderInput, { type: "session.permission" }>,
+  ): Promise<void> {
+    const session = sessions.get(input.sessionId);
+    if (!session) {
+      return;
+    }
+
+    const request = session.projection.getPermissionRequest(input.permissionId);
+    const payload = mapPermissionResponseToV4Answer(input.permissionId, request, input.response);
+
+    try {
+      await transport.request(
+        "v4/command",
+        {
+          commandId: randomUUID(),
+          clientId,
+          sessionId: session.zcodeSessionId,
+          type: "resolveInteraction",
+          payload,
+          issuedAt: Date.now(),
+        },
+        { timeoutMs: 10_000 },
+      );
+    } catch (error) {
+      emit({
+        type: "session.notice",
+        sessionId: input.sessionId,
+        notice: {
+          id: `perm-err-${input.permissionId}`,
+          severity: "error",
+          title: "Failed to resolve ZCode permission",
+          description: error instanceof Error ? error.message : String(error),
+        },
+      });
+    }
+  }
+
+  async function handleSessionClose(
+    input: Extract<ProviderInput, { type: "session.close" }>,
+  ): Promise<void> {
+    const session = sessions.get(input.sessionId);
+    if (session) {
+      sessions.delete(input.sessionId);
+      sessionsByTopic.delete(session.topic);
+      await unsubscribeV4(transport, session.topic, connectionId, session.subscriptionId);
+    }
+
+    emit({ type: "session.closed", sessionId: input.sessionId });
+    emit({ type: "request.completed", requestId: input.requestId });
+  }
+
+  function dispatch(input: ProviderInput): void {
+    if (closed) {
+      return;
+    }
+    switch (input.type) {
+      case "catalog":
+        emit({
+          type: "catalog",
+          requestId: input.requestId,
+          catalog: getCatalog(),
+        });
+        emit({
+          type: "request.completed",
+          requestId: input.requestId,
+        });
+        return;
+      case "sessions":
+        void handleSessions(input);
+        return;
+      case "session.open":
+        void openSession(input, {
+          transport,
+          clientId,
+          connectionId,
+          capabilities,
+          getCatalog,
+          loadMcpConfig,
+          sessions,
+          sessionsByTopic,
+          openingFrames,
+          emit,
+        });
+        return;
+      case "session.configure":
+        void configureSession(input, sessions.get(input.sessionId), {
+          transport,
+          clientId,
+          getCatalog,
+          emit,
+        });
+        return;
+      case "session.prompt":
+        void sendPrompt(input, sessions.get(input.sessionId), {
+          transport,
+          clientId,
+          emit,
+          stageImage,
+        });
+        return;
+      case "session.interrupt":
+        void handleSessionInterrupt(input);
+        return;
+      case "session.permission":
+        void handleSessionPermission(input);
+        return;
+      case "session.close":
+        void handleSessionClose(input);
+        return;
+      default:
+        if ("requestId" in input) {
+          emit({
+            type: "request.failed",
+            requestId: input.requestId,
+            error: { message: `Unsupported provider input: ${input.type}` },
+          });
+        }
+    }
+  }
+
+  return {
+    version: 1,
+    capabilities,
+    async send(input) {
+      if (closed) {
+        throw new ProviderConnectionClosedError();
+      }
+      requireProviderCapabilities(capabilities, input);
+      if (
+        input.type !== "session.open" &&
+        "sessionId" in input &&
+        input.type !== "session.close" &&
+        !sessions.has(input.sessionId)
+      ) {
+        throw new SessionNotFoundError(input.sessionId);
+      }
+      queueMicrotask(() => {
+        dispatch(input);
+      });
+    },
+    onEvent(listener) {
+      listeners.add(listener);
+      return () => {
+        listeners.delete(listener);
+      };
+    },
+    async close() {
+      if (closed) {
+        return;
+      }
+      closed = true;
+      offNotifications();
+      offClose();
+      sessions.clear();
+      sessionsByTopic.clear();
+      listeners.clear();
+      await transport.close();
+      releaseAllStagedImages();
+    },
+  };
+}

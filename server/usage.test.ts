@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import type { AccountProviderAuth } from "./auth/runtime-headers";
+import type { AccountProviderAuth } from "./auth/account";
 import { parseZaiUsage, pickZaiUsageSource } from "./usage";
 
 describe("Z.ai subscription usage", () => {
