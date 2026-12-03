@@ -3,6 +3,7 @@ import {
   negotiateProviderCapabilities,
   requireProviderCapabilities,
   type ProviderCatalog,
+  type ProviderConfigState,
   type ProviderConnection,
   type ProviderEvent,
   type ProviderInput,
@@ -12,6 +13,7 @@ import {
   type ProviderPersistence,
   type ProviderPrompt,
   type ProviderRegistration,
+  type ProviderThinkingOption,
 } from "@getpaseo/plugin/server/provider";
 import { z } from "zod";
 import {
@@ -27,6 +29,7 @@ import {
   detectEntitledCodingPlanFamilies,
   readBuiltinProviderConfigFile,
   resolveAccountProviderAuth,
+  resolveBuiltinModelCatalog,
 } from "./auth/runtime-headers";
 import {
   createStdioTransport,
@@ -49,7 +52,13 @@ export const DEFAULT_ZCODE_COMMAND = [
 
 const DEFAULT_BUILTIN_PROVIDER_CONFIG_FILE = "/usr/lib/zcode/config/provider/zcode-builtin.json";
 
-const SUPPORTED_CAPABILITIES = ["prompt.message", "session.persistence"] as const;
+const SUPPORTED_CAPABILITIES = [
+  "prompt.message",
+  "session.persistence",
+  "session.configure",
+] as const;
+
+const VALID_ZCODE_MODES = new Set(["plan", "build", "edit", "guarded", "yolo"]);
 
 const persistenceDataSchema = z.object({
   zcodeSessionId: z.string().min(1),
@@ -130,6 +139,10 @@ interface ActiveSession {
   topic: string;
   subscriptionId: string;
   projection: V4SessionProjection;
+  providerId?: string;
+  model?: string;
+  mode: string;
+  thinkingOption?: string;
 }
 
 function withBuiltinProviderConfigEnv(launch: ProviderLaunch): ProviderLaunch {
@@ -219,6 +232,76 @@ const DEFAULT_ZCODE_MODES: readonly ProviderMode[] = [
   },
 ];
 
+function formatThinkingLabel(level: string): string {
+  if (level.length === 0) {
+    return level;
+  }
+  return level.charAt(0).toUpperCase() + level.slice(1);
+}
+
+function buildThinkingOptions(
+  levels: readonly string[],
+  defaultLevel: string | undefined,
+): ProviderThinkingOption[] {
+  return levels.map((id) => ({
+    id,
+    label: formatThinkingLabel(id),
+    ...(id === defaultLevel ? { isDefault: true } : {}),
+  }));
+}
+
+function extractZCodeProviderId(model: ProviderModel | undefined): string | undefined {
+  const value = model?.metadata?.zcodeProviderId;
+  return typeof value === "string" && value.length > 0 ? value : undefined;
+}
+
+function buildZCodeModelSelection(
+  providerId: string | undefined,
+  modelId: string | undefined,
+  thinkingOption: string | undefined,
+):
+  | {
+      providerId: string;
+      modelId: string;
+      options?: { reasoningLevel: string };
+    }
+  | undefined {
+  if (!providerId || !modelId) {
+    return undefined;
+  }
+  return {
+    providerId,
+    modelId,
+    ...(thinkingOption ? { options: { reasoningLevel: thinkingOption } } : {}),
+  };
+}
+
+function resolveThinkingOptionsForModel(
+  catalog: ProviderCatalog,
+  modelId: string | undefined,
+): readonly ProviderThinkingOption[] {
+  const matched = catalog.models.find((entry) => entry.id === modelId);
+  if (matched?.thinkingOptions) {
+    return matched.thinkingOptions;
+  }
+  return catalog.thinkingOptions ?? [];
+}
+
+function buildProviderConfigState(
+  catalog: ProviderCatalog,
+  session: ActiveSession,
+): ProviderConfigState {
+  const thinkingOptions = resolveThinkingOptionsForModel(catalog, session.model);
+  return {
+    ...(session.model ? { model: session.model } : {}),
+    mode: session.mode,
+    ...(session.thinkingOption ? { thinkingOption: session.thinkingOption } : {}),
+    models: catalog.models,
+    modes: catalog.modes,
+    thinkingOptions,
+  };
+}
+
 function defaultResolveCatalog(launch: ProviderLaunch): ProviderCatalog {
   const effectiveLaunch = withBuiltinProviderConfigEnv(launch);
   const builtinPath =
@@ -230,34 +313,40 @@ function defaultResolveCatalog(launch: ProviderLaunch): ProviderCatalog {
     createDefaultCredentialStoreDependencies(effectiveLaunch.env),
   );
   const entitled = detectEntitledCodingPlanFamilies(store);
-  const accountConfig = buildAccountProviderConfig(builtinRaw, entitled);
+  const builtinModels = resolveBuiltinModelCatalog(builtinRaw, entitled);
 
-  const seenModels = new Set<string>();
-  const models: ProviderModel[] = [];
+  const models: ProviderModel[] = builtinModels.map((entry, index) => {
+    const thinkingOptions = buildThinkingOptions(
+      entry.reasoningLevels,
+      entry.defaultReasoningLevel,
+    );
+    return {
+      id: entry.modelId,
+      label: entry.modelId,
+      ...(index === 0 ? { isDefault: true } : {}),
+      ...(entry.contextWindowMaxTokens !== undefined
+        ? { contextWindowMaxTokens: entry.contextWindowMaxTokens }
+        : {}),
+      ...(thinkingOptions.length > 0 ? { thinkingOptions } : {}),
+      ...(entry.defaultReasoningLevel
+        ? { defaultThinkingOptionId: entry.defaultReasoningLevel }
+        : {}),
+      metadata: {
+        zcodeProviderId: entry.providerId,
+      },
+    };
+  });
 
-  if (accountConfig) {
-    const providerEntries = Object.entries(accountConfig.providers);
-    const entitledEntries = providerEntries.filter(([, cfg]) => cfg.access.entitled);
-    const sourceEntries = entitledEntries.length > 0 ? entitledEntries : providerEntries;
-    for (const [, cfg] of sourceEntries) {
-      for (const modelId of cfg.builtinModelIds ?? []) {
-        if (!seenModels.has(modelId)) {
-          seenModels.add(modelId);
-          models.push({
-            id: modelId,
-            label: modelId,
-            ...(models.length === 0 ? { isDefault: true } : {}),
-          });
-        }
-      }
-    }
-  }
-
+  const firstModel = models[0];
   return {
     models,
     modes: DEFAULT_ZCODE_MODES,
-    ...(models[0] ? { defaultModel: models[0].id } : {}),
+    ...(firstModel?.thinkingOptions ? { thinkingOptions: firstModel.thinkingOptions } : {}),
+    ...(firstModel ? { defaultModel: firstModel.id } : {}),
     defaultMode: "build",
+    ...(firstModel?.defaultThinkingOptionId
+      ? { defaultThinkingOption: firstModel.defaultThinkingOptionId }
+      : {}),
   };
 }
 
@@ -348,6 +437,32 @@ function createConnection(
     input: Extract<ProviderInput, { type: "session.open" }>,
   ): Promise<void> {
     try {
+      const catalog = getCatalog();
+      const requestedModelId = input.config.model ?? catalog.defaultModel;
+      const matchedModel = catalog.models.find((entry) => entry.id === requestedModelId);
+      const providerId = extractZCodeProviderId(matchedModel);
+      const modelThinkingOptions = matchedModel?.thinkingOptions ?? catalog.thinkingOptions ?? [];
+      const requestedThinking = input.config.thinkingOption;
+      const thinkingOption =
+        requestedThinking &&
+        (modelThinkingOptions.length === 0 ||
+          modelThinkingOptions.some((opt) => opt.id === requestedThinking))
+          ? requestedThinking
+          : (matchedModel?.defaultThinkingOptionId ?? catalog.defaultThinkingOption);
+      const mode =
+        input.config.mode && VALID_ZCODE_MODES.has(input.config.mode)
+          ? input.config.mode
+          : (catalog.defaultMode ?? "build");
+
+      const modelSelection = buildZCodeModelSelection(providerId, requestedModelId, thinkingOption);
+      const createConfig = {
+        ...(modelSelection ? { modelSelection } : {}),
+        ...(providerId ? { provider: providerId } : {}),
+        ...(requestedModelId ? { model: requestedModelId } : {}),
+        ...(thinkingOption ? { thought: thinkingOption } : {}),
+        ...(mode ? { mode } : {}),
+      };
+
       let zcodeSessionId = parsePersistedZCodeSessionId(input.persistence);
 
       if (!zcodeSessionId) {
@@ -361,6 +476,7 @@ function createConnection(
             payload: {
               workspaceId: input.config.cwd,
               cwd: input.config.cwd,
+              ...(Object.keys(createConfig).length > 0 ? { config: createConfig } : {}),
             },
             issuedAt: Date.now(),
           },
@@ -391,6 +507,10 @@ function createConnection(
         topic,
         subscriptionId: subscribed.ack.subscriptionId,
         projection: createV4SessionProjection(input.sessionId),
+        ...(providerId ? { providerId } : {}),
+        ...(requestedModelId ? { model: requestedModelId } : {}),
+        mode,
+        ...(thinkingOption ? { thinkingOption } : {}),
       };
       sessions.set(input.sessionId, session);
       sessionsByTopic.set(topic, session);
@@ -413,6 +533,11 @@ function createConnection(
         cwd: input.config.cwd,
       });
       emit({
+        type: "session.config",
+        sessionId: input.sessionId,
+        config: buildProviderConfigState(catalog, session),
+      });
+      emit({
         type: "session.ready",
         requestId: input.requestId,
         sessionId: input.sessionId,
@@ -421,6 +546,117 @@ function createConnection(
         type: "request.completed",
         requestId: input.requestId,
       });
+    } catch (error) {
+      emit({
+        type: "request.failed",
+        requestId: input.requestId,
+        error: {
+          message: error instanceof Error ? error.message : String(error),
+        },
+      });
+    }
+  }
+
+  async function handleSessionConfigure(
+    input: Extract<ProviderInput, { type: "session.configure" }>,
+  ): Promise<void> {
+    const session = sessions.get(input.sessionId);
+    if (!session) {
+      emit({
+        type: "request.failed",
+        requestId: input.requestId,
+        error: { message: `Unknown session: ${input.sessionId}` },
+      });
+      return;
+    }
+
+    try {
+      const catalog = getCatalog();
+      const { changes } = input;
+      const modelChanged = changes.model !== undefined && changes.model !== null;
+      const thinkingChanged =
+        changes.thinkingOption !== undefined && changes.thinkingOption !== null;
+      const modeChanged = changes.mode !== undefined && changes.mode !== null;
+
+      if (modelChanged || thinkingChanged) {
+        const nextModelId = modelChanged ? changes.model : (session.model ?? catalog.defaultModel);
+        if (!nextModelId) {
+          throw new Error("No ZCode model is selected");
+        }
+        const matchedModel = catalog.models.find((entry) => entry.id === nextModelId);
+        const nextProviderId = extractZCodeProviderId(matchedModel) ?? session.providerId;
+        if (!nextProviderId) {
+          throw new Error(`Unable to resolve ZCode provider for model: ${nextModelId}`);
+        }
+        const modelThinkingOptions = matchedModel?.thinkingOptions ?? [];
+        let nextThinking: string | undefined;
+        if (thinkingChanged) {
+          if (
+            modelThinkingOptions.length > 0 &&
+            !modelThinkingOptions.some((opt) => opt.id === changes.thinkingOption)
+          ) {
+            throw new Error(
+              `Unsupported thinking option "${changes.thinkingOption}" for model ${nextModelId}`,
+            );
+          }
+          nextThinking = changes.thinkingOption ?? undefined;
+        } else if (
+          session.thinkingOption &&
+          modelThinkingOptions.some((opt) => opt.id === session.thinkingOption)
+        ) {
+          nextThinking = session.thinkingOption;
+        } else {
+          nextThinking = matchedModel?.defaultThinkingOptionId ?? catalog.defaultThinkingOption;
+        }
+
+        await transport.request(
+          "v4/command",
+          {
+            commandId: randomUUID(),
+            clientId,
+            sessionId: session.zcodeSessionId,
+            type: "switchModelConfig",
+            payload: {
+              provider: nextProviderId,
+              model: nextModelId,
+              thought: nextThinking ?? "",
+            },
+            issuedAt: Date.now(),
+          },
+          { timeoutMs: 10_000 },
+        );
+
+        session.providerId = nextProviderId;
+        session.model = nextModelId;
+        session.thinkingOption = nextThinking;
+      }
+
+      if (modeChanged) {
+        const nextMode = changes.mode;
+        if (!nextMode || !VALID_ZCODE_MODES.has(nextMode)) {
+          throw new Error(`Unsupported ZCode mode: ${String(nextMode)}`);
+        }
+        await transport.request(
+          "v4/command",
+          {
+            commandId: randomUUID(),
+            clientId,
+            sessionId: session.zcodeSessionId,
+            type: "switchCollaborationMode",
+            payload: { mode: nextMode },
+            issuedAt: Date.now(),
+          },
+          { timeoutMs: 10_000 },
+        );
+        session.mode = nextMode;
+      }
+
+      emit({
+        type: "session.config",
+        sessionId: input.sessionId,
+        config: buildProviderConfigState(catalog, session),
+      });
+      emit({ type: "request.completed", requestId: input.requestId });
     } catch (error) {
       emit({
         type: "request.failed",
@@ -452,6 +688,11 @@ function createConnection(
     try {
       const text = extractPromptText(input.prompt);
       const state = session.projection.getState();
+      const modelSelection = buildZCodeModelSelection(
+        session.providerId,
+        session.model,
+        session.thinkingOption,
+      );
       await transport.request(
         "v4/command",
         {
@@ -464,6 +705,8 @@ function createConnection(
           payload: {
             text,
             ...(input.prompt.delivery === "steer" ? { requestedDelivery: "guide" } : {}),
+            ...(modelSelection ? { modelSelection } : {}),
+            ...(VALID_ZCODE_MODES.has(session.mode) ? { mode: session.mode } : {}),
           },
           issuedAt: Date.now(),
         },
@@ -607,6 +850,9 @@ function createConnection(
         return;
       case "session.open":
         void handleSessionOpen(input);
+        return;
+      case "session.configure":
+        void handleSessionConfigure(input);
         return;
       case "session.prompt":
         void handleSessionPrompt(input);

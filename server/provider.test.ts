@@ -139,6 +139,35 @@ describe("createZCodeNativeProvider", () => {
     const provider = createZCodeNativeProvider({
       createTransport: () => fake.transport,
       prepareTransport: async () => {},
+      resolveCatalog: () => ({
+        models: [
+          {
+            id: "GLM-5.3-Flash",
+            label: "GLM-5.3-Flash",
+            isDefault: true,
+            thinkingOptions: [
+              { id: "low", label: "Low" },
+              { id: "high", label: "High", isDefault: true },
+              { id: "max", label: "Max" },
+            ],
+            defaultThinkingOptionId: "high",
+            metadata: { zcodeProviderId: "account:zai-individual-coding-plan" },
+          },
+        ],
+        modes: [
+          { id: "plan", label: "Plan" },
+          { id: "build", label: "Build" },
+          { id: "yolo", label: "Yolo", isUnattended: true },
+        ],
+        thinkingOptions: [
+          { id: "low", label: "Low" },
+          { id: "high", label: "High", isDefault: true },
+          { id: "max", label: "Max" },
+        ],
+        defaultModel: "GLM-5.3-Flash",
+        defaultMode: "build",
+        defaultThinkingOption: "high",
+      }),
     });
 
     const connection = await provider.connect({
@@ -177,6 +206,39 @@ describe("createZCodeNativeProvider", () => {
           data: { zcodeSessionId: "zcode-sess-1", workspacePath: "/tmp/workspace" },
         },
         cwd: "/tmp/workspace",
+      },
+      {
+        type: "session.config",
+        sessionId: "paseo-1",
+        config: {
+          model: "GLM-5.3-Flash",
+          mode: "build",
+          thinkingOption: "high",
+          models: [
+            {
+              id: "GLM-5.3-Flash",
+              label: "GLM-5.3-Flash",
+              isDefault: true,
+              thinkingOptions: [
+                { id: "low", label: "Low" },
+                { id: "high", label: "High", isDefault: true },
+                { id: "max", label: "Max" },
+              ],
+              defaultThinkingOptionId: "high",
+              metadata: { zcodeProviderId: "account:zai-individual-coding-plan" },
+            },
+          ],
+          modes: [
+            { id: "plan", label: "Plan" },
+            { id: "build", label: "Build" },
+            { id: "yolo", label: "Yolo", isUnattended: true },
+          ],
+          thinkingOptions: [
+            { id: "low", label: "Low" },
+            { id: "high", label: "High", isDefault: true },
+            { id: "max", label: "Max" },
+          ],
+        },
       },
       {
         type: "session.ready",
@@ -301,6 +363,35 @@ describe("createZCodeNativeProvider", () => {
     const provider = createZCodeNativeProvider({
       createTransport: () => fake.transport,
       prepareTransport: async () => {},
+      resolveCatalog: () => ({
+        models: [
+          {
+            id: "GLM-5.3-Flash",
+            label: "GLM-5.3-Flash",
+            isDefault: true,
+            thinkingOptions: [
+              { id: "low", label: "Low" },
+              { id: "high", label: "High", isDefault: true },
+              { id: "max", label: "Max" },
+            ],
+            defaultThinkingOptionId: "high",
+            metadata: { zcodeProviderId: "account:zai-individual-coding-plan" },
+          },
+        ],
+        modes: [
+          { id: "plan", label: "Plan" },
+          { id: "build", label: "Build" },
+          { id: "yolo", label: "Yolo", isUnattended: true },
+        ],
+        thinkingOptions: [
+          { id: "low", label: "Low" },
+          { id: "high", label: "High", isDefault: true },
+          { id: "max", label: "Max" },
+        ],
+        defaultModel: "GLM-5.3-Flash",
+        defaultMode: "build",
+        defaultThinkingOption: "high",
+      }),
     });
 
     const connection = await provider.connect({
@@ -385,6 +476,206 @@ describe("createZCodeNativeProvider", () => {
       },
       { type: "request.completed", requestId: "req-cat" },
     ]);
+
+    await connection.close();
+  });
+
+  it("passes model, mode, and thinkingOption on open/prompt and handles session.configure", async () => {
+    const fake = createFakeZCodeTransport();
+    const catalog = {
+      models: [
+        {
+          id: "GLM-5.3-Flash",
+          label: "GLM-5.3-Flash",
+          isDefault: true,
+          thinkingOptions: [
+            { id: "low", label: "Low" },
+            { id: "high", label: "High", isDefault: true },
+            { id: "max", label: "Max" },
+          ],
+          defaultThinkingOptionId: "high",
+          metadata: { zcodeProviderId: "account:zai-individual-coding-plan" },
+        },
+        {
+          id: "GLM-5-Turbo",
+          label: "GLM-5-Turbo",
+          thinkingOptions: [
+            { id: "disabled", label: "Disabled" },
+            { id: "enabled", label: "Enabled", isDefault: true },
+          ],
+          defaultThinkingOptionId: "enabled",
+          metadata: { zcodeProviderId: "account:zai-individual-coding-plan" },
+        },
+      ],
+      modes: [
+        { id: "plan", label: "Plan" },
+        { id: "build", label: "Build" },
+        { id: "edit", label: "Edit" },
+        { id: "guarded", label: "Guarded" },
+        { id: "yolo", label: "Yolo", isUnattended: true },
+      ],
+      thinkingOptions: [
+        { id: "low", label: "Low" },
+        { id: "high", label: "High", isDefault: true },
+        { id: "max", label: "Max" },
+      ],
+      defaultModel: "GLM-5.3-Flash",
+      defaultMode: "build",
+      defaultThinkingOption: "high",
+    };
+
+    const provider = createZCodeNativeProvider({
+      createTransport: () => fake.transport,
+      prepareTransport: async () => {},
+      resolveCatalog: () => catalog,
+    });
+
+    const connection = await provider.connect({
+      versions: [1],
+      capabilities: ["prompt.message", "session.persistence", "session.configure"],
+      launch: {
+        command: DEFAULT_ZCODE_COMMAND[0],
+        args: DEFAULT_ZCODE_COMMAND.slice(1),
+        env: {},
+      },
+    });
+
+    expect(connection.capabilities).toEqual([
+      "prompt.message",
+      "session.persistence",
+      "session.configure",
+    ]);
+
+    const events: ProviderEvent[] = [];
+    connection.onEvent((event) => {
+      events.push(event);
+    });
+
+    await connection.send({
+      type: "session.open",
+      requestId: "req-open",
+      sessionId: "paseo-cfg",
+      config: {
+        ...DEFAULT_SESSION_CONFIG,
+        model: "GLM-5.3-Flash",
+        mode: "plan",
+        thinkingOption: "max",
+      },
+      history: "replay",
+    });
+    await flushMicrotasks();
+
+    expect(fake.calls[0]).toMatchObject({
+      method: "v4/command",
+      params: {
+        type: "createSession",
+        payload: {
+          workspaceId: "/tmp/workspace",
+          cwd: "/tmp/workspace",
+          config: {
+            provider: "account:zai-individual-coding-plan",
+            model: "GLM-5.3-Flash",
+            thought: "max",
+            mode: "plan",
+            modelSelection: {
+              providerId: "account:zai-individual-coding-plan",
+              modelId: "GLM-5.3-Flash",
+              options: { reasoningLevel: "max" },
+            },
+          },
+        },
+      },
+    });
+
+    events.length = 0;
+    fake.calls.length = 0;
+
+    await connection.send({
+      type: "session.configure",
+      requestId: "req-cfg-1",
+      sessionId: "paseo-cfg",
+      changes: {
+        model: "GLM-5-Turbo",
+        mode: "yolo",
+      },
+    });
+    await flushMicrotasks();
+
+    expect(fake.calls).toMatchObject([
+      {
+        method: "v4/command",
+        params: {
+          sessionId: "zcode-sess-1",
+          type: "switchModelConfig",
+          payload: {
+            provider: "account:zai-individual-coding-plan",
+            model: "GLM-5-Turbo",
+            thought: "enabled",
+          },
+        },
+      },
+      {
+        method: "v4/command",
+        params: {
+          sessionId: "zcode-sess-1",
+          type: "switchCollaborationMode",
+          payload: {
+            mode: "yolo",
+          },
+        },
+      },
+    ]);
+
+    expect(events).toEqual([
+      {
+        type: "session.config",
+        sessionId: "paseo-cfg",
+        config: {
+          model: "GLM-5-Turbo",
+          mode: "yolo",
+          thinkingOption: "enabled",
+          models: catalog.models,
+          modes: catalog.modes,
+          thinkingOptions: [
+            { id: "disabled", label: "Disabled" },
+            { id: "enabled", label: "Enabled", isDefault: true },
+          ],
+        },
+      },
+      { type: "request.completed", requestId: "req-cfg-1" },
+    ]);
+
+    fake.calls.length = 0;
+    await connection.send({
+      type: "session.prompt",
+      sessionId: "paseo-cfg",
+      prompt: {
+        clientMessageId: "msg-cfg-1",
+        delivery: "auto",
+        input: {
+          type: "message",
+          content: [{ type: "text", text: "Ping" }],
+        },
+      },
+    });
+    await flushMicrotasks();
+
+    expect(fake.calls[0]).toMatchObject({
+      method: "v4/command",
+      params: {
+        sessionId: "zcode-sess-1",
+        type: "sendText",
+        payload: {
+          text: "Ping",
+          mode: "yolo",
+          modelSelection: {
+            providerId: "account:zai-individual-coding-plan",
+            modelId: "GLM-5-Turbo",
+            options: { reasoningLevel: "enabled" },
+          },
+        },
+      },
+    });
 
     await connection.close();
   });
