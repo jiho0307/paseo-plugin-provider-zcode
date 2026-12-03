@@ -120,6 +120,27 @@ const toolCallRowSchema = z.object({
   workId: z.string().optional(),
 });
 
+const compactMarkerSchema = z.object({
+  type: z.literal("compact"),
+  origin: z.enum(["manual", "auto"]),
+  status: z.enum(["running", "success", "failed", "noop", "cancelled"]),
+  tokensBefore: z.number().optional(),
+  tokensAfter: z.number().optional(),
+  summaryRef: z.string().optional(),
+});
+type V4CompactMarker = z.infer<typeof compactMarkerSchema>;
+
+const otherMarkerSchema = z.object({
+  type: z.string(),
+});
+
+const timelineMarkerRowSchema = z.object({
+  rowId: z.number(),
+  kind: z.literal("timelineMarker"),
+  sourceCommandId: z.string().optional(),
+  marker: z.union([compactMarkerSchema, otherMarkerSchema]),
+});
+
 const unknownRowSchema = z.object({
   rowId: z.number(),
   kind: z.string(),
@@ -131,6 +152,7 @@ export const conversationRowSchema = z.union([
   assistantTextRowSchema,
   reasoningRowSchema,
   toolCallRowSchema,
+  timelineMarkerRowSchema,
   unknownRowSchema,
 ]);
 type V4Row = z.infer<typeof conversationRowSchema>;
@@ -457,6 +479,32 @@ function mapTodoWriteRow(row: V4ToolCallRow, id: string): ProviderTimelineItem |
   return { id, type: "todo", items };
 }
 
+function mapCompactMarker(
+  marker: V4CompactMarker,
+  id: string,
+  status: "loading" | "completed",
+): ProviderTimelineItem {
+  return {
+    id,
+    type: "compaction",
+    status,
+    trigger: marker.origin,
+    ...(marker.tokensBefore !== undefined ? { preTokens: marker.tokensBefore } : {}),
+  };
+}
+
+function extractCompactMarker(row: V4Row): V4CompactMarker | null {
+  if (
+    row.kind === "timelineMarker" &&
+    "marker" in row &&
+    row.marker.type === "compact" &&
+    "origin" in row.marker
+  ) {
+    return row.marker;
+  }
+  return null;
+}
+
 export function rowToTimelineItem(row: V4Row): ProviderTimelineItem | null {
   const id = `zcode-row-${row.rowId}`;
 
@@ -519,6 +567,16 @@ export function rowToTimelineItem(row: V4Row): ProviderTimelineItem | null {
       detail,
       metadata,
     };
+  }
+
+  const compactMarker = extractCompactMarker(row);
+  if (compactMarker) {
+    if (compactMarker.status === "running") {
+      return mapCompactMarker(compactMarker, id, "loading");
+    }
+    if (compactMarker.status === "success") {
+      return mapCompactMarker(compactMarker, id, "completed");
+    }
   }
 
   return null;
@@ -617,8 +675,40 @@ export function createV4SessionProjection(
   }
 
   const rows = new Map<number, V4Row>();
+  const compactionState = new Map<number, "loading" | "completed">();
   const pendingPermissions = new Map<string, ProviderPermissionRequest>();
   const readFrame = createV4FrameReader();
+
+  function projectRow(row: V4Row): ProviderTimelineItem | null {
+    const compactMarker = extractCompactMarker(row);
+    if (!compactMarker) {
+      return rowToTimelineItem(row);
+    }
+
+    const id = `zcode-row-${row.rowId}`;
+    const prev = compactionState.get(row.rowId);
+    if (compactMarker.status === "running") {
+      if (prev === "loading") {
+        return null;
+      }
+      compactionState.set(row.rowId, "loading");
+      return mapCompactMarker(compactMarker, id, "loading");
+    }
+    if (compactMarker.status === "success") {
+      if (prev === "completed") {
+        return null;
+      }
+      compactionState.set(row.rowId, "completed");
+      return mapCompactMarker(compactMarker, id, "completed");
+    }
+    // Paseo compaction items only have loading/completed, so clear an active spinner on terminal
+    // failed/noop/cancelled markers without fabricating completed markers for historical ones.
+    if (prev === "loading") {
+      compactionState.set(row.rowId, "completed");
+      return mapCompactMarker(compactMarker, id, "completed");
+    }
+    return null;
+  }
 
   function usageEvent({
     contextWindow,
@@ -748,7 +838,7 @@ export function createV4SessionProjection(
 
       if (replayInitialSnapshot || !isInitialSnapshot) {
         for (const row of snapshot.rows.window) {
-          const item = rowToTimelineItem(row);
+          const item = projectRow(row);
           if (item) {
             events.push({ type: "timeline.item", sessionId: paseoSessionId, item });
           }
@@ -775,7 +865,7 @@ export function createV4SessionProjection(
     for (const delta of frame.payload.deltas) {
       if (delta.op === "row.appended" && "row" in delta) {
         rows.set(delta.row.rowId, delta.row);
-        const item = rowToTimelineItem(delta.row);
+        const item = projectRow(delta.row);
         if (item) {
           events.push({ type: "timeline.item", sessionId: paseoSessionId, item });
         }
@@ -784,7 +874,7 @@ export function createV4SessionProjection(
 
       if (delta.op === "row.upserted" && "row" in delta) {
         rows.set(delta.row.rowId, delta.row);
-        const item = rowToTimelineItem(delta.row);
+        const item = projectRow(delta.row);
         if (item) {
           events.push({ type: "timeline.item", sessionId: paseoSessionId, item });
         }
@@ -795,6 +885,7 @@ export function createV4SessionProjection(
         for (const rowId of Array.from(rows.keys())) {
           if (rowId >= delta.fromRowId) {
             rows.delete(rowId);
+            compactionState.delete(rowId);
           }
         }
         continue;
