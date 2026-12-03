@@ -90,7 +90,7 @@ describe("runtime-headers", () => {
   });
 
   it("exchanges an OAuth login token for a cached project access token", async () => {
-    const requestedUrls: string[] = [];
+    const requests: Array<[string, string | null]> = [];
     let nowMs = 1_700_000_000_000;
 
     const resolver = createProjectTokenResolver({
@@ -98,16 +98,16 @@ describe("runtime-headers", () => {
         "oauth:zai:access_token": "zai-login-jwt",
       }),
       now: () => nowMs,
-      fetchJson: async (url) => {
-        requestedUrls.push(url);
+      fetchJson: async (url, init) => {
+        requests.push([url, new Headers(init.headers).get("authorization")]);
         if (url.endsWith("/api/biz/customer/getCustomerInfo")) {
           return {
             data: {
               organizations: [
                 {
-                  id: "org-1",
-                  name: "默认机构",
-                  projects: [{ id: "proj-1", name: "默认项目", projectType: "1" }],
+                  organizationId: "org-1",
+                  organizationName: "默认机构",
+                  projects: [{ projectId: "proj-1", projectName: "默认项目", projectType: "1" }],
                 },
               ],
             },
@@ -115,7 +115,7 @@ describe("runtime-headers", () => {
         }
         if (url.endsWith("/api/biz/v1/organization/org-1/projects/proj-1/api_keys")) {
           return {
-            data: [{ id: "key-1", name: "zcode-api-key" }],
+            data: [{ apiKey: "key-1", name: "zcode-api-key" }],
           };
         }
         if (
@@ -138,9 +138,9 @@ describe("runtime-headers", () => {
     expect(first).toEqual({
       token: "pat-token-1",
       apiKeyId: "key-1",
-      accountScope: first.accountScope,
+      accountScope: "99cede5f972f57d28bebae5d61fde3f5f057f4115e67af33bdd794146dafac8f",
     });
-    expect(requestedUrls).toEqual([
+    expect(requests.map(([url]) => url)).toEqual([
       "https://api.z.ai/api/biz/customer/getCustomerInfo",
       "https://api.z.ai/api/biz/v1/organization/org-1/projects/proj-1/api_keys",
       "https://api.z.ai/api/biz/v1/organization/org-1/projects/proj-1/api_keys/key-1/access_tokens",
@@ -150,7 +150,12 @@ describe("runtime-headers", () => {
     nowMs += 10_000;
     const second = await resolver.resolve("zai");
     expect(second.token).toBe("pat-token-1");
-    expect(requestedUrls).toHaveLength(3);
+    expect(requests).toHaveLength(3);
+    expect(requests.map(([, authorization]) => authorization)).toEqual([
+      "zai-login-jwt",
+      "Bearer zai-login-jwt",
+      "Bearer zai-login-jwt",
+    ]);
   });
 
   it("builds provider/updateAccountConfig payload from zcode-builtin.json", () => {
@@ -171,6 +176,13 @@ describe("runtime-headers", () => {
               },
             },
             {
+              providerId: "account:zai-start-plan",
+              config: {
+                builtinModelIds: ["GLM-5-Turbo"],
+                access: { type: "zhipu-account", accountType: "zai", mode: "start-plan" },
+              },
+            },
+            {
               providerId: "account:bigmodel-individual-coding-plan",
               config: {
                 builtinModelIds: ["glm-5"],
@@ -186,15 +198,25 @@ describe("runtime-headers", () => {
       },
     };
 
-    const payload = buildAccountProviderConfig(builtin, new Set(["zai"]), () => 12345);
+    const payload = buildAccountProviderConfig(
+      builtin,
+      "/opt/zcode/provider/zcode-builtin.json",
+      new Set(["zai"]),
+      () => 12345,
+    );
 
     expect(payload).toEqual({
       revision: "account:paseo-native:12345",
-      basedOnZCodeBuiltinRevision: "47",
+      basedOnZCodeBuiltinRevision:
+        "zcode-builtin:47:a83c538c3e14ce4e4f5e20acbead2ffc941ac23853a528e71d4db8bedddabd5f",
       providers: {
         "account:zai-individual-coding-plan": {
           builtinModelIds: ["glm-5", "glm-4.7"],
           access: { type: "zhipu-account", entitled: true },
+        },
+        "account:zai-start-plan": {
+          builtinModelIds: ["GLM-5-Turbo"],
+          access: { type: "zhipu-account", entitled: false },
         },
         "account:bigmodel-individual-coding-plan": {
           builtinModelIds: ["glm-5"],
@@ -206,6 +228,11 @@ describe("runtime-headers", () => {
           availability: "available",
           entitled: true,
           current: true,
+        },
+        "account:zai-start-plan": {
+          availability: "unavailable",
+          entitled: false,
+          current: false,
         },
         "account:bigmodel-individual-coding-plan": {
           availability: "unavailable",
@@ -379,8 +406,15 @@ describe("runtime-headers", () => {
             {
               providerId: "account:zai-individual-coding-plan",
               config: {
-                builtinModelIds: ["GLM-5.3-Flash", "GLM-5.2", "GLM-5-Turbo"],
+                builtinModelIds: ["GLM-5.3-Flash", "GLM-5.2"],
                 access: { type: "zhipu-account", accountType: "zai" },
+              },
+            },
+            {
+              providerId: "account:zai-start-plan",
+              config: {
+                builtinModelIds: ["GLM-5-Turbo"],
+                access: { type: "zhipu-account", accountType: "zai", mode: "start-plan" },
               },
             },
             {
@@ -419,6 +453,7 @@ describe("runtime-headers", () => {
       },
     };
 
+    expect(resolveBuiltinModelCatalog(builtin, new Set())).toEqual([]);
     expect(resolveBuiltinModelCatalog(builtin, new Set(["zai"]))).toEqual([
       {
         providerId: "account:zai-individual-coding-plan",
@@ -433,13 +468,6 @@ describe("runtime-headers", () => {
         reasoningLevels: ["disabled", "high", "max"],
         defaultReasoningLevel: "high",
         contextWindowMaxTokens: 1_000_000,
-      },
-      {
-        providerId: "account:zai-individual-coding-plan",
-        modelId: "GLM-5-Turbo",
-        reasoningLevels: ["disabled", "enabled"],
-        defaultReasoningLevel: "enabled",
-        contextWindowMaxTokens: 200_000,
       },
     ]);
   });

@@ -29,6 +29,66 @@ function completeFrame(
 }
 
 describe("createV4SessionProjection", () => {
+  it("reports usage from snapshots and replaces it on usage deltas", () => {
+    const projection = createV4SessionProjection("paseo-sess-1");
+    const cumulative = {
+      inputTokens: 120,
+      outputTokens: 20,
+      cacheReadTokens: 30,
+      cacheWriteTokens: 5,
+    };
+    const snapshot = {
+      protocolVersion: 1,
+      sessionId: "z-sess-1",
+      logEpoch: "epoch-1",
+      seq: 1,
+      revision: 1,
+      control: { phase: "completedSuccess" },
+      rows: { window: [] },
+      usage: {
+        contextWindow: { usedTokens: 175, maxTokens: 1_000_000, autoCompactThresholdTokens: null },
+        cumulative,
+      },
+    };
+    expect(
+      projection.applyWireFrame(completeFrame("sub-1", 0, 1, { kind: "snapshot", snapshot })),
+    ).toEqual([
+      {
+        type: "session.usage",
+        sessionId: "paseo-sess-1",
+        usage: {
+          inputTokens: 120,
+          cachedInputTokens: 30,
+          outputTokens: 20,
+          contextWindowUsedTokens: 175,
+          contextWindowMaxTokens: 1_000_000,
+        },
+      },
+    ]);
+
+    expect(
+      projection.applyWireFrame(
+        completeFrame("sub-1", 1, 2, {
+          kind: "deltas",
+          deltas: [
+            {
+              op: "state.updated",
+              patch: {
+                usage: { contextWindow: null, cumulative: { ...cumulative, outputTokens: 25 } },
+              },
+            },
+          ],
+        }),
+      ),
+    ).toEqual([
+      {
+        type: "session.usage",
+        sessionId: "paseo-sess-1",
+        usage: { inputTokens: 120, cachedInputTokens: 30, outputTokens: 25 },
+      },
+    ]);
+  });
+
   it("hydrates snapshot rows, streams assistant text deltas, and emits turn lifecycle events", () => {
     const projection = createV4SessionProjection("paseo-sess-1");
 

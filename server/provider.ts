@@ -1,4 +1,6 @@
 import { randomUUID } from "node:crypto";
+import { homedir } from "node:os";
+import { join } from "node:path";
 import {
   negotiateProviderCapabilities,
   requireProviderCapabilities,
@@ -94,8 +96,15 @@ const subscribeAckResultSchema = z.object({
   }),
 });
 
+const promptAckSchema = z.object({
+  status: z.enum(["accepted", "rejected", "stale", "duplicate", "noop", "failed"]),
+  reasonCode: z.string().optional(),
+  message: z.string().optional(),
+});
+
 const frameTopicSchema = z.object({
   topic: z.string().min(1),
+  subscriptionId: z.string().min(1),
 });
 
 export class UnsupportedProviderProtocolError extends Error {
@@ -126,6 +135,13 @@ export class SessionNotFoundError extends Error {
   }
 }
 
+class UnavailableZCodeModelError extends Error {
+  constructor(model: string) {
+    super(`ZCode model is unavailable for the configured account: ${model}`);
+    this.name = "UnavailableZCodeModelError";
+  }
+}
+
 export interface ZCodeNativeProviderDependencies {
   createTransport?(launch: ProviderLaunch): ZCodeTransport;
   prepareTransport?(transport: ZCodeTransport, launch: ProviderLaunch): Promise<void>;
@@ -146,14 +162,18 @@ interface ActiveSession {
 }
 
 function withBuiltinProviderConfigEnv(launch: ProviderLaunch): ProviderLaunch {
-  if (launch.env.ZCODE_BUILTIN_PROVIDER_CONFIG_FILE) {
-    return launch;
-  }
+  const baseDir = launch.env.ZCODE_DATA_BASE_DIR?.trim() || homedir();
   return {
     ...launch,
     env: {
       ...launch.env,
-      ZCODE_BUILTIN_PROVIDER_CONFIG_FILE: DEFAULT_BUILTIN_PROVIDER_CONFIG_FILE,
+      // ZCode uses the supplied builtin path for its revision only when both paths are explicit.
+      ZCODE_BUILTIN_PROVIDER_CONFIG_FILE:
+        launch.env.ZCODE_BUILTIN_PROVIDER_CONFIG_FILE?.trim() ||
+        DEFAULT_BUILTIN_PROVIDER_CONFIG_FILE,
+      ZCODE_PERSONAL_PROVIDER_CONFIG_FILE:
+        launch.env.ZCODE_PERSONAL_PROVIDER_CONFIG_FILE?.trim() ||
+        join(baseDir, ".zcode", "v2", "provider_config.json"),
     },
   };
 }
@@ -186,7 +206,7 @@ async function defaultPrepareTransport(
     effectiveLaunch.env.ZCODE_BUILTIN_PROVIDER_CONFIG_FILE ?? DEFAULT_BUILTIN_PROVIDER_CONFIG_FILE;
   const builtinRaw = readBuiltinProviderConfigFile(builtinPath);
   const entitledFamilies = detectEntitledCodingPlanFamilies(readStore());
-  const accountConfig = buildAccountProviderConfig(builtinRaw, entitledFamilies);
+  const accountConfig = buildAccountProviderConfig(builtinRaw, builtinPath, entitledFamilies);
   if (accountConfig) {
     try {
       await transport.request("provider/updateAccountConfig", accountConfig, { timeoutMs: 10_000 });
@@ -392,6 +412,7 @@ function createConnection(
   const listeners = new Set<(event: ProviderEvent) => void>();
   const sessions = new Map<string, ActiveSession>();
   const sessionsByTopic = new Map<string, ActiveSession>();
+  const openingFrames = new Map<string, Array<{ subscriptionId: string; params: unknown }>>();
   let closed = false;
 
   function emit(event: ProviderEvent): void {
@@ -411,8 +432,14 @@ function createConnection(
     if (!topicParsed.success) {
       return;
     }
-    const session = sessionsByTopic.get(topicParsed.data.topic);
-    if (!session) {
+    const { topic, subscriptionId } = topicParsed.data;
+    const pendingFrames = openingFrames.get(topic);
+    if (pendingFrames) {
+      pendingFrames.push({ subscriptionId, params: notification.params });
+      return;
+    }
+    const session = sessionsByTopic.get(topic);
+    if (!session || session.subscriptionId !== subscriptionId) {
       return;
     }
     const events = session.projection.applyWireFrame(notification.params);
@@ -436,10 +463,14 @@ function createConnection(
   async function handleSessionOpen(
     input: Extract<ProviderInput, { type: "session.open" }>,
   ): Promise<void> {
+    let openingTopic: string | undefined;
     try {
       const catalog = getCatalog();
       const requestedModelId = input.config.model ?? catalog.defaultModel;
       const matchedModel = catalog.models.find((entry) => entry.id === requestedModelId);
+      if (requestedModelId && !matchedModel) {
+        throw new UnavailableZCodeModelError(requestedModelId);
+      }
       const providerId = extractZCodeProviderId(matchedModel);
       const modelThinkingOptions = matchedModel?.thinkingOptions ?? catalog.thinkingOptions ?? [];
       const requestedThinking = input.config.thinkingOption;
@@ -490,6 +521,13 @@ function createConnection(
       }
 
       const topic = `conversation/${zcodeSessionId}`;
+      if (openingFrames.has(topic) || sessionsByTopic.has(topic)) {
+        throw new Error(`ZCode conversation is already subscribed: ${topic}`);
+      }
+      openingTopic = topic;
+      // The subscribe ACK and initial frames can arrive in the same stdout chunk.
+      const pendingFrames: Array<{ subscriptionId: string; params: unknown }> = [];
+      openingFrames.set(topic, pendingFrames);
       const subscribed = await transport.request(
         "v4/conversation/subscribe",
         {
@@ -537,6 +575,13 @@ function createConnection(
         sessionId: input.sessionId,
         config: buildProviderConfigState(catalog, session),
       });
+      for (const frame of pendingFrames) {
+        if (frame.subscriptionId === session.subscriptionId) {
+          for (const event of session.projection.applyWireFrame(frame.params)) {
+            emit(event);
+          }
+        }
+      }
       emit({
         type: "session.ready",
         requestId: input.requestId,
@@ -554,6 +599,10 @@ function createConnection(
           message: error instanceof Error ? error.message : String(error),
         },
       });
+    } finally {
+      if (openingTopic) {
+        openingFrames.delete(openingTopic);
+      }
     }
   }
 
@@ -584,6 +633,9 @@ function createConnection(
           throw new Error("No ZCode model is selected");
         }
         const matchedModel = catalog.models.find((entry) => entry.id === nextModelId);
+        if (!matchedModel) {
+          throw new UnavailableZCodeModelError(nextModelId);
+        }
         const nextProviderId = extractZCodeProviderId(matchedModel) ?? session.providerId;
         if (!nextProviderId) {
           throw new Error(`Unable to resolve ZCode provider for model: ${nextModelId}`);
@@ -693,7 +745,7 @@ function createConnection(
         session.model,
         session.thinkingOption,
       );
-      await transport.request(
+      const ack = await transport.request(
         "v4/command",
         {
           commandId: input.prompt.clientMessageId,
@@ -710,14 +762,23 @@ function createConnection(
           },
           issuedAt: Date.now(),
         },
-        { timeoutMs: 15_000 },
+        { resultSchema: promptAckSchema, timeoutMs: 15_000 },
       );
 
       emit({
         type: "session.prompt_result",
         sessionId: input.sessionId,
         clientMessageId: input.prompt.clientMessageId,
-        result: { type: "turn", turnId: input.prompt.clientMessageId },
+        result:
+          ack.status === "accepted" || ack.status === "duplicate"
+            ? { type: "turn", turnId: input.prompt.clientMessageId }
+            : {
+                type: "failed",
+                error: {
+                  ...(ack.reasonCode ? { code: ack.reasonCode } : {}),
+                  message: ack.message ?? `ZCode prompt ${ack.status}`,
+                },
+              },
       });
     } catch (error) {
       emit({

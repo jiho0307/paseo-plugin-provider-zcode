@@ -38,7 +38,7 @@ const sessionErrorSchema = z.object({
 
 const sessionControlSchema = z.object({
   phase: sessionPhaseSchema,
-  error: sessionErrorSchema.nullable().optional(),
+  lastError: sessionErrorSchema.nullable().optional(),
 });
 
 const permissionOptionSchema = z.object({
@@ -67,6 +67,13 @@ const userInputRowSchema = z.object({
   kind: z.literal("userInput"),
   text: z.string(),
   origin: z.string().optional(),
+  sourceCommandId: z.string().optional(),
+});
+
+const turnHeaderRowSchema = z.object({
+  rowId: z.number(),
+  kind: z.literal("turnHeader"),
+  state: z.string(),
   sourceCommandId: z.string().optional(),
 });
 
@@ -105,6 +112,7 @@ const unknownRowSchema = z.object({
 });
 
 const conversationRowSchema = z.union([
+  turnHeaderRowSchema,
   userInputRowSchema,
   assistantTextRowSchema,
   reasoningRowSchema,
@@ -114,6 +122,15 @@ const conversationRowSchema = z.union([
 type V4Row = z.infer<typeof conversationRowSchema>;
 type V4ToolCallRow = z.infer<typeof toolCallRowSchema>;
 
+const sessionUsageSchema = z.object({
+  contextWindow: z.object({ usedTokens: z.number(), maxTokens: z.number() }).nullable(),
+  cumulative: z.object({
+    inputTokens: z.number(),
+    outputTokens: z.number(),
+    cacheReadTokens: z.number(),
+  }),
+});
+
 const conversationSnapshotSchema = z.object({
   protocolVersion: z.literal(1),
   sessionId: z.string(),
@@ -121,6 +138,7 @@ const conversationSnapshotSchema = z.object({
   seq: z.number(),
   revision: z.number(),
   control: sessionControlSchema,
+  usage: sessionUsageSchema.optional(),
   pendingInteractions: z.array(pendingInteractionSchema).default([]),
   rows: z.object({
     window: z.array(conversationRowSchema),
@@ -130,6 +148,7 @@ const conversationSnapshotSchema = z.object({
 const statePatchSchema = z.object({
   revision: z.number().optional(),
   control: sessionControlSchema.optional(),
+  usage: sessionUsageSchema.optional(),
   pendingInteractions: z.array(pendingInteractionSchema).optional(),
 });
 
@@ -358,6 +377,7 @@ function rowToTimelineItem(row: V4Row): ProviderTimelineItem | null {
       id,
       type: "user_message",
       text: row.text,
+      ...(row.sourceCommandId ? { clientMessageId: row.sourceCommandId } : {}),
     };
   }
 
@@ -466,6 +486,27 @@ export function createV4SessionProjection(paseoSessionId: string): V4SessionProj
   const pendingPermissions = new Map<string, ProviderPermissionRequest>();
   const fragments = new Map<string, Map<number, string>>();
 
+  function usageEvent({
+    contextWindow,
+    cumulative,
+  }: z.infer<typeof sessionUsageSchema>): ProviderEvent {
+    return {
+      type: "session.usage",
+      sessionId: paseoSessionId,
+      usage: {
+        inputTokens: cumulative.inputTokens,
+        outputTokens: cumulative.outputTokens,
+        cachedInputTokens: cumulative.cacheReadTokens,
+        ...(contextWindow
+          ? {
+              contextWindowUsedTokens: contextWindow.usedTokens,
+              contextWindowMaxTokens: contextWindow.maxTokens,
+            }
+          : {}),
+      },
+    };
+  }
+
   function emitPhaseTransition(
     nextControl: z.infer<typeof sessionControlSchema>,
     events: ProviderEvent[],
@@ -474,8 +515,13 @@ export function createV4SessionProjection(paseoSessionId: string): V4SessionProj
     phase = nextControl.phase;
 
     if (!isRunningPhase(prevPhase) && isRunningPhase(nextControl.phase)) {
-      turnCounter += 1;
-      activeTurnId = `zcode-turn-${turnCounter}`;
+      const header = Array.from(rows.values()).findLast(
+        (row) => row.kind === "turnHeader" && "state" in row && row.state === "running",
+      );
+      activeTurnId =
+        header && "sourceCommandId" in header && header.sourceCommandId
+          ? header.sourceCommandId
+          : `zcode-turn-${++turnCounter}`;
       events.push({
         type: "session.turn",
         sessionId: paseoSessionId,
@@ -509,8 +555,8 @@ export function createV4SessionProjection(paseoSessionId: string): V4SessionProj
           turnId: finishedTurnId,
           state: "failed",
           error: {
-            code: nextControl.error?.code,
-            message: nextControl.error?.message ?? "ZCode turn failed",
+            code: nextControl.lastError?.code,
+            message: nextControl.lastError?.message ?? "ZCode turn failed",
           },
         });
       }
@@ -561,10 +607,12 @@ export function createV4SessionProjection(paseoSessionId: string): V4SessionProj
       revision = snapshot.revision;
       rows.clear();
 
+      for (const row of snapshot.rows.window) {
+        rows.set(row.rowId, row);
+      }
       emitPhaseTransition(snapshot.control, events);
 
       for (const row of snapshot.rows.window) {
-        rows.set(row.rowId, row);
         const item = rowToTimelineItem(row);
         if (item) {
           events.push({ type: "timeline.item", sessionId: paseoSessionId, item });
@@ -572,6 +620,9 @@ export function createV4SessionProjection(paseoSessionId: string): V4SessionProj
       }
 
       syncPendingInteractions(snapshot.pendingInteractions, events);
+      if (snapshot.usage) {
+        events.push(usageEvent(snapshot.usage));
+      }
       return events;
     }
 
@@ -640,6 +691,9 @@ export function createV4SessionProjection(paseoSessionId: string): V4SessionProj
       }
 
       if (delta.op === "state.updated" && "patch" in delta) {
+        if (delta.patch.usage) {
+          events.push(usageEvent(delta.patch.usage));
+        }
         if (delta.patch.revision !== undefined) {
           revision = delta.patch.revision;
         }

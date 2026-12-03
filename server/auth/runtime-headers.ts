@@ -1,5 +1,6 @@
 import { createHash } from "node:crypto";
 import { readFileSync } from "node:fs";
+import path from "node:path";
 import { z } from "zod";
 import type { ZCodeTransport } from "../transport/stdio";
 
@@ -66,13 +67,13 @@ const customerInfoResponseSchema = z.object({
   data: z.object({
     organizations: z.array(
       z.object({
-        id: z.string().min(1),
-        name: z.string().optional(),
+        organizationId: z.string().min(1),
+        organizationName: z.string().optional(),
         projects: z
           .array(
             z.object({
-              id: z.string().min(1),
-              name: z.string().optional(),
+              projectId: z.string().min(1),
+              projectName: z.string().optional(),
               projectType: z.union([z.string(), z.number()]).optional(),
             }),
           )
@@ -85,7 +86,7 @@ const customerInfoResponseSchema = z.object({
 const apiKeysResponseSchema = z.object({
   data: z.array(
     z.object({
-      id: z.string().min(1),
+      apiKey: z.string().min(1),
       name: z.string().optional(),
     }),
   ),
@@ -351,7 +352,8 @@ export function createProjectTokenResolver(
 
     const origin = FAMILY_ORIGIN[family];
     const headers = {
-      Authorization: `Bearer ${loginToken}`,
+      Authorization: loginToken,
+      "Content-Type": "application/json",
       Accept: "application/json",
     };
 
@@ -368,7 +370,8 @@ export function createProjectTokenResolver(
     }
 
     const orgs = customer.data.data.organizations;
-    const chosenOrg = orgs.find((org) => org.name === DEFAULT_ORGANIZATION_NAME) ?? orgs[0];
+    const chosenOrg =
+      orgs.find((org) => org.organizationName?.includes(DEFAULT_ORGANIZATION_NAME)) ?? orgs[0];
     if (!chosenOrg) {
       throw new ProjectTokenError(
         "project_token_no_organization",
@@ -380,7 +383,7 @@ export function createProjectTokenResolver(
       (project) => String(project.projectType ?? "") !== TEAM_PROJECT_TYPE,
     );
     const chosenProject =
-      personalProjects.find((project) => project.name === DEFAULT_PROJECT_NAME) ??
+      personalProjects.find((project) => project.projectName?.includes(DEFAULT_PROJECT_NAME)) ??
       personalProjects[0];
     if (!chosenProject) {
       throw new ProjectTokenError(
@@ -390,8 +393,14 @@ export function createProjectTokenResolver(
     }
 
     const keysRaw = await deps.fetchJson(
-      `${origin}/api/biz/v1/organization/${encodeURIComponent(chosenOrg.id)}/projects/${encodeURIComponent(chosenProject.id)}/api_keys`,
-      { method: "GET", headers },
+      `${origin}/api/biz/v1/organization/${encodeURIComponent(chosenOrg.organizationId)}/projects/${encodeURIComponent(chosenProject.projectId)}/api_keys`,
+      {
+        method: "GET",
+        headers: {
+          ...headers,
+          Authorization: family === "zai" ? `Bearer ${loginToken}` : loginToken,
+        },
+      },
     );
     const keys = apiKeysResponseSchema.safeParse(keysRaw);
     if (!keys.success) {
@@ -401,8 +410,7 @@ export function createProjectTokenResolver(
       );
     }
 
-    const zcodeKey =
-      keys.data.data.find((entry) => entry.name === ZCODE_KEY_NAME) ?? keys.data.data[0];
+    const zcodeKey = keys.data.data.find((entry) => entry.name === ZCODE_KEY_NAME);
     if (!zcodeKey) {
       throw new ProjectTokenError(
         "project_token_key_missing",
@@ -412,9 +420,9 @@ export function createProjectTokenResolver(
 
     const location: CachedLocation = {
       loginHash,
-      organizationId: chosenOrg.id,
-      projectId: chosenProject.id,
-      apiKeyId: zcodeKey.id,
+      organizationId: chosenOrg.organizationId,
+      projectId: chosenProject.projectId,
+      apiKeyId: zcodeKey.apiKey,
     };
     locations.set(family, location);
     return location;
@@ -477,8 +485,14 @@ export function createProjectTokenResolver(
           : now() + (parsedToken.data.data.expiresIn ?? DEFAULT_TOKEN_TTL_SEC) * 1_000;
 
       const accountScope = sha256Hex(
-        `${family}:${location.organizationId}:${location.projectId}`,
-      ).slice(0, 24);
+        JSON.stringify([
+          family,
+          "individual-coding-plan",
+          null,
+          loginToken,
+          store.zcodejwttoken?.trim() || null,
+        ]),
+      );
       const material: ProjectTokenMaterial = {
         token: parsedToken.data.data.accessToken,
         apiKeyId: location.apiKeyId,
@@ -497,6 +511,7 @@ export function createProjectTokenResolver(
 
 export function buildAccountProviderConfig(
   builtinRaw: unknown,
+  builtinPath: string,
   entitledFamilies: ReadonlySet<CodingPlanFamily>,
   now: () => number = Date.now,
 ): AccountProviderConfigPayload | null {
@@ -516,8 +531,8 @@ export function buildAccountProviderConfig(
   const states: AccountProviderConfigPayload["states"] = {};
 
   for (const rule of rules) {
-    const accountType = rule.config?.access?.accountType;
-    const entitled = accountType !== undefined && entitledFamilies.has(accountType);
+    const family = familyForProviderId(rule.providerId);
+    const entitled = family !== null && entitledFamilies.has(family);
     providers[rule.providerId] = {
       ...(rule.config?.builtinModelIds ? { builtinModelIds: rule.config.builtinModelIds } : {}),
       access: { type: "zhipu-account", entitled },
@@ -529,10 +544,11 @@ export function buildAccountProviderConfig(
     };
   }
 
+  // ZCode joins the account and bundled layers by the runtime's path-derived revision.
+  const sourceKey = sha256Hex(path.resolve(builtinPath));
   return {
     revision: `account:paseo-native:${now()}`,
-    basedOnZCodeBuiltinRevision:
-      parsed.data.revision !== undefined ? String(parsed.data.revision) : "builtin",
+    basedOnZCodeBuiltinRevision: `zcode-builtin:${parsed.data.revision ?? 0}:${sourceKey}`,
     providers,
     states,
   };
@@ -585,16 +601,15 @@ export function resolveBuiltinModelCatalog(
   }
 
   const entitledRules = providerRules.filter((rule) => {
-    const accountType = rule.config?.access?.accountType;
-    return accountType !== undefined && entitledFamilies.has(accountType);
+    const family = familyForProviderId(rule.providerId);
+    return family !== null && entitledFamilies.has(family);
   });
-  const sourceRules = entitledRules.length > 0 ? entitledRules : providerRules;
   const modelRules = parsed.data.config?.modelConfigRules?.modelRules ?? [];
 
   const seenModels = new Set<string>();
   const entries: BuiltinModelEntry[] = [];
 
-  for (const providerRule of sourceRules) {
+  for (const providerRule of entitledRules) {
     for (const modelId of providerRule.config?.builtinModelIds ?? []) {
       if (seenModels.has(modelId)) {
         continue;
