@@ -8,11 +8,11 @@ credentials of your local ZCode Desktop sign-in.
 
 ## Requirements
 
-| Component | Version    |
-| --------- | ---------- |
-| Paseo     | >= 0.19.0  |
-| ZCode     | >= 4.0.0   |
-| Node.js   | >= 22.16.0 |
+| Component | Version                                |
+| --------- | -------------------------------------- |
+| Paseo     | >= 0.19.0                              |
+| ZCode CLI | >= 0.18.3 (bundled with ZCode Desktop) |
+| Node.js   | >= 22.16.0                             |
 
 ZCode Desktop must be installed and signed in on the same host as the Paseo daemon. By default the
 plugin launches `/usr/lib/zcode/glm/zcode.cjs app-server --stdio`.
