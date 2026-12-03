@@ -23,7 +23,7 @@
     "oxfmt": "^0.81.0",
     "oxlint": "^1.96.0",
     "typescript": "^5.9.2",
-    "vitest": "^3.2.7"
+    "vitest": "^4.1.11"
   },
   "engines": {
     "node": ">=22.16.0"
