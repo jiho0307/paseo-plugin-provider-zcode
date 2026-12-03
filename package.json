@@ -1,0 +1,31 @@
+{
+  "name": "paseo-plugin-provider-zcode",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Paseo native provider plugin connecting directly to ZCode app-server over stdio.",
+  "license": "Apache-2.0",
+  "type": "module",
+  "scripts": {
+    "typecheck": "tsc --noEmit",
+    "test": "vitest run",
+    "test:unit": "vitest run --exclude \"**/*.e2e.test.ts\"",
+    "format": "oxfmt",
+    "format:check": "oxfmt --check",
+    "lint": "oxlint"
+  },
+  "dependencies": {
+    "@napi-rs/keyring": "^1.2.0",
+    "zod": "^4.4.3"
+  },
+  "devDependencies": {
+    "@getpaseo/plugin": "^0.19.0",
+    "@types/node": "^22.18.0",
+    "oxfmt": "^0.81.0",
+    "oxlint": "^1.96.0",
+    "typescript": "^5.9.2",
+    "vitest": "^3.2.7"
+  },
+  "engines": {
+    "node": ">=22.16.0"
+  }
+}
