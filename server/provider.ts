@@ -46,6 +46,11 @@ import {
   type V4SessionConfig,
   type V4SessionProjection,
 } from "./v4/projection";
+import {
+  loadLocalZCodeMcpConfig,
+  mergeSessionMcpServers,
+  type ZCodeMcpConfig,
+} from "./mcp-servers";
 
 export const ZCODE_NATIVE_PROVIDER_ID = "zcode";
 
@@ -159,6 +164,7 @@ export interface ZCodeNativeProviderDependencies {
   createTransport?(launch: ProviderLaunch): ZCodeTransport;
   prepareTransport?(transport: ZCodeTransport, launch: ProviderLaunch): Promise<void>;
   resolveCatalog?(launch: ProviderLaunch): ProviderCatalog;
+  loadMcpConfig?(cwd: string, launch: ProviderLaunch): ZCodeMcpConfig;
 }
 
 interface ActiveSession {
@@ -451,6 +457,9 @@ export function createZCodeNativeProvider(
   const createTransport = deps.createTransport ?? defaultCreateTransport;
   const prepareTransport = deps.prepareTransport ?? defaultPrepareTransport;
   const resolveCatalog = deps.resolveCatalog ?? defaultResolveCatalog;
+  const loadMcpConfig =
+    deps.loadMcpConfig ??
+    ((cwd: string, launch: ProviderLaunch) => loadLocalZCodeMcpConfig(cwd, launch.env));
 
   return {
     id: ZCODE_NATIVE_PROVIDER_ID,
@@ -472,7 +481,12 @@ export function createZCodeNativeProvider(
       );
       const transport = createTransport(launch);
       await prepareTransport(transport, launch);
-      return createConnection(transport, capabilities, () => resolveCatalog(launch));
+      return createConnection(
+        transport,
+        capabilities,
+        () => resolveCatalog(launch),
+        (cwd) => loadMcpConfig(cwd, launch),
+      );
     },
   };
 }
@@ -481,6 +495,7 @@ function createConnection(
   transport: ZCodeTransport,
   capabilities: readonly string[],
   getCatalog: () => ProviderCatalog,
+  loadMcpConfig: (cwd: string) => ZCodeMcpConfig,
 ): ProviderConnection {
   const connectionId = `paseo-conn-${randomUUID()}`;
   const clientId = `paseo-client-${randomUUID()}`;
@@ -601,8 +616,15 @@ function createConnection(
       };
 
       let zcodeSessionId = parsePersistedZCodeSessionId(input.persistence);
+      let mcpWarnings: string[] = [];
 
       if (!zcodeSessionId) {
+        // ZCode accepts MCP servers only at creation; a resumed session keeps its own config.
+        const { servers: mcpServers, warnings } = mergeSessionMcpServers(
+          input.config.mcpServers,
+          () => loadMcpConfig(input.config.cwd),
+        );
+        mcpWarnings = warnings;
         const created = await transport.request(
           "v4/command",
           {
@@ -613,6 +635,7 @@ function createConnection(
             payload: {
               workspaceId: input.config.cwd,
               cwd: input.config.cwd,
+              ...(mcpServers ? { mcpServers } : {}),
               ...(Object.keys(createConfig).length > 0 ? { config: createConfig } : {}),
             },
             issuedAt: Date.now(),
@@ -678,6 +701,18 @@ function createConnection(
         persistence,
         cwd: input.config.cwd,
       });
+      if (mcpWarnings.length > 0) {
+        emit({
+          type: "session.notice",
+          sessionId: input.sessionId,
+          notice: {
+            id: "zcode-mcp-config",
+            severity: "warning",
+            title: "Some ZCode MCP servers were not attached",
+            description: mcpWarnings.join("\n"),
+          },
+        });
+      }
       emit({
         type: "session.config",
         sessionId: input.sessionId,
