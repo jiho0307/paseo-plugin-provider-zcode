@@ -275,13 +275,18 @@ describe("createV4SessionProjection", () => {
   });
 
   it("maps Paseo permission responses to ZCode V4 resolveInteraction answers", () => {
-    const actions = [
-      { id: "allow_once", label: "Allow once", behavior: "allow" as const },
-      { id: "reject_once", label: "Deny", behavior: "deny" as const },
-    ];
+    const request = {
+      id: "int-1",
+      name: "Bash",
+      kind: "tool" as const,
+      actions: [
+        { id: "allow_once", label: "Allow once", behavior: "allow" as const },
+        { id: "reject_once", label: "Deny", behavior: "deny" as const },
+      ],
+    };
 
     expect(
-      mapPermissionResponseToV4Answer("int-1", actions, {
+      mapPermissionResponseToV4Answer("int-1", request, {
         behavior: "allow",
         selectedActionId: "allow_once",
       }),
@@ -291,13 +296,159 @@ describe("createV4SessionProjection", () => {
     });
 
     expect(
-      mapPermissionResponseToV4Answer("int-1", actions, {
+      mapPermissionResponseToV4Answer("int-1", request, {
         behavior: "deny",
         message: "Not safe",
       }),
     ).toEqual({
       interactionId: "int-1",
       answer: { optionId: "reject_once", freeText: "Not safe", action: "decline" },
+    });
+  });
+  it("maps ZCode plan approval requests to Paseo plan permissions", () => {
+    const projection = createV4SessionProjection("paseo-sess-3");
+    const events = projection.applyWireFrame(
+      completeFrame("sub-1", 0, 1, {
+        kind: "snapshot",
+        snapshot: {
+          protocolVersion: 1,
+          sessionId: "z-sess-3",
+          logEpoch: "epoch-1",
+          seq: 1,
+          revision: 1,
+          control: { phase: "completedSuccess" },
+          pendingInteractions: [
+            {
+              interactionId: "int-plan",
+              kind: "userInput",
+              payload: {
+                kind: "userInput",
+                prompt: "Exit plan mode?",
+                freeText: true,
+                toolName: "ExitPlanMode",
+                toolCallId: "tc-plan",
+                input: { plan: "1. Edit files" },
+                schema: { interaction: "plan_approval", toolName: "ExitPlanMode" },
+              },
+            },
+            {
+              interactionId: "int-question",
+              kind: "userInput",
+              payload: { kind: "userInput", prompt: "Which one?", freeText: true },
+            },
+          ],
+          rows: { window: [] },
+        },
+      }),
+    );
+
+    expect(events).toEqual([
+      {
+        type: "session.permission",
+        sessionId: "paseo-sess-3",
+        request: {
+          id: "int-plan",
+          name: "ExitPlanMode",
+          kind: "plan",
+          title: "Plan",
+          description: "Review the proposed plan before implementation starts.",
+          input: { plan: "1. Edit files" },
+          actions: [
+            {
+              id: "dismiss",
+              label: "Dismiss",
+              behavior: "deny",
+              variant: "danger",
+              intent: "dismiss",
+            },
+            {
+              id: "implement",
+              label: "Implement",
+              behavior: "allow",
+              variant: "primary",
+              intent: "implement",
+            },
+          ],
+          metadata: { toolCallId: "tc-plan" },
+        },
+      },
+    ]);
+  });
+
+  it("answers plan approvals the way ZCode expects", () => {
+    const request = { id: "int-plan", name: "ExitPlanMode", kind: "plan" as const };
+
+    expect(
+      mapPermissionResponseToV4Answer("int-plan", request, {
+        behavior: "allow",
+        selectedActionId: "implement",
+      }),
+    ).toEqual({
+      interactionId: "int-plan",
+      answer: { action: "accept", content: { answer: "approve" } },
+    });
+    expect(
+      mapPermissionResponseToV4Answer("int-plan", request, {
+        behavior: "deny",
+        message: "Split step 1",
+      }),
+    ).toEqual({
+      interactionId: "int-plan",
+      answer: { action: "accept", content: { answer: "Split step 1" } },
+    });
+    expect(
+      mapPermissionResponseToV4Answer("int-plan", request, {
+        behavior: "deny",
+        selectedActionId: "dismiss",
+      }),
+    ).toEqual({ interactionId: "int-plan", answer: { action: "decline" } });
+  });
+
+  it("reports the ZCode session mode and plan state from snapshots and config deltas", () => {
+    const projection = createV4SessionProjection("paseo-sess-4");
+    const config = { mode: "guarded", planEnabled: false };
+    projection.applyWireFrame(
+      completeFrame("sub-1", 0, 1, {
+        kind: "snapshot",
+        snapshot: {
+          protocolVersion: 1,
+          sessionId: "z-sess-4",
+          logEpoch: "epoch-1",
+          seq: 1,
+          revision: 1,
+          control: { phase: "completedSuccess" },
+          config,
+          rows: { window: [] },
+        },
+      }),
+    );
+    expect(projection.getState().config).toEqual({
+      mode: "guarded",
+      planEnabled: false,
+      planTransitionId: null,
+    });
+
+    projection.applyWireFrame(
+      completeFrame("sub-1", 1, 2, {
+        kind: "deltas",
+        deltas: [
+          {
+            op: "state.updated",
+            patch: {
+              config: {
+                ...config,
+                planEnabled: true,
+                planTransition: { toolCallId: "tc-enter", planEnabled: true },
+              },
+            },
+          },
+        ],
+      }),
+    );
+    expect(projection.getState().config).toEqual({
+      mode: "guarded",
+      planEnabled: true,
+      planTransitionId: "tc-enter",
     });
   });
 });

@@ -12,6 +12,7 @@ import {
   type ProviderLaunch,
   type ProviderMode,
   type ProviderModel,
+  type ProviderOptionControl,
   type ProviderPersistence,
   type ProviderPrompt,
   type ProviderRegistration,
@@ -42,6 +43,7 @@ import {
 import {
   createV4SessionProjection,
   mapPermissionResponseToV4Answer,
+  type V4SessionConfig,
   type V4SessionProjection,
 } from "./v4/projection";
 
@@ -60,9 +62,8 @@ const SUPPORTED_CAPABILITIES = [
   "prompt.command",
   "session.persistence",
   "session.configure",
+  "permission",
 ] as const;
-
-const VALID_ZCODE_MODES = new Set(["plan", "build", "edit", "guarded", "yolo"]);
 
 const persistenceDataSchema = z.object({
   zcodeSessionId: z.string().min(1),
@@ -170,7 +171,10 @@ interface ActiveSession {
   providerId?: string;
   model?: string;
   mode: string;
+  planEnabled: boolean;
   thinkingOption?: string;
+  /** The last ZCode session config seen in frames, to detect changes made inside ZCode. */
+  zcodeConfig: V4SessionConfig | null;
 }
 
 export function personalProviderConfigFilePath(
@@ -257,18 +261,45 @@ function parsePersistedZCodeSessionId(persistence: ProviderPersistence | undefin
   return parsed.success ? parsed.data.zcodeSessionId : null;
 }
 
-const DEFAULT_ZCODE_MODES: readonly ProviderMode[] = [
-  { id: "plan", label: "Plan", description: "Plan without editing files or running commands" },
-  { id: "build", label: "Build", description: "Default coding mode with tool approvals" },
-  { id: "edit", label: "Edit", description: "Auto-approve file edits" },
-  { id: "guarded", label: "Guarded", description: "Strict approval checks" },
+// Mirrors the permission modes and labels the ZCode desktop app exposes; it hides "edit".
+export const DEFAULT_ZCODE_MODES: readonly ProviderMode[] = [
+  {
+    id: "build",
+    label: "Ask before changes",
+    description: "Ask before file changes.",
+    icon: "Shield",
+    colorTier: "safe",
+  },
+  {
+    id: "guarded",
+    label: "Autonomous mode",
+    description: "Ask when there's risk",
+    icon: "ShieldCheck",
+    colorTier: "moderate",
+  },
   {
     id: "yolo",
-    label: "Yolo",
-    description: "Approve tool calls automatically",
+    label: "Full access",
+    description: "Run with fewer confirmations.",
+    icon: "ShieldOff",
+    colorTier: "dangerous",
     isUnattended: true,
   },
 ];
+
+const VALID_ZCODE_MODES = new Set(DEFAULT_ZCODE_MODES.map(({ id }) => id));
+
+// ZCode keeps plan mode as a flag next to the permission mode, so Paseo shows it as a toggle.
+const PLAN_MODE_OPTION_KEY = "plan_mode";
+
+const PLAN_MODE_CONTROL: ProviderOptionControl = {
+  type: "toggle",
+  key: PLAN_MODE_OPTION_KEY,
+  label: "Plan mode",
+  description: "Plan before editing.",
+  icon: "lightbulb",
+  defaultValue: false,
+};
 
 function formatThinkingLabel(level: string): string {
   if (level.length === 0) {
@@ -337,7 +368,29 @@ function buildProviderConfigState(
     models: catalog.models,
     modes: catalog.modes,
     thinkingOptions,
+    controls: [PLAN_MODE_CONTROL],
+    providerOptions: { [PLAN_MODE_OPTION_KEY]: session.planEnabled },
   };
+}
+
+class UnsupportedProviderOptionError extends Error {
+  constructor(key: string) {
+    super(`Unsupported ZCode option: ${key}`);
+    this.name = "UnsupportedProviderOptionError";
+  }
+}
+
+function parsePlanModeChange(
+  providerOptions: Readonly<Record<string, unknown>> | undefined,
+): boolean | undefined {
+  let planEnabled: boolean | undefined;
+  for (const [key, value] of Object.entries(providerOptions ?? {})) {
+    if (key !== PLAN_MODE_OPTION_KEY || (value !== null && typeof value !== "boolean")) {
+      throw new UnsupportedProviderOptionError(key);
+    }
+    planEnabled = value ?? false;
+  }
+  return planEnabled;
 }
 
 export function defaultResolveCatalog(launch: ProviderLaunch): ProviderCatalog {
@@ -468,7 +521,36 @@ function createConnection(
     for (const event of events) {
       emit(event);
     }
+    syncZCodeConfig(session);
   });
+
+  function syncZCodeConfig(session: ActiveSession): void {
+    const previous = session.zcodeConfig;
+    const next = session.projection.getState().config;
+    session.zcodeConfig = next;
+    if (!previous || !next) {
+      return;
+    }
+
+    let changed = false;
+    if (next.mode !== previous.mode && VALID_ZCODE_MODES.has(next.mode)) {
+      changed ||= session.mode !== next.mode;
+      session.mode = next.mode;
+    }
+    // Only tool transitions count: ZCode keeps the last submitted plan flag in its config, which
+    // lags behind a toggle the user flipped in Paseo but has not sent yet.
+    if (next.planTransitionId !== null && next.planTransitionId !== previous.planTransitionId) {
+      changed ||= session.planEnabled !== next.planEnabled;
+      session.planEnabled = next.planEnabled;
+    }
+    if (changed) {
+      emit({
+        type: "session.config",
+        sessionId: session.paseoSessionId,
+        config: buildProviderConfigState(getCatalog(), session),
+      });
+    }
+  }
 
   const offClose = transport.onClose((error) => {
     for (const session of Array.from(sessions.values())) {
@@ -506,6 +588,7 @@ function createConnection(
         input.config.mode && VALID_ZCODE_MODES.has(input.config.mode)
           ? input.config.mode
           : (catalog.defaultMode ?? "build");
+      const planEnabled = parsePlanModeChange(input.config.providerOptions) ?? false;
 
       const modelSelection = buildZCodeModelSelection(providerId, requestedModelId, thinkingOption);
       const createConfig = {
@@ -514,6 +597,7 @@ function createConnection(
         ...(requestedModelId ? { model: requestedModelId } : {}),
         ...(thinkingOption ? { thought: thinkingOption } : {}),
         ...(mode ? { mode } : {}),
+        planEnabled,
       };
 
       let zcodeSessionId = parsePersistedZCodeSessionId(input.persistence);
@@ -570,7 +654,9 @@ function createConnection(
         ...(providerId ? { providerId } : {}),
         ...(requestedModelId ? { model: requestedModelId } : {}),
         mode,
+        planEnabled,
         ...(thinkingOption ? { thinkingOption } : {}),
+        zcodeConfig: null,
       };
       sessions.set(input.sessionId, session);
       sessionsByTopic.set(topic, session);
@@ -604,6 +690,7 @@ function createConnection(
           }
         }
       }
+      syncZCodeConfig(session);
       openingFrames.delete(topic);
       openingTopic = undefined;
       if (capabilities.includes("prompt.command")) {
@@ -682,6 +769,7 @@ function createConnection(
       const thinkingChanged =
         changes.thinkingOption !== undefined && changes.thinkingOption !== null;
       const modeChanged = changes.mode !== undefined && changes.mode !== null;
+      const nextPlanEnabled = parsePlanModeChange(changes.providerOptions);
 
       if (modelChanged || thinkingChanged) {
         const nextModelId = modelChanged ? changes.model : (session.model ?? catalog.defaultModel);
@@ -759,6 +847,11 @@ function createConnection(
         session.mode = nextMode;
       }
 
+      // ZCode takes the plan flag with each input, so there is no command to send here.
+      if (nextPlanEnabled !== undefined) {
+        session.planEnabled = nextPlanEnabled;
+      }
+
       emit({
         type: "session.config",
         sessionId: input.sessionId,
@@ -815,6 +908,7 @@ function createConnection(
             ...(input.prompt.delivery === "steer" ? { requestedDelivery: "guide" } : {}),
             ...(modelSelection ? { modelSelection } : {}),
             ...(VALID_ZCODE_MODES.has(session.mode) ? { mode: session.mode } : {}),
+            planEnabled: session.planEnabled,
           },
           issuedAt: Date.now(),
         },
@@ -893,8 +987,8 @@ function createConnection(
       return;
     }
 
-    const actions = session.projection.getPermissionActions(input.permissionId);
-    const payload = mapPermissionResponseToV4Answer(input.permissionId, actions, input.response);
+    const request = session.projection.getPermissionRequest(input.permissionId);
+    const payload = mapPermissionResponseToV4Answer(input.permissionId, request, input.response);
 
     try {
       await transport.request(
