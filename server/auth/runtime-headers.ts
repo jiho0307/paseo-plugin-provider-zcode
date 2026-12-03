@@ -126,6 +126,35 @@ const builtinProviderConfigSchema = z.object({
             .optional(),
         })
         .optional(),
+      modelConfigRules: z
+        .object({
+          modelRules: z
+            .array(
+              z.object({
+                modelMatch: z.string().min(1),
+                config: z
+                  .object({
+                    properties: z
+                      .object({
+                        contextWindow: z.number().int().positive().optional(),
+                      })
+                      .optional(),
+                    optionSpecs: z
+                      .object({
+                        reasoningLevel: z
+                          .object({
+                            values: z.array(z.string().min(1)).optional(),
+                          })
+                          .optional(),
+                      })
+                      .optional(),
+                  })
+                  .optional(),
+              }),
+            )
+            .optional(),
+        })
+        .optional(),
     })
     .optional(),
 });
@@ -507,6 +536,100 @@ export function buildAccountProviderConfig(
     providers,
     states,
   };
+}
+
+export interface BuiltinModelEntry {
+  providerId: string;
+  modelId: string;
+  reasoningLevels: string[];
+  defaultReasoningLevel?: string;
+  contextWindowMaxTokens?: number;
+}
+
+function pickDefaultReasoningLevel(values: readonly string[]): string | undefined {
+  if (values.length === 0) {
+    return undefined;
+  }
+  if (values.includes("high")) {
+    return "high";
+  }
+  if (values.includes("enabled")) {
+    return "enabled";
+  }
+  return values[values.length - 1];
+}
+
+function matchesModelRule(pattern: string, modelId: string): boolean {
+  try {
+    return new RegExp(`^(?:${pattern})$`, "i").test(modelId);
+  } catch {
+    return false;
+  }
+}
+
+export function resolveBuiltinModelCatalog(
+  builtinRaw: unknown,
+  entitledFamilies: ReadonlySet<CodingPlanFamily>,
+): BuiltinModelEntry[] {
+  const parsed = builtinProviderConfigSchema.safeParse(builtinRaw);
+  if (!parsed.success) {
+    return [];
+  }
+
+  const providerRules =
+    parsed.data.config?.providerConfigRules?.providerRules?.filter(
+      (rule) => rule.config?.access?.type === "zhipu-account",
+    ) ?? [];
+  if (providerRules.length === 0) {
+    return [];
+  }
+
+  const entitledRules = providerRules.filter((rule) => {
+    const accountType = rule.config?.access?.accountType;
+    return accountType !== undefined && entitledFamilies.has(accountType);
+  });
+  const sourceRules = entitledRules.length > 0 ? entitledRules : providerRules;
+  const modelRules = parsed.data.config?.modelConfigRules?.modelRules ?? [];
+
+  const seenModels = new Set<string>();
+  const entries: BuiltinModelEntry[] = [];
+
+  for (const providerRule of sourceRules) {
+    for (const modelId of providerRule.config?.builtinModelIds ?? []) {
+      if (seenModels.has(modelId)) {
+        continue;
+      }
+      seenModels.add(modelId);
+
+      let reasoningLevels: string[] = [];
+      let contextWindowMaxTokens: number | undefined;
+
+      for (const modelRule of modelRules) {
+        if (!matchesModelRule(modelRule.modelMatch, modelId)) {
+          continue;
+        }
+        const values = modelRule.config?.optionSpecs?.reasoningLevel?.values;
+        if (values && values.length > 0) {
+          reasoningLevels = [...values];
+        }
+        const ctx = modelRule.config?.properties?.contextWindow;
+        if (ctx !== undefined) {
+          contextWindowMaxTokens = ctx;
+        }
+      }
+
+      const defaultReasoningLevel = pickDefaultReasoningLevel(reasoningLevels);
+      entries.push({
+        providerId: providerRule.providerId,
+        modelId,
+        reasoningLevels,
+        ...(defaultReasoningLevel ? { defaultReasoningLevel } : {}),
+        ...(contextWindowMaxTokens !== undefined ? { contextWindowMaxTokens } : {}),
+      });
+    }
+  }
+
+  return entries;
 }
 
 export function readBuiltinProviderConfigFile(filePath: string): unknown {

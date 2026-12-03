@@ -6,6 +6,7 @@ import {
   detectEntitledCodingPlanFamilies,
   extractCodingPlanLoginToken,
   resolveAccountProviderAuth,
+  resolveBuiltinModelCatalog,
 } from "./runtime-headers";
 import type { ZCodeNotification, ZCodeRequestId, ZCodeServerRequest } from "../transport/protocol";
 import type { ZCodeTransport } from "../transport/stdio";
@@ -365,6 +366,80 @@ describe("runtime-headers", () => {
           headersApplied: true,
           requestAuth: { apiKey: "pat-bm", apiKeyId: "k", accountScope: "s" },
         },
+      },
+    ]);
+  });
+
+  it("resolves builtin model catalog with cascaded reasoning levels and context windows", () => {
+    const builtin = {
+      revision: 47,
+      config: {
+        providerConfigRules: {
+          providerRules: [
+            {
+              providerId: "account:zai-individual-coding-plan",
+              config: {
+                builtinModelIds: ["GLM-5.3-Flash", "GLM-5.2", "GLM-5-Turbo"],
+                access: { type: "zhipu-account", accountType: "zai" },
+              },
+            },
+            {
+              providerId: "account:bigmodel-individual-coding-plan",
+              config: {
+                builtinModelIds: ["GLM-5.3-Flash"],
+                access: { type: "zhipu-account", accountType: "bigmodel" },
+              },
+            },
+          ],
+        },
+        modelConfigRules: {
+          modelRules: [
+            {
+              modelMatch: ".*",
+              config: {
+                properties: { contextWindow: 1_000_000 },
+                optionSpecs: { reasoningLevel: { values: ["low", "high", "max"] } },
+              },
+            },
+            {
+              modelMatch: ".*GLM-5\\.2.*",
+              config: {
+                optionSpecs: { reasoningLevel: { values: ["disabled", "high", "max"] } },
+              },
+            },
+            {
+              modelMatch: ".*GLM-5-Turbo.*",
+              config: {
+                properties: { contextWindow: 200_000 },
+                optionSpecs: { reasoningLevel: { values: ["disabled", "enabled"] } },
+              },
+            },
+          ],
+        },
+      },
+    };
+
+    expect(resolveBuiltinModelCatalog(builtin, new Set(["zai"]))).toEqual([
+      {
+        providerId: "account:zai-individual-coding-plan",
+        modelId: "GLM-5.3-Flash",
+        reasoningLevels: ["low", "high", "max"],
+        defaultReasoningLevel: "high",
+        contextWindowMaxTokens: 1_000_000,
+      },
+      {
+        providerId: "account:zai-individual-coding-plan",
+        modelId: "GLM-5.2",
+        reasoningLevels: ["disabled", "high", "max"],
+        defaultReasoningLevel: "high",
+        contextWindowMaxTokens: 1_000_000,
+      },
+      {
+        providerId: "account:zai-individual-coding-plan",
+        modelId: "GLM-5-Turbo",
+        reasoningLevels: ["disabled", "enabled"],
+        defaultReasoningLevel: "enabled",
+        contextWindowMaxTokens: 200_000,
       },
     ]);
   });
