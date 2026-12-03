@@ -203,7 +203,11 @@ export async function openSession(
       workspacePath: input.config.cwd,
       topic,
       subscriptionId,
-      projection: createV4SessionProjection(input.sessionId, input.history === "replay"),
+      projection: createV4SessionProjection(
+        input.sessionId,
+        input.history === "replay",
+        capabilities.includes("session.metrics"),
+      ),
       ...(!persistedSessionId && input.config.title?.trim()
         ? { pendingTitle: input.config.title }
         : {}),

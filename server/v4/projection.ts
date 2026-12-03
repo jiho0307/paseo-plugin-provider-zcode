@@ -1,5 +1,6 @@
 import type {
   ProviderEvent,
+  ProviderMetric,
   ProviderPermissionRequest,
   ProviderTimelineItem,
 } from "@getpaseo/plugin/server/provider";
@@ -46,9 +47,13 @@ function isRunningPhase(phase: V4SessionPhase | null): boolean {
   return phase === "running" || phase === "prewarming";
 }
 
+const tokenFormat = new Intl.NumberFormat("en-US");
+const secondsFormat = new Intl.NumberFormat("en-US", { maximumFractionDigits: 2 });
+
 export function createV4SessionProjection(
   paseoSessionId: string,
   replayInitialSnapshot = true,
+  reportSessionMetrics = false,
 ): V4SessionProjection {
   let isInitialSnapshot = true;
   let logEpoch: string | null = null;
@@ -56,6 +61,7 @@ export function createV4SessionProjection(
   let revision = 0;
   let phase: V4SessionPhase | null = null;
   let activeTurnId: string | null = null;
+  let activeTurnHeaderId: number | undefined;
   let turnCounter = 0;
   let lastEmittedErrorMessage: string | null = null;
   let config: V4SessionConfig | null = null;
@@ -152,11 +158,11 @@ export function createV4SessionProjection(
     return null;
   }
 
-  function usageEvent({
-    contextWindow,
-    cumulative,
-  }: z.infer<typeof sessionUsageSchema>): ProviderEvent {
-    return {
+  function emitUsage(
+    { contextWindow, cumulative }: z.infer<typeof sessionUsageSchema>,
+    events: ProviderEvent[],
+  ): void {
+    events.push({
       type: "session.usage",
       sessionId: paseoSessionId,
       usage: {
@@ -170,7 +176,24 @@ export function createV4SessionProjection(
             }
           : {}),
       },
-    };
+    });
+    if (reportSessionMetrics) {
+      const metrics = [
+        { label: "Runtime input tokens", value: tokenFormat.format(cumulative.inputTokens) },
+        { label: "Runtime output tokens", value: tokenFormat.format(cumulative.outputTokens) },
+        {
+          label: "Runtime cache read tokens",
+          value: tokenFormat.format(cumulative.cacheReadTokens),
+        },
+      ];
+      if (cumulative.cacheWriteTokens !== undefined) {
+        metrics.push({
+          label: "Runtime cache write tokens",
+          value: tokenFormat.format(cumulative.cacheWriteTokens),
+        });
+      }
+      events.push({ type: "session.metrics", sessionId: paseoSessionId, metrics });
+    }
   }
 
   function emitStandaloneError(
@@ -211,6 +234,7 @@ export function createV4SessionProjection(
       const header = Array.from(rows.values()).findLast(
         (row) => row.kind === "turnHeader" && "state" in row && row.state === "running",
       );
+      activeTurnHeaderId = header?.rowId;
       activeTurnId =
         header && "sourceCommandId" in header && header.sourceCommandId
           ? header.sourceCommandId
@@ -227,12 +251,34 @@ export function createV4SessionProjection(
     if (activeTurnId && !isRunningPhase(nextControl.phase)) {
       const finishedTurnId = activeTurnId;
       activeTurnId = null;
+      const header = activeTurnHeaderId === undefined ? undefined : rows.get(activeTurnHeaderId);
+      activeTurnHeaderId = undefined;
       if (nextControl.phase === "completedSuccess") {
+        const metrics: ProviderMetric[] = [];
+        if (
+          header?.kind === "turnHeader" &&
+          "state" in header &&
+          header.state === "completedSuccess"
+        ) {
+          if ("outputTokens" in header && typeof header.outputTokens === "number") {
+            metrics.push({
+              label: "Output tokens",
+              value: tokenFormat.format(header.outputTokens),
+            });
+          }
+          if ("activeMs" in header && typeof header.activeMs === "number") {
+            metrics.push({
+              label: "Active time",
+              value: `${secondsFormat.format(header.activeMs / 1000)}s`,
+            });
+          }
+        }
         events.push({
           type: "session.turn",
           sessionId: paseoSessionId,
           turnId: finishedTurnId,
           state: "completed",
+          ...(metrics.length > 0 ? { metrics } : {}),
         });
       } else if (nextControl.phase === "completedInterrupted") {
         events.push({
@@ -342,7 +388,7 @@ export function createV4SessionProjection(
         applyConfig(snapshot.config);
       }
       if (snapshot.usage) {
-        events.push(usageEvent(snapshot.usage));
+        emitUsage(snapshot.usage, events);
       }
       return events;
     }
@@ -415,7 +461,7 @@ export function createV4SessionProjection(
 
       if (delta.op === "state.updated" && "patch" in delta) {
         if (delta.patch.usage) {
-          events.push(usageEvent(delta.patch.usage));
+          emitUsage(delta.patch.usage, events);
         }
         if (delta.patch.revision !== undefined) {
           revision = delta.patch.revision;

@@ -29,6 +29,7 @@ const SUPPORTED_CAPABILITIES = [
   "prompt.steer",
   "session.persistence",
   "session.list",
+  "session.metrics",
   "session.configure",
   "permission",
   "permission.tool_policy",

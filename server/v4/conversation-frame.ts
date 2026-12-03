@@ -39,6 +39,7 @@ export const sessionUsageSchema = z.object({
     inputTokens: z.number(),
     outputTokens: z.number(),
     cacheReadTokens: z.number(),
+    cacheWriteTokens: z.number().optional(),
   }),
 });
 

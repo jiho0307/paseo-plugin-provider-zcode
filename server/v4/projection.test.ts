@@ -129,6 +129,83 @@ describe("createV4SessionProjection", () => {
     ]);
   });
 
+  it("reports negotiated runtime totals and metrics for the completed live turn", () => {
+    const projection = createV4SessionProjection("paseo-sess-1", true, true);
+    const header = { rowId: 1, kind: "turnHeader", sourceCommandId: "live-turn" };
+    expect(
+      projection.applyWireFrame(
+        completeFrame("sub-1", 0, 1, {
+          kind: "snapshot",
+          snapshot: {
+            protocolVersion: 1,
+            sessionId: "z-sess-1",
+            logEpoch: "epoch-1",
+            seq: 1,
+            revision: 1,
+            control: { phase: "running" },
+            rows: { window: [{ ...header, state: "running" }] },
+          },
+        }),
+      ),
+    ).toEqual([
+      { type: "session.turn", sessionId: "paseo-sess-1", turnId: "live-turn", state: "started" },
+    ]);
+    expect(
+      projection.applyWireFrame(
+        completeFrame("sub-1", 1, 2, {
+          kind: "deltas",
+          deltas: [
+            {
+              op: "row.upserted",
+              row: { ...header, state: "completedSuccess", outputTokens: 20, activeMs: 1250 },
+            },
+            {
+              op: "state.updated",
+              patch: {
+                control: { phase: "completedSuccess" },
+                usage: {
+                  contextWindow: null,
+                  cumulative: {
+                    inputTokens: 1200,
+                    outputTokens: 20,
+                    cacheReadTokens: 30,
+                    cacheWriteTokens: 5,
+                  },
+                },
+              },
+            },
+          ],
+        }),
+      ),
+    ).toEqual([
+      {
+        type: "session.usage",
+        sessionId: "paseo-sess-1",
+        usage: { inputTokens: 1200, cachedInputTokens: 30, outputTokens: 20 },
+      },
+      {
+        type: "session.metrics",
+        sessionId: "paseo-sess-1",
+        metrics: [
+          { label: "Runtime input tokens", value: "1,200" },
+          { label: "Runtime output tokens", value: "20" },
+          { label: "Runtime cache read tokens", value: "30" },
+          { label: "Runtime cache write tokens", value: "5" },
+        ],
+      },
+      {
+        type: "session.turn",
+        sessionId: "paseo-sess-1",
+        turnId: "live-turn",
+        state: "completed",
+        metrics: [
+          { label: "Output tokens", value: "20" },
+          { label: "Active time", value: "1.25s" },
+        ],
+      },
+    ]);
+  });
+
   it("hydrates snapshot rows, streams assistant text deltas, and emits turn lifecycle events", () => {
     const projection = createV4SessionProjection("paseo-sess-1");
 

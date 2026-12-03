@@ -20,6 +20,8 @@ const turnHeaderRowSchema = z.object({
   kind: z.literal("turnHeader"),
   state: z.string(),
   sourceCommandId: z.string().optional(),
+  outputTokens: z.number().int().nonnegative().optional(),
+  activeMs: z.number().nonnegative().optional(),
 });
 
 const assistantTextRowSchema = z.object({
