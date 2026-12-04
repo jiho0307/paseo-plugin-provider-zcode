@@ -19,6 +19,7 @@ const sessionErrorSchema = z.object({
 export const sessionControlSchema = z.object({
   phase: sessionPhaseSchema,
   lastError: sessionErrorSchema.nullable().optional(),
+  activeWorks: z.array(z.object({ kind: z.string() })).default([]),
 });
 
 export const sessionConfigSchema = z.object({
@@ -65,6 +66,14 @@ const goalStateSchema = z.object({
 });
 export type V4GoalState = z.infer<typeof goalStateSchema>;
 
+const backgroundWorkSchema = z.object({
+  status: z.enum(["running", "resultPending", "failed", "cancelled"]),
+});
+
+const queueStateSchema = z.object({
+  items: z.array(z.unknown()),
+});
+
 const conversationSnapshotSchema = z.object({
   protocolVersion: z.literal(1),
   sessionId: z.string(),
@@ -75,6 +84,9 @@ const conversationSnapshotSchema = z.object({
   usage: sessionUsageSchema.optional(),
   config: sessionConfigSchema.optional(),
   goal: goalStateSchema.nullable().optional(),
+  backgroundWorks: z.array(backgroundWorkSchema).optional(),
+  queue: queueStateSchema.optional(),
+  pendingCommands: z.array(z.unknown()).optional(),
   pendingInteractions: z.array(pendingInteractionSchema).default([]),
   subagents: subagentProjectionStateSchema.optional(),
   rows: z.object({
@@ -88,6 +100,9 @@ const statePatchSchema = z.object({
   usage: sessionUsageSchema.optional(),
   config: sessionConfigSchema.optional(),
   goal: goalStateSchema.nullable().optional(),
+  backgroundWorks: z.array(backgroundWorkSchema).optional(),
+  queue: queueStateSchema.optional(),
+  pendingCommands: z.array(z.unknown()).optional(),
   pendingInteractions: z.array(pendingInteractionSchema).optional(),
   subagents: subagentProjectionStateSchema.optional(),
 });

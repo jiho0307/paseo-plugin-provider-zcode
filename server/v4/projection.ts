@@ -44,6 +44,8 @@ export interface V4SessionProjectionState {
   lastErrorMessage: string | null;
   config: V4SessionConfig | null;
   goal: V4GoalState | null;
+  // ZCode keeps running this work without a subscriber, so releasing the runtime would orphan it.
+  hasPendingWork: boolean;
 }
 
 export interface V4SessionConfig {
@@ -94,6 +96,10 @@ export function createV4SessionProjection(
   let lastEmittedErrorMessage: string | null = null;
   let config: V4SessionConfig | null = null;
   let goal: V4GoalState | null = null;
+  let activeWorkCount = 0;
+  let runningBackgroundWorkCount = 0;
+  let queueLength = 0;
+  let pendingCommandCount = 0;
   // ZCode's totals for its current process; null until it reports them.
   let runtime: RuntimeUsage | null = null;
   // What the active turn started from; null for a turn that was already running when subscribed.
@@ -505,6 +511,10 @@ export function createV4SessionProjection(
       seq = snapshot.seq;
       revision = snapshot.revision;
       goal = snapshot.goal ?? null;
+      activeWorkCount = snapshot.control.activeWorks.length;
+      runningBackgroundWorkCount = countRunning(snapshot.backgroundWorks ?? []);
+      queueLength = snapshot.queue?.items.length ?? 0;
+      pendingCommandCount = snapshot.pendingCommands?.length ?? 0;
       rows.clear();
       compactionState.clear();
       emittedNotifications.clear();
@@ -629,6 +639,18 @@ export function createV4SessionProjection(
         if (delta.patch.goal !== undefined) {
           goal = delta.patch.goal;
         }
+        if (delta.patch.control !== undefined) {
+          activeWorkCount = delta.patch.control.activeWorks.length;
+        }
+        if (delta.patch.backgroundWorks !== undefined) {
+          runningBackgroundWorkCount = countRunning(delta.patch.backgroundWorks);
+        }
+        if (delta.patch.queue !== undefined) {
+          queueLength = delta.patch.queue.items.length;
+        }
+        if (delta.patch.pendingCommands !== undefined) {
+          pendingCommandCount = delta.patch.pendingCommands.length;
+        }
         if (delta.patch.config) {
           applyConfig(delta.patch.config);
         }
@@ -657,7 +679,23 @@ export function createV4SessionProjection(
     },
 
     getState() {
-      return { logEpoch, seq, revision, phase, activeTurnId, lastErrorMessage, config, goal };
+      return {
+        logEpoch,
+        seq,
+        revision,
+        phase,
+        activeTurnId,
+        lastErrorMessage,
+        config,
+        goal,
+        hasPendingWork:
+          activeWorkCount > 0 ||
+          runningBackgroundWorkCount > 0 ||
+          queueLength > 0 ||
+          pendingCommandCount > 0 ||
+          goal?.status === "active" ||
+          goal?.status === "verifying",
+      };
     },
 
     getSubagents() {
@@ -686,4 +724,9 @@ export function createV4SessionProjection(
       return pendingPermissions.get(permissionId);
     },
   };
+}
+
+// Results stay "resultPending" after ZCode delivers them, so only running work counts.
+function countRunning(works: ReadonlyArray<{ status: string }>): number {
+  return works.filter((work) => work.status === "running").length;
 }

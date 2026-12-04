@@ -451,6 +451,24 @@ export function createConnection(
       case "session.close":
         void handleSessionClose(input);
         return;
+      case "session.can_stop_runtime": {
+        const session = sessions.get(input.sessionId);
+        if (!session) {
+          emit({
+            type: "request.failed",
+            requestId: input.requestId,
+            error: { message: `Unknown session: ${input.sessionId}` },
+          });
+          return;
+        }
+        emit({
+          type: "session.can_stop_runtime",
+          requestId: input.requestId,
+          sessionId: input.sessionId,
+          canStop: !session.projection.getState().hasPendingWork,
+        });
+        return;
+      }
       default:
         if ("requestId" in input) {
           emit({

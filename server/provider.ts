@@ -29,6 +29,7 @@ const SUPPORTED_CAPABILITIES = [
   "prompt.image",
   "prompt.steer",
   "session.persistence",
+  "session.can_stop_runtime",
   "session.list",
   "session.metrics",
   "session.configure",

@@ -532,6 +532,68 @@ describe("createZCodeProvider", () => {
     });
   });
 
+  it.each([
+    { work: "nothing", patch: {}, canStop: true },
+    {
+      work: "an active compaction",
+      patch: { control: { phase: "completedSuccess", activeWorks: [{ kind: "compact" }] } },
+      canStop: false,
+    },
+    {
+      work: "a running background command",
+      patch: { backgroundWorks: [{ workId: "w-1", kind: "bash", status: "running" }] },
+      canStop: false,
+    },
+    {
+      work: "a delivered background result",
+      patch: { backgroundWorks: [{ workId: "w-1", kind: "bash", status: "resultPending" }] },
+      canStop: true,
+    },
+    {
+      work: "a held queue",
+      patch: { queue: { items: [{ queueItemId: "q-1" }], autoDrain: false } },
+      canStop: false,
+    },
+    {
+      work: "a pending command",
+      patch: { pendingCommands: [{ commandId: "cmd-2" }] },
+      canStop: false,
+    },
+    {
+      work: "an active goal",
+      patch: { goal: { objective: "Ship", status: "active" } },
+      canStop: false,
+    },
+    {
+      work: "a verifying goal",
+      patch: { goal: { objective: "Ship", status: "verifying" } },
+      canStop: false,
+    },
+    {
+      work: "a paused goal",
+      patch: { goal: { objective: "Ship", status: "paused" } },
+      canStop: true,
+    },
+  ])("answers whether the runtime can stop with $work", async ({ patch, canStop }) => {
+    const { fake, connection, events } = await openConfiguredSession(DEFAULT_SESSION_CONFIG);
+    fake.emitNotification(settingsFrame(2, { op: "state.updated", patch }));
+
+    await connection.send({
+      type: "session.can_stop_runtime",
+      requestId: "can-stop",
+      sessionId: "paseo-1",
+    });
+    await flushMicrotasks();
+
+    expect(events.at(-1)).toEqual({
+      type: "session.can_stop_runtime",
+      requestId: "can-stop",
+      sessionId: "paseo-1",
+      canStop,
+    });
+    await connection.close();
+  });
+
   it("publishes ZCode commands and skills and sends native skill mentions", async () => {
     const fake = createFakeZCodeTransport();
     const provider = createZCodeProvider({
@@ -737,6 +799,7 @@ describe("createZCodeProvider", () => {
         "permission",
         "permission.tool_policy",
         "session.persistence",
+        "session.can_stop_runtime",
         "prompt.command",
       ],
       launch: { command: DEFAULT_ZCODE_COMMAND[0], args: [], env: {} },
