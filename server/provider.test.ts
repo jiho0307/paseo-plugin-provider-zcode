@@ -770,7 +770,10 @@ describe("createZCodeProvider", () => {
     await flushMicrotasks();
     expect(fake.calls.at(-1)?.params).toMatchObject({
       type: "sendText",
-      payload: { text: "/init notes" },
+      payload: {
+        text: "/init notes",
+        toolDisallowlist: ["CronCreate", "CronUpdate", "CronDelete", "CronList"],
+      },
     });
 
     for (const { input, text } of [
@@ -1263,6 +1266,7 @@ describe("createZCodeProvider", () => {
             text: "What is this?",
             mode: "build",
             planEnabled: false,
+            toolDisallowlist: ["CronCreate", "CronUpdate", "CronDelete", "CronList"],
             attachments: [
               {
                 ref: "zcode-artifact://attachment/image-1",
@@ -1578,6 +1582,7 @@ describe("createZCodeProvider", () => {
       type: "sendText",
       commandId: "att-1",
       payload: {
+        toolDisallowlist: ["CronCreate", "CronUpdate", "CronDelete", "CronList"],
         text: [
           "Please address these.",
           [

@@ -19,4 +19,5 @@
 - [Structured output schemas are unsupported](prompt-output-schemas-unsupported.md)
 - [`/compact` instructions are ignored](compact-ignores-custom-instructions.md)
 - [`/goal clear` is unsupported](goal-clear-unsupported.md)
+- [ZCode's Cron tools are unavailable in Paseo sessions](zcode-cron-tools-unsupported.md)
 - ZCode can retain a committed inline image in its session storage if the process is killed before the message is sent. An upload interrupted before commit must start again.
