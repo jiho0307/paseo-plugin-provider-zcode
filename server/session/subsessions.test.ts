@@ -4,6 +4,7 @@ import { z } from "zod";
 import { DEFAULT_ZCODE_MODES } from "../catalog";
 import { DEFAULT_ZCODE_COMMAND } from "../launch";
 import { createZCodeProvider } from "../provider";
+import { keepBuiltinConfigInPlace } from "../provider-fixtures";
 import type { ZCodeNotification, ZCodeServerRequest } from "../transport/protocol";
 import type { ZCodeTransport } from "../transport/stdio";
 
@@ -208,6 +209,7 @@ describe("session.subsession support", () => {
     const provider = createZCodeProvider({
       createTransport: () => fake.transport,
       prepareTransport: async () => {},
+      pinBuiltinConfig: keepBuiltinConfigInPlace,
       resolveCatalog: () => ({ models: [], modes: DEFAULT_ZCODE_MODES }),
     });
     const connection = await provider.connect({
@@ -396,6 +398,7 @@ describe("session.subsession support", () => {
     const provider = createZCodeProvider({
       createTransport: () => fake.transport,
       prepareTransport: async () => {},
+      pinBuiltinConfig: keepBuiltinConfigInPlace,
       resolveCatalog: () => ({ models: [], modes: DEFAULT_ZCODE_MODES }),
     });
     const connection = await provider.connect({
@@ -464,6 +467,7 @@ describe("session.subsession support", () => {
     const provider = createZCodeProvider({
       createTransport: () => fake.transport,
       prepareTransport: async () => {},
+      pinBuiltinConfig: keepBuiltinConfigInPlace,
       resolveCatalog: () => ({ models: [], modes: DEFAULT_ZCODE_MODES }),
     });
     const connection = await provider.connect({
@@ -634,6 +638,7 @@ describe("session.subsession support", () => {
     const provider = createZCodeProvider({
       createTransport: () => fake.transport,
       prepareTransport: async () => {},
+      pinBuiltinConfig: keepBuiltinConfigInPlace,
       resolveCatalog: () => ({ models: [], modes: DEFAULT_ZCODE_MODES }),
     });
     const connection = await provider.connect({
@@ -799,6 +804,7 @@ describe("session.subsession support", () => {
     const provider = createZCodeProvider({
       createTransport: () => fake.transport,
       prepareTransport: async () => {},
+      pinBuiltinConfig: keepBuiltinConfigInPlace,
       resolveCatalog: () => ({ models: [], modes: DEFAULT_ZCODE_MODES }),
     });
     const connection = await provider.connect({
@@ -870,6 +876,7 @@ describe("session.subsession support", () => {
     const provider = createZCodeProvider({
       createTransport: () => fake.transport,
       prepareTransport: async () => {},
+      pinBuiltinConfig: keepBuiltinConfigInPlace,
       resolveCatalog: () => ({ models: [], modes: DEFAULT_ZCODE_MODES }),
     });
     const connection = await provider.connect({
@@ -1008,6 +1015,7 @@ describe("session.subsession support", () => {
     const provider = createZCodeProvider({
       createTransport: () => fake.transport,
       prepareTransport: async () => {},
+      pinBuiltinConfig: keepBuiltinConfigInPlace,
       resolveCatalog: () => ({ models: [], modes: DEFAULT_ZCODE_MODES }),
     });
     const connection = await provider.connect({

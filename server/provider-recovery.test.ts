@@ -7,6 +7,7 @@ import {
   createFakeZCodeTransport,
   DEFAULT_SESSION_CONFIG,
   flushMicrotasks,
+  keepBuiltinConfigInPlace,
 } from "./provider-fixtures";
 import type { ZCodeNotification } from "./transport/protocol";
 
@@ -82,6 +83,7 @@ describe("ZCode provider recovery", () => {
     const provider = createZCodeProvider({
       createTransport: () => fake.transport,
       prepareTransport: async () => {},
+      pinBuiltinConfig: keepBuiltinConfigInPlace,
       resolveCatalog: () => ({ models: [], modes: DEFAULT_ZCODE_MODES }),
     });
     const connection = await provider.connect({
@@ -172,6 +174,7 @@ describe("ZCode provider recovery", () => {
     const provider = createZCodeProvider({
       createTransport: () => fake.transport,
       prepareTransport: async () => {},
+      pinBuiltinConfig: keepBuiltinConfigInPlace,
       resolveCatalog: () => ({ models: [], modes: DEFAULT_ZCODE_MODES }),
     });
     const connection = await provider.connect({
@@ -283,6 +286,7 @@ describe("ZCode provider recovery", () => {
     const provider = createZCodeProvider({
       createTransport: () => fake.transport,
       prepareTransport: async () => {},
+      pinBuiltinConfig: keepBuiltinConfigInPlace,
       resolveCatalog: () => ({ models: [], modes: DEFAULT_ZCODE_MODES }),
     });
     const connection = await provider.connect({
@@ -401,6 +405,7 @@ describe("ZCode provider recovery", () => {
     const provider = createZCodeProvider({
       createTransport: () => fake.transport,
       prepareTransport: async () => {},
+      pinBuiltinConfig: keepBuiltinConfigInPlace,
       resolveCatalog: () => ({ models: [], modes: DEFAULT_ZCODE_MODES }),
     });
     const connection = await provider.connect({

@@ -7,6 +7,7 @@ import {
   createFakeZCodeTransport,
   DEFAULT_SESSION_CONFIG,
   flushMicrotasks,
+  keepBuiltinConfigInPlace,
   openConfiguredSession,
   openImageSession,
   settingsFrame,
@@ -152,6 +153,7 @@ describe("createZCodeProvider", () => {
       async prepareTransport(_transport, runtimeLaunch) {
         expect(runtimeLaunch.env.ZCODE_BUILTIN_PROVIDER_CONFIG_FILE).toBe(oldPath);
       },
+      pinBuiltinConfig: keepBuiltinConfigInPlace,
       resolveCatalog(catalogLaunch) {
         expect(catalogLaunch.env.ZCODE_BUILTIN_PROVIDER_CONFIG_FILE).toBe(newPath);
         return { models: [], modes: [] };
@@ -178,6 +180,63 @@ describe("createZCodeProvider", () => {
     } finally {
       await connection.close();
     }
+  });
+
+  it("removes the pinned built-in configuration once the connection is closed", async () => {
+    const { transport } = createFakeZCodeTransport();
+    let disposals = 0;
+    const provider = createZCodeProvider({
+      selectBuiltinConfig: () => ({ path: "/fixture/bundled.json", revision: 47 }),
+      pinBuiltinConfig: (launch) => ({
+        launch,
+        dispose: () => {
+          disposals += 1;
+        },
+      }),
+      createTransport: () => transport,
+      prepareTransport: async () => {},
+      resolveCatalog: () => ({ models: [], modes: [] }),
+    });
+    const launch = { command: "/fixture/zcode", args: [], env: {} };
+
+    const connection = await provider.connect({ versions: [1], capabilities: [], launch });
+    expect(disposals).toBe(0);
+
+    await connection.close();
+    await connection.close();
+
+    expect(disposals).toBe(1);
+  });
+
+  it("removes the pinned built-in configuration when preparing the transport fails", async () => {
+    const { transport, isClosed } = createFakeZCodeTransport();
+    const failure = new Error("ZCode did not accept the account configuration");
+    let disposals = 0;
+    const provider = createZCodeProvider({
+      selectBuiltinConfig: () => ({ path: "/fixture/bundled.json", revision: 47 }),
+      pinBuiltinConfig: (launch) => ({
+        launch,
+        dispose: () => {
+          disposals += 1;
+        },
+      }),
+      createTransport: () => transport,
+      prepareTransport: async () => {
+        throw failure;
+      },
+      resolveCatalog: () => ({ models: [], modes: [] }),
+    });
+
+    await expect(
+      provider.connect({
+        versions: [1],
+        capabilities: [],
+        launch: { command: "/fixture/zcode", args: [], env: {} },
+      }),
+    ).rejects.toBe(failure);
+
+    expect(isClosed()).toBe(true);
+    expect(disposals).toBe(1);
   });
 
   it("rejects connect when protocol version 1 is not offered", async () => {
@@ -230,6 +289,7 @@ describe("createZCodeProvider", () => {
     const provider = createZCodeProvider({
       createTransport: () => fake.transport,
       prepareTransport: async () => {},
+      pinBuiltinConfig: keepBuiltinConfigInPlace,
       resolveCatalog: () => ({ models: [], modes: [] }),
     });
     const connection = await provider.connect({
@@ -313,6 +373,7 @@ describe("createZCodeProvider", () => {
     const provider = createZCodeProvider({
       createTransport: () => fake.transport,
       prepareTransport: async () => {},
+      pinBuiltinConfig: keepBuiltinConfigInPlace,
       resolveCatalog: () => ({ models: [], modes: [] }),
     });
     const connection = await provider.connect({
@@ -559,6 +620,7 @@ describe("createZCodeProvider", () => {
     const provider = createZCodeProvider({
       createTransport: () => fake.transport,
       prepareTransport: async () => {},
+      pinBuiltinConfig: keepBuiltinConfigInPlace,
       resolveCatalog: () => ({ models: [], modes: [] }),
     });
     const connection = await provider.connect({
@@ -879,6 +941,7 @@ describe("createZCodeProvider", () => {
     const provider = createZCodeProvider({
       createTransport: () => fake.transport,
       prepareTransport: async () => {},
+      pinBuiltinConfig: keepBuiltinConfigInPlace,
       resolveCatalog: () => ({
         models: [
           {
@@ -1174,6 +1237,7 @@ describe("createZCodeProvider", () => {
     const provider = createZCodeProvider({
       createTransport: () => fake.transport,
       prepareTransport: async () => {},
+      pinBuiltinConfig: keepBuiltinConfigInPlace,
       resolveCatalog: () => ({
         models: [
           {
@@ -1273,6 +1337,7 @@ describe("createZCodeProvider", () => {
     const provider = createZCodeProvider({
       createTransport: () => fake.transport,
       prepareTransport: async () => {},
+      pinBuiltinConfig: keepBuiltinConfigInPlace,
       resolveCatalog: () => ({
         models: [{ id: "glm-5", label: "glm-5", isDefault: true }],
         modes: [
@@ -1369,6 +1434,7 @@ describe("createZCodeProvider", () => {
     const provider = createZCodeProvider({
       createTransport: () => fake.transport,
       prepareTransport: async () => {},
+      pinBuiltinConfig: keepBuiltinConfigInPlace,
       resolveCatalog: () => catalog,
     });
 
@@ -1535,6 +1601,7 @@ describe("createZCodeProvider", () => {
     const provider = createZCodeProvider({
       createTransport: () => fake.transport,
       prepareTransport: async () => {},
+      pinBuiltinConfig: keepBuiltinConfigInPlace,
       resolveCatalog: () => ({ models: [], modes: DEFAULT_ZCODE_MODES }),
       loadMcpConfig: (cwd) => {
         loadedFor.push(cwd);
@@ -1597,6 +1664,7 @@ describe("createZCodeProvider", () => {
     const provider = createZCodeProvider({
       createTransport: () => fake.transport,
       prepareTransport: async () => {},
+      pinBuiltinConfig: keepBuiltinConfigInPlace,
       resolveCatalog: () => ({ models: [], modes: DEFAULT_ZCODE_MODES }),
     });
     const connection = await provider.connect({
@@ -1639,6 +1707,7 @@ describe("createZCodeProvider", () => {
     const provider = createZCodeProvider({
       createTransport: () => fake.transport,
       prepareTransport: async () => {},
+      pinBuiltinConfig: keepBuiltinConfigInPlace,
       resolveCatalog: () => ({ models: [], modes: DEFAULT_ZCODE_MODES }),
     });
     const connection = await provider.connect({

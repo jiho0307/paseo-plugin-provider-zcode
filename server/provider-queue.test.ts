@@ -6,6 +6,7 @@ import {
   createFakeZCodeTransport,
   DEFAULT_SESSION_CONFIG,
   flushMicrotasks,
+  keepBuiltinConfigInPlace,
   openConfiguredSession,
   settingsFrame,
   snapshotFrame,
@@ -155,6 +156,7 @@ describe("ZCode provider queue", () => {
     const provider = createZCodeProvider({
       createTransport: () => fake.transport,
       prepareTransport: async () => {},
+      pinBuiltinConfig: keepBuiltinConfigInPlace,
       resolveCatalog: () => ({ models: [], modes: [] }),
       queuedInputs: () => ({
         async list() {

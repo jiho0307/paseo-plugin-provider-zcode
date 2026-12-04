@@ -56,6 +56,7 @@ export class MissingProviderLaunchError extends Error {
 
 export interface ZCodeProviderDependencies {
   selectBuiltinConfig?: typeof resolveBuiltinConfig;
+  pinBuiltinConfig?: typeof pinBuiltinConfig;
   accessBuiltinConfig?(path: string, mode: number): Promise<void>;
   runVersionCommand?: typeof execCommand;
   createTransport?(launch: ProviderLaunch): ZCodeTransport;
@@ -68,6 +69,7 @@ export interface ZCodeProviderDependencies {
 
 export function createZCodeProvider(deps: ZCodeProviderDependencies = {}): ProviderRegistration {
   const selectBuiltinConfig = deps.selectBuiltinConfig ?? resolveBuiltinConfig;
+  const pin = deps.pinBuiltinConfig ?? pinBuiltinConfig;
   const accessBuiltinConfig = deps.accessBuiltinConfig ?? access;
   const runVersionCommand = deps.runVersionCommand ?? execCommand;
   const createTransport = deps.createTransport ?? defaultCreateTransport;
@@ -137,7 +139,7 @@ export function createZCodeProvider(deps: ZCodeProviderDependencies = {}): Provi
         request.capabilities,
         SUPPORTED_CAPABILITIES,
       );
-      const pinned = pinBuiltinConfig(launch, selectBuiltinConfig(launch));
+      const pinned = pin(launch, selectBuiltinConfig(launch));
       let transport: ZCodeTransport | undefined;
       try {
         transport = createTransport(pinned.launch);

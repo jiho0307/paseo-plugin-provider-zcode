@@ -1,6 +1,11 @@
-import type { ProviderEvent, ProviderSessionConfig } from "@getpaseo/plugin/server/provider";
+import type {
+  ProviderEvent,
+  ProviderLaunch,
+  ProviderSessionConfig,
+} from "@getpaseo/plugin/server/provider";
+import type { resolveBuiltinConfig } from "./builtin-config";
 import { z } from "zod";
-import { DEFAULT_ZCODE_COMMAND } from "./launch";
+import { DEFAULT_ZCODE_COMMAND, withBuiltinProviderConfigEnv } from "./launch";
 import { createZCodeProvider } from "./provider";
 import { createBackgroundWork } from "./session/background-work";
 import type { ZCodeNotification, ZCodeServerRequest } from "./transport/protocol";
@@ -252,6 +257,14 @@ export function settingsFrame(seq: number, ...deltas: unknown[]): ZCodeNotificat
   };
 }
 
+/** Answers connect() as pinBuiltinConfig does when there is no cache to pin, so no file is written. */
+export function keepBuiltinConfigInPlace(
+  launch: ProviderLaunch,
+  config: ReturnType<typeof resolveBuiltinConfig>,
+) {
+  return { launch: withBuiltinProviderConfigEnv(launch, config.path), dispose() {} };
+}
+
 export async function openConfiguredSession(config: ProviderSessionConfig, resume = false) {
   const fake = createFakeZCodeTransport(snapshotFrame(1, "draft", "running"));
   const backgroundWork = createBackgroundWork();
@@ -259,6 +272,7 @@ export async function openConfiguredSession(config: ProviderSessionConfig, resum
     backgroundWork,
     createTransport: () => fake.transport,
     prepareTransport: async () => {},
+    pinBuiltinConfig: keepBuiltinConfigInPlace,
     resolveCatalog: () => ({ models: [], modes: [] }),
   });
   const connection = await provider.connect({
@@ -292,6 +306,7 @@ export async function openImageSession() {
   const provider = createZCodeProvider({
     createTransport: () => fake.transport,
     prepareTransport: async () => {},
+    pinBuiltinConfig: keepBuiltinConfigInPlace,
     resolveCatalog: () => ({ models: [], modes: [] }),
   });
   const connection = await provider.connect({
