@@ -10,7 +10,7 @@ import { describe, expect, it } from "vitest";
 import { z } from "zod";
 import { attachHostReverseRpcResponders } from "../auth/runtime-headers";
 import { buildAccountProviderConfig, readBuiltinProviderConfigFile } from "../auth/provider-config";
-import { DEFAULT_ZCODE_COMMAND } from "../launch";
+import { DEFAULT_ZCODE_COMMAND, personalProviderConfigFilePath } from "../launch";
 import { createZCodeProvider } from "../provider";
 import { spawnZCodeProcessChannel, type ProcessChannel } from "./process-channel";
 import { createStdioTransport } from "./stdio";
@@ -531,8 +531,14 @@ async function startSession(root: string): Promise<{
       args: DEFAULT_ZCODE_COMMAND.slice(1),
       env: {
         ...process.env,
-        ZCODE_BUILTIN_PROVIDER_CONFIG_FILE:
-          process.env.ZCODE_BUILTIN_PROVIDER_CONFIG_FILE ?? DEFAULT_BUILTIN_PROVIDER_CONFIG_FILE,
+        // ZCode applies an account configuration only when it names the built-in revision app-server
+        // loaded. That revision comes from the given path only when a personal path is given too.
+        // An agent's shell exports the plugin's pinned copy, so both paths are the test's own: the
+        // file the account configuration above is built from, and one beside the session data.
+        ZCODE_BUILTIN_PROVIDER_CONFIG_FILE: DEFAULT_BUILTIN_PROVIDER_CONFIG_FILE,
+        ZCODE_PERSONAL_PROVIDER_CONFIG_FILE: personalProviderConfigFilePath({
+          ZCODE_DATA_BASE_DIR: dataDir,
+        }),
         // Keeps what ZCode writes during the test, and nothing of the user's, in a directory the
         // test deletes. ZCODE_DATA_BASE_DIR moves the v2 configuration only. Sessions go to the
         // database ZCODE_SESSION_DB_PATH names, which is ~/.zcode/cli/db/db.sqlite by default.
