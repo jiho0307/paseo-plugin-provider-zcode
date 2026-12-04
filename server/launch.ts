@@ -10,6 +10,7 @@ import {
 import { createDefaultFetchJson, createProjectTokenResolver } from "./auth/project-token";
 import { buildAccountProviderConfig, readBuiltinProviderConfigFile } from "./auth/provider-config";
 import { attachHostReverseRpcResponders } from "./auth/runtime-headers";
+import { forwardStderrLines } from "./transport/stderr";
 import {
   createStdioTransport,
   spawnZCodeProcessChannel,
@@ -53,7 +54,11 @@ export function builtinProviderConfigPath(launch: ProviderLaunch): string {
 
 export function defaultCreateTransport(launch: ProviderLaunch): ZCodeTransport {
   const effectiveLaunch = withBuiltinProviderConfigEnv(launch);
-  return createStdioTransport(spawnZCodeProcessChannel(effectiveLaunch));
+  const transport = createStdioTransport(spawnZCodeProcessChannel(effectiveLaunch));
+  forwardStderrLines(transport, (line) => {
+    console.error(`[zcode] ${line}`);
+  });
+  return transport;
 }
 
 export async function defaultPrepareTransport(
