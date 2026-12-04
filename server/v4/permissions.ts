@@ -60,6 +60,7 @@ const mcpElicitationPayloadSchema = z.object({
   kind: z.literal("userInput"),
   toolName: z.literal(MCP_ELICITATION_TOOL_NAME),
   toolCallId: z.string().optional(),
+  prompt: z.string(),
   schema: z.object({
     interaction: z.literal("mcp_elicitation"),
     serverName: z.string().optional(),
@@ -129,6 +130,20 @@ function mapPlanApprovalInteraction(
   };
 }
 
+// Paseo's question card keys answers by header, so questions that share one would overwrite
+// each other's answer. ZCode only requires question texts to be unique.
+function uniqueHeaders(headers: readonly string[]): string[] {
+  const used = new Set<string>();
+  return headers.map((header) => {
+    let candidate = header;
+    for (let suffix = 2; used.has(candidate); suffix += 1) {
+      candidate = `${header} (${suffix})`;
+    }
+    used.add(candidate);
+    return candidate;
+  });
+}
+
 function mapQuestionInteraction(
   interaction: z.infer<typeof pendingInteractionSchema>,
 ): ProviderPermissionRequest | null {
@@ -137,15 +152,16 @@ function mapQuestionInteraction(
     return null;
   }
 
+  const headers = uniqueHeaders(parsed.data.questions.map(({ header }) => header));
   return {
     id: interaction.interactionId,
     name: parsed.data.toolName,
     kind: "question",
     title: "Question",
     input: {
-      questions: parsed.data.questions.map((question) => ({
+      questions: parsed.data.questions.map((question, index) => ({
         question: question.question,
-        header: question.header,
+        header: headers[index],
         options: question.options.map((option) => ({
           label: option.label,
           ...(option.description !== undefined ? { description: option.description } : {}),
@@ -168,17 +184,24 @@ function mapMcpElicitationInteraction(
     return null;
   }
 
-  const { serverName } = parsed.data.schema;
+  const { prompt, schema } = parsed.data;
+  const headers = uniqueHeaders(parsed.data.questions.map(({ header }) => header));
   return {
     id: interaction.interactionId,
     name: parsed.data.toolName,
     kind: "question",
     title: "Question",
-    ...(serverName ? { description: `Requested by the ${serverName} MCP server.` } : {}),
+    ...(schema.serverName
+      ? { description: `Requested by the ${schema.serverName} MCP server.` }
+      : {}),
     input: {
-      questions: parsed.data.questions.map((question) => ({
-        question: question.question,
-        header: question.header,
+      questions: parsed.data.questions.map((question, index) => ({
+        // ZCode uses a field's description as the whole question, dropping the server's message,
+        // and Paseo's question card shows only the question text.
+        question: question.question.startsWith(prompt)
+          ? question.question
+          : `${prompt}\n\n${question.question}`,
+        header: headers[index],
         // Option values are kept because ZCode converts the answer by value, not by label.
         options: question.options
           .filter((option) => option.value !== MCP_ELICITATION_FREE_TEXT_OPTION)

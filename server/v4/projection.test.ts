@@ -1276,7 +1276,7 @@ describe("createV4SessionProjection", () => {
                 allowOther: false,
               },
               {
-                question: "How many replicas?",
+                question: "Pick a deployment target\n\nHow many replicas?",
                 header: "Replicas",
                 options: [],
                 multiSelect: false,
@@ -1285,6 +1285,75 @@ describe("createV4SessionProjection", () => {
             ],
           },
           metadata: { toolCallId: "tc-mcp" },
+        },
+      },
+    ]);
+  });
+
+  it("gives questions that share a header distinct headers for Paseo", () => {
+    const projection = createV4SessionProjection("paseo-sess-h");
+    const question = (text: string, header: string) => ({ question: text, header, options: [] });
+    const events = projection.applyWireFrame(
+      completeFrame("sub-1", 0, 1, {
+        kind: "snapshot",
+        snapshot: {
+          protocolVersion: 1,
+          sessionId: "z-sess-h",
+          logEpoch: "epoch-1",
+          seq: 1,
+          revision: 1,
+          control: { phase: "completedSuccess" },
+          pendingInteractions: [
+            {
+              interactionId: "int-dup",
+              kind: "userInput",
+              payload: {
+                kind: "userInput",
+                prompt: "AskUserQuestion pauses execution to collect answers from the user",
+                freeText: true,
+                toolName: "AskUserQuestion",
+                schema: { toolName: "AskUserQuestion" },
+                questions: [
+                  question("Frontend framework?", "Framework"),
+                  question("Backend framework?", "Framework"),
+                  question("Test framework?", "Framework (2)"),
+                ],
+              },
+            },
+          ],
+          rows: { window: [] },
+        },
+      }),
+    );
+
+    expect(events).toEqual([
+      {
+        type: "session.permission",
+        sessionId: "paseo-sess-h",
+        request: {
+          id: "int-dup",
+          name: "AskUserQuestion",
+          kind: "question",
+          title: "Question",
+          input: {
+            questions: [
+              {
+                ...question("Frontend framework?", "Framework"),
+                multiSelect: false,
+                allowOther: true,
+              },
+              {
+                ...question("Backend framework?", "Framework (2)"),
+                multiSelect: false,
+                allowOther: true,
+              },
+              {
+                ...question("Test framework?", "Framework (2) (2)"),
+                multiSelect: false,
+                allowOther: true,
+              },
+            ],
+          },
         },
       },
     ]);

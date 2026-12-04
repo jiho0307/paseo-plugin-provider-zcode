@@ -97,6 +97,33 @@ describe("mapPermissionResponseToV4Answer", () => {
     ).toEqual({ interactionId: "int-ask", answer: { action: "decline" } });
   });
 
+  it("keeps answers apart for questions whose headers were made distinct", () => {
+    const request = {
+      id: "int-dup",
+      name: "AskUserQuestion",
+      kind: "question" as const,
+      input: {
+        questions: [
+          { question: "Frontend framework?", header: "Framework", options: [] },
+          { question: "Backend framework?", header: "Framework (2)", options: [] },
+        ],
+      },
+    };
+
+    expect(
+      mapPermissionResponseToV4Answer("int-dup", request, {
+        behavior: "allow",
+        updatedInput: { answers: { Framework: "React", "Framework (2)": "Django" } },
+      }),
+    ).toEqual({
+      interactionId: "int-dup",
+      answer: {
+        action: "accept",
+        content: { answers: { "Frontend framework?": "React", "Backend framework?": "Django" } },
+      },
+    });
+  });
+
   it("answers MCP elicitations with option values in question order", () => {
     const request = {
       id: "mcp-elicit-1",
