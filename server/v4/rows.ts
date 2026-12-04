@@ -18,6 +18,10 @@ const userInputRowSchema = z.object({
 const turnHeaderRowSchema = z.object({
   rowId: z.number(),
   kind: z.literal("turnHeader"),
+  origin: z.string().optional(),
+  originMeta: z
+    .object({ backgroundSource: z.string(), workId: z.string(), title: z.string() })
+    .optional(),
   state: z.string(),
   sourceCommandId: z.string().optional(),
   startedAt: z.number().optional(),

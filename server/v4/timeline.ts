@@ -236,6 +236,28 @@ export function rowToTimelineItem(
     return mapToolCallRow(row, id);
   }
 
+  // ZCode starts a model-only turn when background work reports back (a finished command or
+  // agent, a stall reminder, workflow progress) and titles it; without a marker the model's
+  // reply looks unprompted.
+  if (row.kind === "turnHeader" && "state" in row) {
+    if (row.origin !== "backgroundResult" || !row.originMeta) {
+      return null;
+    }
+    return {
+      id,
+      type: "tool_call",
+      callId: `zcode-background-result-${row.rowId}`,
+      name: "background_result",
+      status: "completed",
+      error: null,
+      detail: { type: "plain_text", label: row.originMeta.title, icon: "wrench" },
+      metadata: {
+        backgroundSource: row.originMeta.backgroundSource,
+        workId: row.originMeta.workId,
+      },
+    };
+  }
+
   if (row.kind === "subagent" && "subagentType" in row) {
     return mapSubagentRow(row, id);
   }

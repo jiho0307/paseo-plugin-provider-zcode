@@ -38,6 +38,34 @@ describe("rowToTimelineItem", () => {
     });
   });
 
+  it("marks turns that ZCode starts for background results", () => {
+    const header = conversationRowSchema.parse({
+      rowId: 30,
+      kind: "turnHeader",
+      origin: "backgroundResult",
+      originMeta: { backgroundSource: "bash", workId: "exec_1", title: "Sleep then echo" },
+      state: "running",
+    });
+    const userTurn = conversationRowSchema.parse({
+      rowId: 31,
+      kind: "turnHeader",
+      origin: "userInput",
+      state: "running",
+    });
+
+    expect(rowToTimelineItem(header)).toEqual({
+      id: "zcode-row-30",
+      type: "tool_call",
+      callId: "zcode-background-result-30",
+      name: "background_result",
+      status: "completed",
+      error: null,
+      detail: { type: "plain_text", label: "Sleep then echo", icon: "wrench" },
+      metadata: { backgroundSource: "bash", workId: "exec_1" },
+    });
+    expect(rowToTimelineItem(userTurn)).toBeNull();
+  });
+
   it("projects ExitPlanMode tool calls into plan tool_call items with approval outcome", () => {
     const pending = conversationRowSchema.parse({
       rowId: 30,
