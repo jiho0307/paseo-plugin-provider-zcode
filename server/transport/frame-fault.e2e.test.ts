@@ -499,9 +499,11 @@ async function startSession(root: string): Promise<{
         ...process.env,
         ZCODE_BUILTIN_PROVIDER_CONFIG_FILE:
           process.env.ZCODE_BUILTIN_PROVIDER_CONFIG_FILE ?? DEFAULT_BUILTIN_PROVIDER_CONFIG_FILE,
-        // Keeps the test's ZCode sessions, and nothing of the user's, in a directory the test
-        // deletes.
+        // Keeps what ZCode writes during the test, and nothing of the user's, in a directory the
+        // test deletes. ZCODE_DATA_BASE_DIR moves the v2 configuration only. Sessions go to the
+        // database ZCODE_SESSION_DB_PATH names, which is ~/.zcode/cli/db/db.sqlite by default.
         ZCODE_DATA_BASE_DIR: dataDir,
+        ZCODE_SESSION_DB_PATH: join(dataDir, "cli-db.sqlite"),
       },
     },
   });
