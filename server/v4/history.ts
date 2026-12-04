@@ -7,10 +7,13 @@ import {
   mergeSubagentDescriptor,
   type V4SubagentDescriptor,
 } from "./subagents";
+import { createProjectionRows } from "./projection-rows";
+import { isSubagentToolName } from "./tool-calls";
 import { rowToTimelineItem } from "./timeline";
 
 export interface OlderHistoryResult {
   items: ProviderTimelineItem[];
+  rowProjection: ReturnType<typeof createProjectionRows>;
   subagents: V4SubagentDescriptor[];
 }
 
@@ -80,10 +83,16 @@ export async function readOlderHistory(
     }
   }
 
+  const projection = createProjectionRows(options?.isSubsession ?? false);
+  projection.replace(orderedRows, false);
   const items: ProviderTimelineItem[] = [];
   const subagents = new Map<string, V4SubagentDescriptor>();
   for (const row of orderedRows) {
-    const item = rowToTimelineItem(row, options);
+    const item =
+      (row.kind === "subagent" && "subagentType" in row) ||
+      (row.kind === "toolCall" && "toolCallId" in row && isSubagentToolName(row.toolName))
+        ? projection.projectSubagentCall(row, null)
+        : rowToTimelineItem(row, options);
     if (item) {
       items.push(item);
     }
@@ -103,6 +112,7 @@ export async function readOlderHistory(
 
   return {
     items,
+    rowProjection: projection,
     subagents: Array.from(subagents.values()),
   };
 }

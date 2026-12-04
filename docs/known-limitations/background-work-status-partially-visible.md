@@ -31,5 +31,10 @@ panel and lets the user stop them there. Built-in providers fill the panel with
 plugin shows running ZCode tasks in a separate Background work pill above the
 composer. Open the pill to see the task titles and stop cancellable tasks.
 
+Paseo renders the pill and the popover or compact-layout sheet through
+`addComposerPill`. The plugin renders the task rows and stop buttons inside
+that surface. Paseo 0.19.1's public plugin SDK does not expose the built-in
+Background work row component for reuse.
+
 Revisit when the plugin SDK lets a provider list and stop its background work.
 See [8. Background work pill](../decisions/0008-background-work-pill.md).

@@ -430,11 +430,11 @@ describe("createV4SessionProjection", () => {
         type: "timeline.item",
         sessionId: "paseo-sess-7",
         item: {
-          id: "zcode-row-2",
+          id: "zcode-row-1",
           type: "tool_call",
           callId: "tc-agent-1",
           name: "Agent",
-          status: "completed",
+          status: "running",
           error: null,
           detail: {
             type: "sub_agent",
@@ -443,12 +443,7 @@ describe("createV4SessionProjection", () => {
             childSessionId: "z-child-1",
             log: "Found 9 V4 row kinds",
           },
-          metadata: {
-            zcodeStatus: "success",
-            backgrounded: true,
-            workId: "work-1",
-            zcodeChildSessionId: "z-child-1",
-          },
+          metadata: { zcodeStatus: "running", zcodeChildSessionId: "z-child-1" },
         },
       },
       {
@@ -472,6 +467,47 @@ describe("createV4SessionProjection", () => {
         },
       },
     ]);
+
+    expect(
+      projection
+        .applyWireFrame(
+          completeFrame("sub-1", 2, 3, {
+            kind: "deltas",
+            deltas: [
+              { op: "state.updated", patch: { control: { phase: "completedSuccess" } } },
+              {
+                op: "row.appended",
+                row: {
+                  rowId: 3,
+                  kind: "turnHeader",
+                  origin: "backgroundResult",
+                  originMeta: {
+                    backgroundSource: "agent",
+                    workId: "work-1",
+                    title: "Inspect V4 rows",
+                  },
+                  state: "running",
+                  sourceCommandId: "background-turn",
+                },
+              },
+              { op: "state.updated", patch: { control: { phase: "running" } } },
+              {
+                op: "row.upserted",
+                row: {
+                  rowId: 2,
+                  kind: "subagent",
+                  parentToolCallId: "tc-agent-1",
+                  subagentType: "Explore",
+                  status: "success",
+                  summaryText: "Found 9 V4 row kinds",
+                  childSessionId: "z-child-1",
+                },
+              },
+            ],
+          }),
+        )
+        .map((event) => (event.type === "timeline.item" ? event.item.id : event.type)),
+    ).toEqual(["session.turn", "session.turn", "zcode-row-3"]);
 
     const standaloneFailed = conversationRowSchema.parse({
       rowId: 9,

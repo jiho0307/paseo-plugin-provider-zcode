@@ -104,6 +104,7 @@ export function createV4SessionProjection(
   replayInitialSnapshot = true,
   reportSessionMetrics = false,
   isSubsession = false,
+  rowProjection = createProjectionRows(isSubsession),
 ): V4SessionProjection {
   let isInitialSnapshot = true;
   let hasAppliedSnapshot = false;
@@ -138,7 +139,6 @@ export function createV4SessionProjection(
     };
   }
 
-  const rowProjection = createProjectionRows(isSubsession);
   const { rows } = rowProjection;
   const pendingPermissions = new Map<string, ProviderPermissionRequest>();
   const subagents = new Map<string, V4SubagentDescriptor>();
@@ -492,7 +492,7 @@ export function createV4SessionProjection(
           }
           const item = isTurnHeader(row)
             ? rowProjection.projectBackgroundResult(row)
-            : rowProjection.projectRow(row);
+            : rowProjection.projectRow(row, activeTurnId);
           if (item) {
             events.push({ type: "timeline.item", sessionId: paseoSessionId, item });
           }
@@ -519,7 +519,7 @@ export function createV4SessionProjection(
       if ((delta.op === "row.appended" || delta.op === "row.upserted") && "row" in delta) {
         rowProjection.set(delta.row);
         recordSubagentRow(delta.row, false);
-        const item = rowProjection.projectRow(delta.row);
+        const item = rowProjection.projectRow(delta.row, activeTurnId);
         if (item) {
           events.push({ type: "timeline.item", sessionId: paseoSessionId, item });
         }

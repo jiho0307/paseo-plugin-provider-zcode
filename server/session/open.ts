@@ -201,8 +201,8 @@ export async function openSession(
     openingSubscriptionId = subscriptionId;
     const olderHistory = history
       ? await readOlderHistory(transport, zcodeSessionId, history.snapshot)
-      : { items: [], subagents: [] };
-    const olderItems = olderHistory.items;
+      : null;
+    const olderItems = olderHistory?.items ?? [];
 
     const agentId = input.config.env.PASEO_AGENT_ID;
     const queue =
@@ -218,6 +218,8 @@ export async function openSession(
         input.sessionId,
         input.history === "replay",
         capabilities.includes("session.metrics"),
+        false,
+        olderHistory?.rowProjection,
       ),
       frameRecovery: createFrameRecovery(),
       childSessionIds: new Set(),
@@ -288,7 +290,7 @@ export async function openSession(
     openingTopic = undefined;
     if (replayHistory) {
       const descriptors = mergeSubagentDescriptors([
-        olderHistory.subagents,
+        olderHistory?.subagents ?? [],
         session.projection.getSubagents(),
       ]);
       await hydrateSubsessions(session, descriptors, subsessionContext, { closeTerminal: true });

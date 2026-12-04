@@ -140,7 +140,13 @@ async function openSubsession(
       return;
     }
 
-    const childProjection = createV4SessionProjection(childId, true, false, true);
+    const childProjection = createV4SessionProjection(
+      childId,
+      true,
+      false,
+      true,
+      olderHistory.rowProjection,
+    );
     const childSession: ActiveSession = {
       paseoSessionId: childId,
       parentSessionId: parent.paseoSessionId,

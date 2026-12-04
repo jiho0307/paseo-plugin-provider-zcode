@@ -1,3 +1,4 @@
+import { isDeepStrictEqual } from "node:util";
 import type { ProviderTimelineItem } from "@getpaseo/plugin/server/provider";
 import type { V4Row, V4SubagentRow, V4ToolCallRow, V4TurnHeaderRow } from "./rows";
 import { extractCompactMarker, mapCompactMarker, rowToTimelineItem } from "./timeline";
@@ -12,10 +13,17 @@ export function createProjectionRows(isSubsession: boolean) {
   const compactionState = new Map<number, "loading" | "completed">();
   const emittedNotifications = new Map<number, string>();
   const emittedBackgroundResults = new Set<number>();
+  const subagentCalls = new Map<
+    string,
+    { turnId: string | null; rowId: number; item: ProviderTimelineItem }
+  >();
 
   function replace(window: readonly V4Row[], epochChanged: boolean): ReadonlyMap<number, V4Row> {
     const previousRows = new Map(rows);
-    if (epochChanged) emittedBackgroundResults.clear();
+    if (epochChanged) {
+      emittedBackgroundResults.clear();
+      subagentCalls.clear();
+    }
     rows.clear();
     for (const row of window) {
       rows.set(row.rowId, row);
@@ -39,6 +47,9 @@ export function createProjectionRows(isSubsession: boolean) {
   }
 
   function removeFrom(fromRowId: number): void {
+    for (const [callId, call] of subagentCalls) {
+      if (call.rowId >= fromRowId) subagentCalls.delete(callId);
+    }
     for (const rowId of rows.keys()) {
       if (rowId >= fromRowId) {
         rows.delete(rowId);
@@ -105,21 +116,44 @@ export function createProjectionRows(isSubsession: boolean) {
     return item;
   }
 
-  function projectRow(row: V4Row): ProviderTimelineItem | null {
+  function projectSubagentCall(row: V4SubagentRow | V4ToolCallRow, turnId: string | null) {
+    const tool =
+      row.kind === "toolCall"
+        ? row
+        : row.parentToolCallId
+          ? findPairedToolCall(row.parentToolCallId)
+          : undefined;
+    const item =
+      tool && isSubagentToolName(tool.toolName)
+        ? mapToolCallRow(
+            tool,
+            `zcode-row-${tool.rowId}`,
+            row.kind === "subagent" ? row : findPairedSubagent(tool.toolCallId),
+          )
+        : row.kind === "subagent"
+          ? mapSubagentRow(row, `zcode-row-${row.rowId}`)
+          : null;
+    if (item?.type !== "tool_call") return null;
+
+    const previous = subagentCalls.get(item.callId);
+    // Paseo associates tool updates with the current turn and cannot update an earlier card.
+    if (previous && (previous.turnId !== turnId || isDeepStrictEqual(previous.item, item)))
+      return null;
+    subagentCalls.set(item.callId, { turnId, rowId: tool?.rowId ?? row.rowId, item });
+    return item;
+  }
+
+  function projectRow(row: V4Row, turnId: string | null = null): ProviderTimelineItem | null {
     // ZCode appends the header before it reports the running phase. Paseo needs
     // the turn-start event first so it can attach the result card to that turn.
     if (isTurnHeader(row)) return null;
     const id = `zcode-row-${row.rowId}`;
 
-    if (row.kind === "subagent" && "subagentType" in row) {
-      const pairedToolCall = row.parentToolCallId
-        ? findPairedToolCall(row.parentToolCallId)
-        : undefined;
-      return mapSubagentRow(row, id, pairedToolCall);
-    }
-
-    if (row.kind === "toolCall" && "toolCallId" in row && isSubagentToolName(row.toolName)) {
-      return mapToolCallRow(row, id, findPairedSubagent(row.toolCallId));
+    if (
+      (row.kind === "subagent" && "subagentType" in row) ||
+      (row.kind === "toolCall" && "toolCallId" in row && isSubagentToolName(row.toolName))
+    ) {
+      return projectSubagentCall(row, turnId);
     }
 
     const compactMarker = extractCompactMarker(row);
@@ -168,6 +202,7 @@ export function createProjectionRows(isSubsession: boolean) {
     append,
     findPairedToolCall,
     projectRow,
+    projectSubagentCall,
     projectBackgroundResult,
     set(row: V4Row) {
       rows.set(row.rowId, row);
