@@ -17,6 +17,7 @@ import { unsubscribeV4 } from "../v4/subscription";
 import { configureSession, syncZCodeConfig } from "./configuration";
 import { openSession } from "./open";
 import { sendPrompt, type ImageStaging } from "./prompt";
+import type { QueuedInputsFactory } from "./queued-inputs";
 import type { ActiveSession, SessionFrame } from "./state";
 import {
   closeDescendants,
@@ -58,6 +59,7 @@ export function createConnection(
   getCatalog: () => ProviderCatalog,
   loadMcpConfig: (cwd: string) => ZCodeMcpConfig,
   imageStaging: ImageStaging,
+  queuedInputs?: QueuedInputsFactory,
 ): ProviderConnection {
   const connectionId = `paseo-conn-${randomUUID()}`;
   const clientId = `paseo-client-${randomUUID()}`;
@@ -144,6 +146,14 @@ export function createConnection(
     }
     if (closed) {
       return;
+    }
+    if (event.type === "session.turn" && event.state === "started") {
+      void sessions
+        .get(event.sessionId)
+        ?.queuedInputs?.remove(event.turnId)
+        .catch((error) => {
+          console.warn("Failed to remove promoted ZCode queue marker", error);
+        });
     }
     if (event.type === "timeline.item" && event.item.type === "user_message") {
       const session = sessions.get(event.sessionId);
@@ -459,6 +469,7 @@ export function createConnection(
           sessionsByTopic,
           openingFrames,
           subsessionContext,
+          queuedInputs,
           emit,
         });
         return;

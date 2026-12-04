@@ -1,11 +1,13 @@
 import type { ProviderToolPolicy } from "@getpaseo/plugin/server/provider";
 import type { V4SessionConfig, V4SessionProjection } from "../v4/projection";
+import type { QueuedInputs } from "./queued-inputs";
 
 export interface ActiveSession {
   paseoSessionId: string;
   parentSessionId?: string;
   zcodeSessionId: string;
   workspacePath: string;
+  queuedInputs?: QueuedInputs;
   slashMentions?: ReadonlyMap<string, string>;
   topic: string;
   subscriptionId: string;

@@ -298,13 +298,17 @@ export async function sendPrompt(
     );
 
     const accepted = ack.status === "accepted" || ack.status === "duplicate";
-    if (
-      accepted &&
-      steeredTurnId &&
-      attachments.length > 0 &&
-      ack.result?.type === "inputAccepted" &&
-      ack.result.delivery === "queue"
-    ) {
+    const queued =
+      accepted && ack.result?.type === "inputAccepted" && ack.result.delivery === "queue";
+    if (queued && session.queuedInputs) {
+      try {
+        await session.queuedInputs.record(turnId);
+      } catch (error) {
+        // The input was already accepted. Returning failure can cause Paseo to send it twice.
+        console.warn("Failed to record queued ZCode input", error);
+      }
+    }
+    if (queued && steeredTurnId && attachments.length > 0) {
       emit({
         type: "session.notice",
         sessionId: input.sessionId,

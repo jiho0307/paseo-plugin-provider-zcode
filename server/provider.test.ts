@@ -23,6 +23,7 @@ function createFakeZCodeTransport(initialFrame?: ZCodeNotification) {
   let closed = false;
   let permissionAck: unknown = { status: "accepted" };
   let promptAck: unknown = { status: "accepted", commandId: "cmd-next" };
+  let commandQuery: unknown = { results: [] };
 
   const transport: ZCodeTransport = {
     async request(
@@ -50,6 +51,8 @@ function createFakeZCodeTransport(initialFrame?: ZCodeNotification) {
         } else {
           result = { status: "accepted", commandId: "cmd-next" };
         }
+      } else if (method === "v4/commands/query") {
+        result = commandQuery;
       } else if (method === "v4/conversation/rowsRange") {
         result = {
           rows: [{ kind: "userInput", rowId: 1, text: "Older message" }],
@@ -136,6 +139,9 @@ function createFakeZCodeTransport(initialFrame?: ZCodeNotification) {
     emitNotification,
     setPromptAck(ack: unknown) {
       promptAck = ack;
+    },
+    setCommandQuery(result: unknown) {
+      commandQuery = result;
     },
     setPermissionAck(ack: unknown) {
       permissionAck = ack;
@@ -1228,6 +1234,112 @@ describe("createZCodeProvider", () => {
     await flushMicrotasks();
     expect(removed).toEqual(["/staged/image-1.png"]);
     await connection.close();
+  });
+
+  it("reports confirmed queue loss once when a ZCode session reopens", async () => {
+    const ids = new Set<string>();
+    const warnings: string[] = [];
+    let fake = createFakeZCodeTransport();
+    const provider = createZCodeProvider({
+      createTransport: () => fake.transport,
+      prepareTransport: async () => {},
+      resolveCatalog: () => ({ models: [], modes: [] }),
+      queuedInputs: () => ({
+        async list() {
+          return [...ids];
+        },
+        async record(id: string) {
+          ids.add(id);
+        },
+        async remove(id: string) {
+          ids.delete(id);
+        },
+        async warn(id: string) {
+          warnings.push(id);
+        },
+      }),
+    });
+    const connect = () =>
+      provider.connect({
+        versions: [1],
+        capabilities: ["prompt.message", "session.persistence"],
+        launch: { command: DEFAULT_ZCODE_COMMAND[0], args: [], env: {} },
+      });
+    const open: Extract<ProviderInput, { type: "session.open" }> = {
+      type: "session.open",
+      requestId: "open",
+      sessionId: "paseo-1",
+      config: {
+        ...DEFAULT_SESSION_CONFIG,
+        env: { PASEO_AGENT_ID: "agent-1" },
+      },
+      history: "skip",
+    };
+    const connection = await connect();
+    await connection.send(open);
+    await flushMicrotasks();
+    fake.setPromptAck({ status: "accepted", result: { type: "inputAccepted", delivery: "queue" } });
+    for (const id of ["live", "promoted", "discarded", "cancelled", "unknown"]) {
+      await connection.send({
+        type: "session.prompt",
+        sessionId: open.sessionId,
+        prompt: {
+          clientMessageId: id,
+          delivery: "auto",
+          input: { type: "message", content: [{ type: "text", text: "queued input" }] },
+        },
+      });
+      await flushMicrotasks();
+    }
+    expect([...ids]).toEqual(["live", "promoted", "discarded", "cancelled", "unknown"]);
+    fake.emitNotification(snapshotFrame(1, "running", "running", "live"));
+    await flushMicrotasks();
+    expect([...ids]).toEqual(["promoted", "discarded", "cancelled", "unknown"]);
+    expect(warnings).toEqual([]);
+    await connection.close();
+
+    fake = createFakeZCodeTransport();
+    const key = (commandId: string) => ({ sessionId: "zcode-sess-1", commandId });
+    fake.setCommandQuery({
+      results: [
+        { key: key("promoted"), result: "unknown", turn: { turnId: "turn-1" } },
+        {
+          key: key("discarded"),
+          result: {
+            commandId: "discarded",
+            status: "failed",
+            reasonCode: "fault.command.inputDiscardedOnRestart",
+            result: { type: "inputDisposition", delivery: "queue" },
+          },
+        },
+        {
+          key: key("cancelled"),
+          result: {
+            commandId: "cancelled",
+            status: "failed",
+            reasonCode: "fault.command.inputCancelled",
+          },
+        },
+        { key: key("unknown"), result: "unknown" },
+      ],
+    });
+    const resumed = await connect();
+    await resumed.send({
+      ...open,
+      persistence: { version: 1, data: { zcodeSessionId: "zcode-sess-1" } },
+    });
+    await flushMicrotasks();
+
+    expect(fake.calls.filter(({ method }) => method === "v4/commands/query")).toEqual([
+      {
+        method: "v4/commands/query",
+        params: { commands: ["promoted", "discarded", "cancelled", "unknown"].map(key) },
+      },
+    ]);
+    expect(fake.calls.filter(({ method }) => method === "v4/command")).toEqual([]);
+    expect(warnings).toEqual(["discarded"]);
+    expect([...ids]).toEqual(["unknown"]);
+    await resumed.close();
   });
 
   it("renders text-based attachments into sendText payload text", async () => {

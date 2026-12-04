@@ -22,6 +22,7 @@ import {
   UnavailableZCodeModelError,
 } from "./configuration";
 import type { ActiveSession, SessionFrame } from "./state";
+import { reconcileQueuedInputs, type QueuedInputsFactory } from "./queued-inputs";
 import {
   hydrateSubsessions,
   mergeSubagentDescriptors,
@@ -82,6 +83,7 @@ interface OpenSessionContext {
   sessionsByTopic: Map<string, ActiveSession>;
   openingFrames: Map<string, SessionFrame[]>;
   subsessionContext: SubsessionContext;
+  queuedInputs?: QueuedInputsFactory;
   emit: (event: ProviderEvent) => void;
 }
 
@@ -98,6 +100,7 @@ export async function openSession(
     sessionsByTopic,
     openingFrames,
     subsessionContext,
+    queuedInputs,
     emit,
   }: OpenSessionContext,
 ): Promise<void> {
@@ -197,10 +200,14 @@ export async function openSession(
       : { items: [], subagents: [] };
     const olderItems = olderHistory.items;
 
+    const agentId = input.config.env.PASEO_AGENT_ID;
+    const queue =
+      input.config.persist && agentId ? queuedInputs?.(agentId, zcodeSessionId) : undefined;
     const session: ActiveSession = {
       paseoSessionId: input.sessionId,
       zcodeSessionId,
       workspacePath: input.config.cwd,
+      queuedInputs: queue,
       topic,
       subscriptionId,
       projection: createV4SessionProjection(
@@ -294,6 +301,12 @@ export async function openSession(
       type: "request.completed",
       requestId: input.requestId,
     });
+    if (queue && persistedSessionId) {
+      // Paseo registers the reloaded agent only after the provider completes session.open.
+      void reconcileQueuedInputs(transport, zcodeSessionId, queue).catch((error) => {
+        console.warn("Failed to reconcile queued ZCode inputs", error);
+      });
+    }
   } catch (error) {
     emit({
       type: "request.failed",

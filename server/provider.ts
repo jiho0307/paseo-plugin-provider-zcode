@@ -19,6 +19,7 @@ import {
 import { loadLocalZCodeMcpConfig, type ZCodeMcpConfig } from "./mcp-servers";
 import { createConnection } from "./session/connection";
 import { defaultImageStaging, type ImageStaging } from "./session/prompt";
+import type { QueuedInputsFactory } from "./session/queued-inputs";
 import type { ZCodeTransport } from "./transport/stdio";
 
 export const ZCODE_PROVIDER_ID = "zcode";
@@ -60,6 +61,7 @@ export interface ZCodeProviderDependencies {
   resolveCatalog?(launch: ProviderLaunch): ProviderCatalog;
   loadMcpConfig?(cwd: string, launch: ProviderLaunch): ZCodeMcpConfig;
   imageStaging?: ImageStaging;
+  queuedInputs?: QueuedInputsFactory;
 }
 
 export function createZCodeProvider(deps: ZCodeProviderDependencies = {}): ProviderRegistration {
@@ -138,6 +140,7 @@ export function createZCodeProvider(deps: ZCodeProviderDependencies = {}): Provi
         () => resolveCatalog(launch),
         (cwd) => loadMcpConfig(cwd, launch),
         imageStaging,
+        deps.queuedInputs,
       );
     },
   };

@@ -20,6 +20,7 @@
   "devDependencies": {
     "@getpaseo/plugin": "^0.19.0",
     "@types/node": "^22.18.0",
+    "@types/react": "^19.3.3",
     "oxfmt": "^0.81.0",
     "oxlint": "^1.96.0",
     "typescript": "^7.0.2",
