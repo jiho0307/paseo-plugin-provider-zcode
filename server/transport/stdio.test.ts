@@ -4,6 +4,7 @@ import { z } from "zod";
 import {
   createStdioTransport,
   type ProcessChannel,
+  ZCodeProtocolFrameError,
   ZCodeRpcError,
   ZCodeTransportClosedError,
 } from "./stdio";
@@ -173,5 +174,167 @@ describe("createStdioTransport", () => {
     await expect(pending).rejects.toBeInstanceOf(ZCodeTransportClosedError);
     expect(closeErrors).toHaveLength(1);
     expect(closeErrors[0]).toBeInstanceOf(ZCodeTransportClosedError);
+  });
+
+  it("ignores a line that is not JSON and keeps handling the lines after it", async () => {
+    const channel = new FakeProcessChannel();
+    const warnings: string[] = [];
+    const transport = createStdioTransport(channel, {
+      warn: (message) => warnings.push(message),
+    });
+    const notifications: Array<{ method: string; params?: unknown }> = [];
+    const closeErrors: Array<Error | undefined> = [];
+
+    transport.onNotification((notification) => {
+      notifications.push(notification);
+    });
+    transport.onClose((error) => {
+      closeErrors.push(error);
+    });
+    const broken = '{"method":"v4/conversation/frame","params":{"wireVersion":3';
+
+    const pending = transport.request("v4/command", { type: "sendText" });
+    channel.pushStdout(`${broken}\n`);
+    channel.pushStdout(
+      `${JSON.stringify({ method: "startup/storageState", params: { phase: "ready" } })}\n` +
+        `${JSON.stringify({ id: 1, result: { status: "accepted" } })}\n`,
+    );
+
+    await expect(pending).resolves.toEqual({ status: "accepted" });
+    expect(notifications).toEqual([{ method: "startup/storageState", params: { phase: "ready" } }]);
+    // The parser's own message quotes the line, so the warning reports only its length.
+    expect(warnings).toEqual([
+      `Ignoring a line from ZCode that is not JSON (${broken.length} characters)`,
+    ]);
+    expect(closeErrors).toEqual([]);
+    await transport.close();
+  });
+
+  it("ignores a line that is not a protocol message and keeps handling the lines after it", async () => {
+    const channel = new FakeProcessChannel();
+    const warnings: string[] = [];
+    const transport = createStdioTransport(channel, {
+      warn: (message) => warnings.push(message),
+    });
+    const closeErrors: Array<Error | undefined> = [];
+
+    transport.onClose((error) => {
+      closeErrors.push(error);
+    });
+
+    const pending = transport.request("v4/command", { type: "sendText" });
+    channel.pushStdout(
+      '{"method":"startup/storageState","params":{"phase":"ready"},"extra":true}\n',
+    );
+    channel.pushStdout(`${JSON.stringify({ id: 1, result: { status: "accepted" } })}\n`);
+
+    await expect(pending).resolves.toEqual({ status: "accepted" });
+    expect(warnings).toEqual([
+      'Ignoring a line from ZCode that is not a protocol message: Unrecognized key: "extra"',
+    ]);
+    expect(closeErrors).toEqual([]);
+    await transport.close();
+  });
+
+  it("fails the requests whose answers are not protocol messages instead of timing them out", async () => {
+    const channel = new FakeProcessChannel();
+    const warnings: string[] = [];
+    const transport = createStdioTransport(channel, {
+      warn: (message) => warnings.push(message),
+    });
+    const closeErrors: Array<Error | undefined> = [];
+
+    transport.onClose((error) => {
+      closeErrors.push(error);
+    });
+
+    // Long enough that only the invalid answers, not time, can settle these requests.
+    const answered = transport.request("v4/command", { type: "sendText" }, { timeoutMs: 60_000 });
+    const refused = transport.request("v4/conversation/resync", {}, { timeoutMs: 60_000 });
+    channel.pushStdout('{"id":1,"result":{"status":"accepted"},"extra":true}\n');
+    channel.pushStdout('{"id":2,"error":{"code":-32000}}\n');
+
+    const answerFailure: unknown = await answered.catch((error: unknown) => error);
+    const refusalFailure: unknown = await refused.catch((error: unknown) => error);
+    expect(answerFailure).toEqual(
+      new ZCodeProtocolFrameError(
+        'Invalid answer from ZCode to v4/command: Unrecognized key: "extra"',
+      ),
+    );
+    expect(refusalFailure).toEqual(
+      new ZCodeProtocolFrameError(
+        "Invalid answer from ZCode to v4/conversation/resync: error.message: Invalid input: expected string, received undefined",
+      ),
+    );
+
+    // The requests are settled, so the answer ZCode still owes changes nothing...
+    channel.pushStdout('{"id":1,"result":{"status":"accepted"}}\n');
+    // ...and the connection keeps serving the requests after them.
+    const later = transport.request("runtime/capabilities", {}, { timeoutMs: 60_000 });
+    channel.pushStdout('{"id":3,"result":{"sessionWorkspaceRouting":true}}\n');
+
+    await expect(later).resolves.toEqual({ sessionWorkspaceRouting: true });
+    expect(warnings).toEqual([
+      'Ignoring a line from ZCode that is not a protocol message: Unrecognized key: "extra"',
+      "Ignoring a line from ZCode that is not a protocol message: error.message: Invalid input: expected string, received undefined; 2 such lines so far",
+    ]);
+    expect(closeErrors).toEqual([]);
+    await transport.close();
+  });
+
+  it("keeps a request pending when lines that are not protocol messages do not answer it", async () => {
+    const channel = new FakeProcessChannel();
+    const warnings: string[] = [];
+    const transport = createStdioTransport(channel, {
+      warn: (message) => warnings.push(message),
+    });
+    const closeErrors: Array<Error | undefined> = [];
+
+    transport.onClose((error) => {
+      closeErrors.push(error);
+    });
+
+    const pending = transport.request("v4/command", { type: "sendText" }, { timeoutMs: 60_000 });
+    // A request ZCode wants answered itself under the same id, and an answer nobody asked for.
+    channel.pushStdout(
+      '{"id":1,"method":"interaction/requestProviderRuntimeHeaders","params":{},"extra":true}\n',
+    );
+    channel.pushStdout('{"id":99,"result":{"status":"accepted"},"extra":true}\n');
+    channel.pushStdout(`${JSON.stringify({ id: 1, result: { status: "accepted" } })}\n`);
+
+    await expect(pending).resolves.toEqual({ status: "accepted" });
+    expect(warnings).toEqual([
+      'Ignoring a line from ZCode that is not a protocol message: Unrecognized key: "extra"',
+      'Ignoring a line from ZCode that is not a protocol message: Unrecognized key: "extra"; 2 such lines so far',
+    ]);
+    expect(closeErrors).toEqual([]);
+    await transport.close();
+  });
+
+  it("reports fewer warnings as the lines it cannot read pile up", async () => {
+    const channel = new FakeProcessChannel();
+    const warnings: string[] = [];
+    const transport = createStdioTransport(channel, {
+      warn: (message) => warnings.push(message),
+    });
+    const unreadable = Array.from({ length: 1_050 }, () => "not json");
+    const malformed = Array.from({ length: 12 }, () => '{"method":"m","extra":true}');
+
+    channel.pushStdout(`${unreadable.join("\n")}\n`);
+    channel.pushStdout(`${malformed.join("\n")}\n`);
+
+    expect(warnings).toEqual([
+      "Ignoring a line from ZCode that is not JSON (8 characters)",
+      "Ignoring a line from ZCode that is not JSON (8 characters); 2 such lines so far",
+      "Ignoring a line from ZCode that is not JSON (8 characters); 3 such lines so far",
+      "Ignoring a line from ZCode that is not JSON (8 characters); 10 such lines so far",
+      "Ignoring a line from ZCode that is not JSON (8 characters); 100 such lines so far",
+      "Ignoring a line from ZCode that is not JSON (8 characters); 1000 such lines so far",
+      'Ignoring a line from ZCode that is not a protocol message: Unrecognized key: "extra"',
+      'Ignoring a line from ZCode that is not a protocol message: Unrecognized key: "extra"; 2 such lines so far',
+      'Ignoring a line from ZCode that is not a protocol message: Unrecognized key: "extra"; 3 such lines so far',
+      'Ignoring a line from ZCode that is not a protocol message: Unrecognized key: "extra"; 10 such lines so far',
+    ]);
+    await transport.close();
   });
 });

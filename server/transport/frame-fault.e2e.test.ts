@@ -21,12 +21,15 @@ const BIG_PROMPT_LENGTH = 1_300_000;
 const SESSION_ID = "paseo-1";
 const TEST_TIMEOUT_MS = 180_000;
 const WAIT_TIMEOUT_MS = 60_000;
+// A frame line cut short: still one line, no longer JSON.
+const BROKEN_FRAME_LINE = '{"method":"v4/conversation/frame","params":{"wireVersion":3';
 
 type Fault =
   | { action: "drop" }
   | { action: "corruptPayloadKind" }
   | { action: "dropFragment"; deliveryKind: "recovery"; fragmentIndex: number }
-  | { action: "flipFragmentBit"; deliveryKind: "recovery"; fragmentIndex: number };
+  | { action: "flipFragmentBit"; deliveryKind: "recovery"; fragmentIndex: number }
+  | { action: "breakLine" };
 
 interface FrameMeta {
   kind: string;
@@ -113,7 +116,11 @@ const subscribeParamsSchema = z.object({
 const subscribeAckSchema = z.object({ ack: z.object({ subscriptionId: z.string() }) });
 
 function matches(fault: Fault, frame: z.output<typeof wireFrameSchema>): boolean {
-  if (fault.action === "drop" || fault.action === "corruptPayloadKind") {
+  if (
+    fault.action === "drop" ||
+    fault.action === "corruptPayloadKind" ||
+    fault.action === "breakLine"
+  ) {
     return (
       frame.kind === "complete" &&
       frame.deliveryKind === "online" &&
@@ -150,6 +157,12 @@ function applyFault(
 ): { line: string | null; tampering: "dropped" | "corrupted" } {
   if (fault.action === "drop") {
     return { line: null, tampering: "dropped" };
+  }
+  if (fault.action === "breakLine") {
+    return {
+      line: BROKEN_FRAME_LINE,
+      tampering: "corrupted",
+    };
   }
   if (fault.action === "corruptPayloadKind") {
     const parsed = payloadNotificationSchema.parse(message);
@@ -193,13 +206,21 @@ function createFaultChannel(real: ProcessChannel) {
   const frames: ReceivedFrame[] = [];
   const sent: SentRequest[] = [];
   const responses: ReceivedResponse[] = [];
+  const warnings: string[] = [];
   let clock = 0;
   let plan: Fault[] = [];
   let pending = "";
+  let exit: { code: number | null; signal: NodeJS.Signals | null } | null = null;
 
   function deliver(line: string): void {
     for (const listener of listeners) {
       listener(Buffer.from(`${line}\n`, "utf8"));
+    }
+  }
+
+  function notify(): void {
+    for (const waiter of Array.from(waiters)) {
+      waiter();
     }
   }
 
@@ -248,11 +269,14 @@ function createFaultChannel(real: ProcessChannel) {
       const line = pending.slice(0, newline);
       pending = pending.slice(newline + 1);
       handleStdoutLine(line);
-      for (const waiter of Array.from(waiters)) {
-        waiter();
-      }
+      notify();
       newline = pending.indexOf("\n");
     }
+  });
+
+  real.onExit((code, signal) => {
+    exit = { code, signal };
+    notify();
   });
 
   const channel: ProcessChannel = {
@@ -290,6 +314,8 @@ function createFaultChannel(real: ProcessChannel) {
     frames,
     sent,
     responses,
+    warnings,
+    exit: () => exit,
     arm(faults: Fault[]) {
       plan = faults;
     },
@@ -298,6 +324,11 @@ function createFaultChannel(real: ProcessChannel) {
         return Promise.resolve();
       }
       return new Promise((resolve, reject) => {
+        // The condition may have become true between the check above and this executor.
+        if (condition()) {
+          resolve();
+          return;
+        }
         function check(): void {
           if (condition()) {
             clearTimeout(timer);
@@ -444,7 +475,9 @@ async function startSession(root: string): Promise<{
     createTransport(launch) {
       const created = createFaultChannel(spawnZCodeProcessChannel(launch, { cwd: workDir }));
       faults = created;
-      return createStdioTransport(created.channel);
+      return createStdioTransport(created.channel, {
+        warn: (message) => created.warnings.push(message),
+      });
     },
     async prepareTransport(transport) {
       // Declares the plan entitled without reading a credential, which is enough for ZCode to
@@ -809,6 +842,41 @@ describe("ZCode frame fault recovery E2E", () => {
         // The changed snapshot was rejected, so the big prompt reached the timeline once, unchanged.
         expect(userMessages(log.events)).toEqual([big, "second prompt", "third prompt"]);
         expect(notices(log.events)).toEqual([]);
+      });
+    },
+    TEST_TIMEOUT_MS,
+  );
+
+  it(
+    "drops a frame line that arrives broken and resyncs as after a lost frame",
+    async () => {
+      await withSession(async ({ connection, log, faults }) => {
+        await sendPrompt(connection, "m-1", "first prompt");
+        await waitForPrompt(log, "first prompt");
+        await stopTurn(connection, log, "stop-1");
+
+        faults.arm([{ action: "breakLine" }]);
+        await sendPrompt(connection, "m-2", "second prompt");
+        await faults.waitUntil("the recovery snapshot", () => recoverySnapshotSeen(faults));
+        await stopTurn(connection, log, "stop-2");
+        await sendPrompt(connection, "m-3", "third prompt");
+        await waitForPrompt(log, "third prompt");
+
+        // The broken line cost one frame and nothing else. ZCode is still running, the session
+        // stayed open, and the conversation caught up.
+        expect(resyncRequests(faults).map((request) => request.params)).toEqual([
+          expectedResyncParams(faults),
+        ]);
+        expect(tamperedFrames(faults.frames).map((frame) => frame.tampering)).toEqual([
+          "corrupted",
+        ]);
+        expect(userMessages(log.events)).toEqual(["first prompt", "second prompt", "third prompt"]);
+        expect(notices(log.events)).toEqual([]);
+        expect(log.events.filter((event) => event.type === "session.closed")).toEqual([]);
+        expect(faults.warnings).toEqual([
+          `Ignoring a line from ZCode that is not JSON (${BROKEN_FRAME_LINE.length} characters)`,
+        ]);
+        expect(faults.exit()).toBeNull();
       });
     },
     TEST_TIMEOUT_MS,

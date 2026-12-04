@@ -44,13 +44,11 @@ export const zcodeErrorResponseSchema = z
   .strict();
 export type ZCodeErrorResponse = z.infer<typeof zcodeErrorResponseSchema>;
 
-export const zcodeIncomingMessageSchema = z.union([
-  zcodeServerRequestSchema,
-  zcodeNotificationSchema,
-  zcodeResponseSchema,
-  zcodeErrorResponseSchema,
-]);
-export type ZCodeIncomingMessage = z.infer<typeof zcodeIncomingMessageSchema>;
+export type ZCodeIncomingMessage =
+  | ZCodeServerRequest
+  | ZCodeNotification
+  | ZCodeResponse
+  | ZCodeErrorResponse;
 
 export function isServerRequest(message: ZCodeIncomingMessage): message is ZCodeServerRequest {
   return "id" in message && "method" in message;
@@ -66,4 +64,48 @@ export function isErrorResponse(message: ZCodeIncomingMessage): message is ZCode
 
 export function isSuccessResponse(message: ZCodeIncomingMessage): message is ZCodeResponse {
   return "id" in message && "result" in message;
+}
+
+export type ZCodeMessageParseResult =
+  | { success: true; message: ZCodeIncomingMessage }
+  | { success: false; reason: string };
+
+// The kind an object was meant for, told by its keys the way the guards above tell messages
+// apart. Checking against that one schema says what is wrong where checking against all four
+// leaves only "Invalid input". The schemas are strict, so a message one of them accepts carries
+// exactly its keys and is always sent to that one: no line is accepted or rejected differently.
+function zcodeMessageKindSchema(line: object): z.ZodType<ZCodeIncomingMessage> | undefined {
+  if ("method" in line) {
+    return "id" in line ? zcodeServerRequestSchema : zcodeNotificationSchema;
+  }
+  if ("id" in line) {
+    return "error" in line ? zcodeErrorResponseSchema : zcodeResponseSchema;
+  }
+  return undefined;
+}
+
+// Zod's messages name keys, paths and types but never values, so the reason quotes no content.
+function describeIssues(error: z.ZodError): string {
+  return error.issues
+    .map((issue) => `${issue.path.length ? `${issue.path.join(".")}: ` : ""}${issue.message}`)
+    .join("; ");
+}
+
+/**
+ * Reads the protocol message in a line ZCode wrote. A line that is no message is described
+ * instead, so that the transport can report it and fail the request it answered.
+ */
+export function parseZCodeMessage(line: unknown): ZCodeMessageParseResult {
+  if (typeof line !== "object" || line === null) {
+    return { success: false, reason: "not an object" };
+  }
+  const schema = zcodeMessageKindSchema(line);
+  if (!schema) {
+    return { success: false, reason: "neither a method nor an id" };
+  }
+  const parsed = schema.safeParse(line);
+  if (parsed.success) {
+    return { success: true, message: parsed.data };
+  }
+  return { success: false, reason: describeIssues(parsed.error) };
 }

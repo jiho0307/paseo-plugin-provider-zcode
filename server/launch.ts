@@ -54,7 +54,9 @@ export function builtinProviderConfigPath(launch: ProviderLaunch): string {
 
 export function defaultCreateTransport(launch: ProviderLaunch): ZCodeTransport {
   const effectiveLaunch = withBuiltinProviderConfigEnv(launch);
-  const transport = createStdioTransport(spawnZCodeProcessChannel(effectiveLaunch));
+  const transport = createStdioTransport(spawnZCodeProcessChannel(effectiveLaunch), {
+    warn: (message) => console.warn(`[zcode] ${message}`),
+  });
   forwardStderrLines(transport, (line) => {
     console.error(`[zcode] ${line}`);
   });

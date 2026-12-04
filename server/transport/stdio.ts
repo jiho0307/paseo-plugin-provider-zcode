@@ -1,18 +1,32 @@
 import { spawnProcess, terminateProcess } from "@getpaseo/plugin/server";
 import type { ProviderLaunch } from "@getpaseo/plugin/server/provider";
-import type { z } from "zod";
+import { z } from "zod";
 import {
   isErrorResponse,
   isNotification,
   isServerRequest,
   isSuccessResponse,
-  zcodeIncomingMessageSchema,
+  parseZCodeMessage,
+  zcodeRequestIdSchema,
   type ZCodeNotification,
   type ZCodeRequestId,
   type ZCodeServerRequest,
 } from "./protocol";
 
 const DEFAULT_GRACEFUL_CLOSE_MS = 1_500;
+
+// Whether the n-th line of a kind deserves a warning: the first few show what is wrong, and one
+// per power of ten shows how it grows without filling the log.
+function isWorthReporting(occurrence: number): boolean {
+  return occurrence <= 3 || 10 ** (String(occurrence).length - 1) === occurrence;
+}
+
+// The part of an answer that can still be trusted once the rest of its line failed the protocol:
+// the request it was meant for. A line that carries a method is a request ZCode wants answered.
+const failedAnswerSchema = z
+  .object({ id: zcodeRequestIdSchema })
+  .passthrough()
+  .refine((line) => !("method" in line) && ("result" in line || "error" in line));
 
 export class ZCodeTransportClosedError extends Error {
   constructor(message = "ZCode transport is closed") {
@@ -176,12 +190,25 @@ interface PendingRequest {
   cleanup: () => void;
 }
 
-export function createStdioTransport(channel: ProcessChannel): ZCodeTransport {
+export interface StdioTransportOptions {
+  /**
+   * Receives what is wrong with lines ZCode wrote that are not protocol messages: the first three
+   * of each kind and then one per power of ten, with the number seen so far. The line itself is
+   * never part of it, because it may hold conversation content or a credential.
+   */
+  warn?(message: string): void;
+}
+
+export function createStdioTransport(
+  channel: ProcessChannel,
+  options: StdioTransportOptions = {},
+): ZCodeTransport {
   let nextRequestId = 1;
   let closed = false;
   let stdoutRemainder = Buffer.alloc(0);
 
   const pending = new Map<ZCodeRequestId, PendingRequest>();
+  const ignored = { json: 0, message: 0 };
   const notificationListeners = new Set<(notification: ZCodeNotification) => void>();
   const serverRequestListeners = new Set<(request: ZCodeServerRequest) => void>();
   const stderrListeners = new Set<(text: string) => void>();
@@ -216,6 +243,35 @@ export function createStdioTransport(channel: ProcessChannel): ZCodeTransport {
     }
   }
 
+  function reportIgnoredLine(kind: keyof typeof ignored, what: string): void {
+    ignored[kind] += 1;
+    if (!isWorthReporting(ignored[kind])) {
+      return;
+    }
+    const count = ignored[kind];
+    options.warn?.(
+      `Ignoring a line from ZCode that ${what}${count > 1 ? `; ${count} such lines so far` : ""}`,
+    );
+  }
+
+  // An answer that failed the protocol fails the request it names. Dropping the line alone would
+  // leave the request waiting for a timeout that says less than what is already known.
+  function failAnsweredRequest(line: unknown, reason: string): void {
+    const answer = failedAnswerSchema.safeParse(line);
+    if (!answer.success) {
+      return;
+    }
+    const entry = pending.get(answer.data.id);
+    if (!entry) {
+      return;
+    }
+    pending.delete(answer.data.id);
+    entry.cleanup();
+    entry.reject(
+      new ZCodeProtocolFrameError(`Invalid answer from ZCode to ${entry.method}: ${reason}`),
+    );
+  }
+
   function handleLine(rawLine: string): void {
     // NDJSON frames are LF-delimited; strip only a trailing CR without altering inner content.
     const line = rawLine.endsWith("\r") ? rawLine.slice(0, -1) : rawLine;
@@ -223,25 +279,27 @@ export function createStdioTransport(channel: ProcessChannel): ZCodeTransport {
       return;
     }
 
+    // A line that is not a protocol message costs what it carried: the frame after a lost one
+    // reveals a gap, which is resynchronized, and a request whose answer the line still names
+    // fails at once. Closing here would instead end every session that shares this process, so
+    // the line is dropped and reported.
     let parsedJson: unknown;
     try {
       parsedJson = JSON.parse(line);
     } catch {
-      finalizeClose(new ZCodeProtocolFrameError("Received invalid JSON frame from ZCode"));
+      // The parser's message quotes the line, which may hold conversation content or a credential.
+      reportIgnoredLine("json", `is not JSON (${line.length} characters)`);
       return;
     }
 
-    const validated = zcodeIncomingMessageSchema.safeParse(parsedJson);
-    if (!validated.success) {
-      finalizeClose(
-        new ZCodeProtocolFrameError(
-          `Received invalid ZCode protocol message: ${validated.error.message}`,
-        ),
-      );
+    const read = parseZCodeMessage(parsedJson);
+    if (!read.success) {
+      reportIgnoredLine("message", `is not a protocol message: ${read.reason}`);
+      failAnsweredRequest(parsedJson, read.reason);
       return;
     }
 
-    const message = validated.data;
+    const message = read.message;
     if (isSuccessResponse(message)) {
       const entry = pending.get(message.id);
       if (entry) {
