@@ -10,6 +10,7 @@ import {
   type V4SessionPhase,
   type V4GoalState,
   type pendingInteractionSchema,
+  type queueStateSchema,
   type sessionConfigSchema,
   type sessionControlSchema,
   type sessionUsageSchema,
@@ -46,6 +47,7 @@ export interface V4SessionProjectionState {
   goal: V4GoalState | null;
   // ZCode keeps running this work without a subscriber, so releasing the runtime would orphan it.
   hasPendingWork: boolean;
+  hasInterruptedQueue: boolean;
 }
 
 export interface V4SessionConfig {
@@ -98,7 +100,7 @@ export function createV4SessionProjection(
   let goal: V4GoalState | null = null;
   let activeWorkCount = 0;
   let runningBackgroundWorkCount = 0;
-  let queueLength = 0;
+  let queue: z.infer<typeof queueStateSchema> | undefined;
   let pendingCommandCount = 0;
   // ZCode's totals for its current process; null until it reports them.
   let runtime: RuntimeUsage | null = null;
@@ -513,7 +515,7 @@ export function createV4SessionProjection(
       goal = snapshot.goal ?? null;
       activeWorkCount = snapshot.control.activeWorks.length;
       runningBackgroundWorkCount = countRunning(snapshot.backgroundWorks ?? []);
-      queueLength = snapshot.queue?.items.length ?? 0;
+      queue = snapshot.queue;
       pendingCommandCount = snapshot.pendingCommands?.length ?? 0;
       rows.clear();
       compactionState.clear();
@@ -646,7 +648,7 @@ export function createV4SessionProjection(
           runningBackgroundWorkCount = countRunning(delta.patch.backgroundWorks);
         }
         if (delta.patch.queue !== undefined) {
-          queueLength = delta.patch.queue.items.length;
+          queue = delta.patch.queue;
         }
         if (delta.patch.pendingCommands !== undefined) {
           pendingCommandCount = delta.patch.pendingCommands.length;
@@ -688,10 +690,16 @@ export function createV4SessionProjection(
         lastErrorMessage,
         config,
         goal,
+        hasInterruptedQueue:
+          phase === "completedInterrupted" &&
+          queue !== undefined &&
+          queue.items.length > 0 &&
+          queue.autoDrain === false &&
+          queue.pauseReason === "stopped",
         hasPendingWork:
           activeWorkCount > 0 ||
           runningBackgroundWorkCount > 0 ||
-          queueLength > 0 ||
+          (queue?.items.length ?? 0) > 0 ||
           pendingCommandCount > 0 ||
           goal?.status === "active" ||
           goal?.status === "verifying",

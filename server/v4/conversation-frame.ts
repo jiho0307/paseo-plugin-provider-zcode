@@ -70,8 +70,10 @@ const backgroundWorkSchema = z.object({
   status: z.enum(["running", "resultPending", "failed", "cancelled"]),
 });
 
-const queueStateSchema = z.object({
+export const queueStateSchema = z.object({
   items: z.array(z.unknown()),
+  autoDrain: z.boolean().optional(),
+  pauseReason: z.string().optional(),
 });
 
 const conversationSnapshotSchema = z.object({

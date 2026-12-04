@@ -800,6 +800,7 @@ describe("createZCodeProvider", () => {
         "permission.tool_policy",
         "session.persistence",
         "session.can_stop_runtime",
+        "prompt.message",
         "prompt.command",
       ],
       launch: { command: DEFAULT_ZCODE_COMMAND[0], args: [], env: {} },
@@ -817,6 +818,71 @@ describe("createZCodeProvider", () => {
     await flushMicrotasks();
     return { fake, connection, events };
   }
+
+  it("resumes a ZCode queue once after the interrupted turn ends", async () => {
+    const { fake, connection, events } = await openConfiguredSession(DEFAULT_SESSION_CONFIG);
+    fake.emitNotification(snapshotFrame(2, "running", "running", "active-1"));
+    fake.setPromptAck({
+      status: "accepted",
+      commandId: "queued-1",
+      result: { type: "inputAccepted", delivery: "queue", inputId: "queued-1" },
+    });
+    await connection.send({
+      type: "session.prompt",
+      sessionId: "paseo-1",
+      prompt: {
+        clientMessageId: "queued-1",
+        delivery: "auto",
+        input: { type: "message", content: [{ type: "text", text: "Queued message" }] },
+      },
+    });
+    await flushMicrotasks();
+    const callsBeforeStop = fake.calls.length;
+
+    await connection.send({
+      type: "session.interrupt",
+      requestId: "stop",
+      sessionId: "paseo-1",
+    });
+    await flushMicrotasks();
+    expect(fake.calls.slice(callsBeforeStop).map(({ params }) => params)).toMatchObject([
+      { type: "stop" },
+    ]);
+
+    const queue = { items: [{ inputId: "queued-1" }], autoDrain: false, pauseReason: "stopped" };
+    const patch = { control: { phase: "completedInterrupted" }, queue, revision: 3 };
+    fake.emitNotification(settingsFrame(3, { op: "state.updated", patch }));
+    fake.emitNotification(settingsFrame(4, { op: "state.updated", patch: { queue } }));
+    await flushMicrotasks();
+
+    expect(fake.calls.slice(callsBeforeStop).map(({ params }) => params)).toMatchObject([
+      { type: "stop" },
+      {
+        type: "setAutoDrain",
+        baseRevision: 3,
+        baseLogEpoch: "epoch-1",
+        payload: { autoDrain: true },
+      },
+    ]);
+    fake.emitNotification(snapshotFrame(5, "running", "running", "queued-1"));
+    fake.emitNotification(snapshotFrame(6, "completedSuccess", "completed", "queued-1"));
+    expect(
+      events.filter(
+        (event) => event.type === "session.turn" || event.type === "session.prompt_result",
+      ),
+    ).toEqual([
+      { type: "session.turn", sessionId: "paseo-1", turnId: "active-1", state: "started" },
+      {
+        type: "session.prompt_result",
+        sessionId: "paseo-1",
+        clientMessageId: "queued-1",
+        result: { type: "turn", turnId: "queued-1" },
+      },
+      { type: "session.turn", sessionId: "paseo-1", turnId: "active-1", state: "canceled" },
+      { type: "session.turn", sessionId: "paseo-1", turnId: "queued-1", state: "started" },
+      { type: "session.turn", sessionId: "paseo-1", turnId: "queued-1", state: "completed" },
+    ]);
+  });
 
   it.each([false, true])(
     "applies an initial title once and preserves resumed titles (resume=%s)",

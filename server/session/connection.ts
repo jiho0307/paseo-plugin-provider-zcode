@@ -186,6 +186,7 @@ export function createConnection(
     if (!session || session.subscriptionId !== subscriptionId) {
       return;
     }
+    const wasInterruptedQueue = session.projection.getState().hasInterruptedQueue;
     const events = session.projection.applyWireFrame(notification.params);
     for (const event of events) {
       if (session.parentSessionId && !isSubsessionEvent(event)) {
@@ -195,6 +196,9 @@ export function createConnection(
     }
     if (!session.parentSessionId) {
       syncZCodeConfig(session, getCatalog, emit);
+      if (!wasInterruptedQueue && session.projection.getState().hasInterruptedQueue) {
+        void resumeInterruptedQueue(session);
+      }
     }
     syncLiveSubsessions(session, subsessionContext);
   });
@@ -258,6 +262,38 @@ export function createConnection(
         type: "request.failed",
         requestId: input.requestId,
         error: { message: error instanceof Error ? error.message : String(error) },
+      });
+    }
+  }
+
+  async function resumeInterruptedQueue(session: ActiveSession): Promise<void> {
+    const { revision, logEpoch } = session.projection.getState();
+    try {
+      // The stop acknowledgment can precede the cancellation that disables auto-drain.
+      await transport.request(
+        "v4/command",
+        {
+          commandId: randomUUID(),
+          clientId,
+          sessionId: session.zcodeSessionId,
+          baseRevision: revision,
+          baseLogEpoch: logEpoch,
+          type: "setAutoDrain",
+          payload: { autoDrain: true },
+          issuedAt: Date.now(),
+        },
+        { resultSchema: acceptedCommandSchema, timeoutMs: 10_000 },
+      );
+    } catch (error) {
+      emit({
+        type: "session.notice",
+        sessionId: session.paseoSessionId,
+        notice: {
+          id: "zcode-queue-resume",
+          severity: "warning",
+          title: "Failed to resume the ZCode queue",
+          description: error instanceof Error ? error.message : String(error),
+        },
       });
     }
   }
