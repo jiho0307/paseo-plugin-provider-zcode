@@ -9,12 +9,23 @@ import {
   type ZCodeRequestOptions,
   type ZCodeTransport,
 } from "../transport/stdio";
-import { applySessionFrame, createFrameRecovery, type FrameRecoveryContext } from "./recovery";
+import {
+  applySessionFrame,
+  createFrameRecovery,
+  resyncForPrompt,
+  type FrameRecoveryContext,
+} from "./recovery";
 import type { ActiveSession } from "./state";
 
 interface Route {
   topic: string;
   subscriptionId: string;
+}
+
+interface FakeTimer {
+  callback: () => void;
+  ms: number;
+  cancelled: boolean;
 }
 
 const ROOT_ROUTE: Route = { topic: "conversation/z-sess-1", subscriptionId: "sub-1" };
@@ -25,6 +36,9 @@ const RESYNC_PARAMS = {
   base: null,
   forceSnapshot: true,
 };
+// What a prompt is told when the resync it asked for came to nothing.
+const NOT_SENT =
+  "The message was not sent because the ZCode conversation could not be resynchronized: ";
 
 // ZCode numbers the logical frames of each subscription in arrival order.
 function frameCounter(route: Route) {
@@ -171,6 +185,7 @@ function createContext(...sessions: ActiveSession[]) {
   const live = new Map(sessions.map((session) => [session.paseoSessionId, session]));
   const events: ProviderEvent[] = [];
   const warnings: string[] = [];
+  const timers: FakeTimer[] = [];
   const context: FrameRecoveryContext = {
     transport: transport.transport,
     connectionId: RESYNC_PARAMS.connectionId,
@@ -182,14 +197,53 @@ function createContext(...sessions: ActiveSession[]) {
     warn: (message) => {
       warnings.push(message);
     },
+    setTimer(callback, ms) {
+      const timer: FakeTimer = { callback, ms, cancelled: false };
+      timers.push(timer);
+      return () => {
+        timer.cancelled = true;
+      };
+    },
   };
-  return { requests: transport.requests, live, context, events, warnings };
+  return { requests: transport.requests, live, context, events, warnings, timers };
 }
 
 async function flush(): Promise<void> {
   await new Promise<void>((resolve) => {
     queueMicrotask(resolve);
   });
+}
+
+// Brings a session to the point where resynchronizing was given up: three resyncs in a row
+// delivered a corrupt snapshot. The projection stays at the state of the first frame.
+function giveUp(
+  session: ActiveSession,
+  context: FrameRecoveryContext,
+): ReturnType<typeof frameCounter> {
+  const frame = frameCounter(ROOT_ROUTE);
+  applySessionFrame(session, frame("initial", greeting(1, "Hello")), context);
+  applySessionFrame(session, frame("online", deltas(textAppend("!")), [2, 3]), context);
+  applySessionFrame(session, frame("recovery", CORRUPT_PAYLOAD), context);
+  applySessionFrame(session, frame("recovery", CORRUPT_PAYLOAD), context);
+  applySessionFrame(session, frame("recovery", CORRUPT_PAYLOAD), context);
+  expect(session.frameRecovery).toEqual({ attempts: 4, resyncing: false, failed: true });
+  return frame;
+}
+
+/** How a promise ended, readable without awaiting it. */
+function track(promise: Promise<void>): { state: () => string; failure: () => unknown } {
+  let state = "pending";
+  let failure: unknown;
+  void promise.then(
+    () => {
+      state = "resolved";
+    },
+    (error: unknown) => {
+      state = "rejected";
+      failure = error;
+    },
+  );
+  return { state: () => state, failure: () => failure };
 }
 
 describe("applySessionFrame", () => {
@@ -311,8 +365,8 @@ describe("applySessionFrame", () => {
           description:
             "ZCode conversation frame frame-5 (ordinal 5, recovery) does not match the V4 " +
             `conversation frame schema: ${CORRUPT_FIELDS}; giving up on resynchronizing ` +
-            "conversation/z-sess-1 after 3 attempts. The timeline can be out of date until the " +
-            "session is reopened.",
+            "conversation/z-sess-1 after 3 attempts. Timeline updates are paused: the next " +
+            "message tries to resynchronize first and is not sent if that fails.",
         },
       },
     ]);
@@ -396,10 +450,151 @@ describe("applySessionFrame", () => {
           description:
             "ZCode conversation frame frame-5 (ordinal 5, recovery) does not match the V4 " +
             `conversation frame schema: ${CORRUPT_FIELDS}; giving up on resynchronizing ` +
-            "conversation/z-child after 3 attempts. The timeline can be out of date until the " +
-            "session is reopened.",
+            "conversation/z-child after 3 attempts. Timeline updates are paused: the next " +
+            "message tries to resynchronize first and is not sent if that fails.",
         },
       },
+    ]);
+  });
+});
+
+describe("resyncForPrompt", () => {
+  it("does nothing for a session that has not given up", async () => {
+    const session = createSession();
+    const { requests, context, timers } = createContext(session);
+
+    await expect(resyncForPrompt(session, context)).resolves.toBeUndefined();
+
+    expect(sentRequests(requests)).toEqual([]);
+    expect(timers).toEqual([]);
+  });
+
+  it("resyncs again and lets the prompt through once the recovery snapshot applied", async () => {
+    const session = createSession();
+    const { requests, context, events, warnings, timers } = createContext(session);
+    const frame = giveUp(session, context);
+    events.length = 0;
+    warnings.length = 0;
+
+    const first = track(resyncForPrompt(session, context));
+    const second = track(resyncForPrompt(session, context));
+    // One resync serves every prompt that arrives while it is in flight.
+    expect(sentRequests(requests)).toEqual(
+      Array(4).fill({ method: "v4/conversation/resync", params: RESYNC_PARAMS }),
+    );
+    expect(session.frameRecovery).toMatchObject({ attempts: 3, resyncing: true, failed: false });
+    expect(timers).toMatchObject([{ ms: 15_000, cancelled: false }]);
+    expect(warnings).toEqual([
+      "resynchronizing conversation/z-sess-1 again before sending a prompt",
+    ]);
+    await flush();
+    expect([first.state(), second.state()]).toEqual(["pending", "pending"]);
+
+    requests[3]?.settle.resolve(RESYNC_ACK);
+    await flush();
+    // The snapshot is compared with the stale rows, so what the lost frames carried is emitted.
+    expect(applySessionFrame(session, frame("recovery", greeting(5, "Hello!")), context)).toEqual([
+      timelineText("paseo-sess-1", "Hello!"),
+    ]);
+    await flush();
+    expect([first.state(), second.state()]).toEqual(["resolved", "resolved"]);
+    expect(session.frameRecovery).toEqual({ attempts: 0, resyncing: false, failed: false });
+    expect(timers).toMatchObject([{ ms: 15_000, cancelled: true }]);
+    expect(events).toEqual([]);
+    expect(warnings).toHaveLength(1);
+  });
+
+  it("fails the prompt when the recovery snapshot it asked for is corrupt", async () => {
+    const session = createSession();
+    const { requests, context, events, warnings, timers } = createContext(session);
+    const frame = giveUp(session, context);
+    events.length = 0;
+    warnings.length = 0;
+
+    const prompt = track(resyncForPrompt(session, context));
+    requests[3]?.settle.resolve(RESYNC_ACK);
+    await flush();
+    expect(applySessionFrame(session, frame("recovery", CORRUPT_PAYLOAD), context)).toEqual([]);
+    await flush();
+
+    expect(prompt.state()).toBe("rejected");
+    expect(prompt.failure()).toEqual(
+      new Error(
+        `${NOT_SENT}ZCode conversation frame frame-6 (ordinal 6, recovery) does not match the V4 ` +
+          `conversation frame schema: ${CORRUPT_FIELDS}`,
+      ),
+    );
+    expect(session.frameRecovery).toEqual({ attempts: 4, resyncing: false, failed: true });
+    expect(timers).toMatchObject([{ ms: 15_000, cancelled: true }]);
+    // The prompt reports the failure, so the notice from the first give-up is not raised again.
+    expect(events).toEqual([]);
+    expect(warnings).toEqual([
+      "resynchronizing conversation/z-sess-1 again before sending a prompt",
+      "ZCode conversation frame frame-6 (ordinal 6, recovery) does not match the V4 conversation " +
+        `frame schema: ${CORRUPT_FIELDS}; giving up on resynchronizing conversation/z-sess-1 ` +
+        "after 3 attempts",
+    ]);
+
+    // The projection is still stale, so the frames keep being dropped and nothing is resent.
+    expect(
+      applySessionFrame(session, frame("online", deltas(textAppend("?")), [3, 4]), context),
+    ).toEqual([]);
+    expect(sentRequests(requests)).toHaveLength(4);
+  });
+
+  it("fails the prompt when ZCode acknowledges the resync but delivers no recovery snapshot", async () => {
+    const session = createSession();
+    const { requests, context, events, warnings, timers } = createContext(session);
+    const frame = giveUp(session, context);
+    events.length = 0;
+    warnings.length = 0;
+
+    const prompt = track(resyncForPrompt(session, context));
+    requests[3]?.settle.resolve(RESYNC_ACK);
+    await flush();
+    expect(prompt.state()).toBe("pending");
+
+    timers[0]?.callback();
+    await flush();
+
+    expect(prompt.state()).toBe("rejected");
+    expect(prompt.failure()).toEqual(
+      new Error(`${NOT_SENT}ZCode did not deliver a recovery snapshot within 15 seconds`),
+    );
+    expect(session.frameRecovery).toEqual({ attempts: 3, resyncing: false, failed: true });
+    expect(warnings).toEqual([
+      "resynchronizing conversation/z-sess-1 again before sending a prompt",
+      "ZCode did not deliver a recovery snapshot of conversation/z-sess-1 within 15 seconds",
+    ]);
+    // A snapshot that comes after the prompt gave up is not applied either.
+    expect(applySessionFrame(session, frame("recovery", greeting(5, "Hello!")), context)).toEqual(
+      [],
+    );
+  });
+
+  it("fails the prompt when ZCode rejects the resync", async () => {
+    const session = createSession();
+    const { requests, context, warnings, timers } = createContext(session);
+    giveUp(session, context);
+    warnings.length = 0;
+
+    const prompt = track(resyncForPrompt(session, context));
+    requests[3]?.settle.reject(new ZCodeRequestAbortedError("v4/conversation/resync"));
+    await flush();
+
+    expect(prompt.state()).toBe("rejected");
+    expect(prompt.failure()).toEqual(
+      new Error(
+        `${NOT_SENT}ZCode did not acknowledge the resync of conversation/z-sess-1: ZCode RPC ` +
+          "request aborted: v4/conversation/resync",
+      ),
+    );
+    expect(session.frameRecovery).toEqual({ attempts: 3, resyncing: false, failed: true });
+    expect(timers).toMatchObject([{ ms: 15_000, cancelled: true }]);
+    expect(warnings).toEqual([
+      "resynchronizing conversation/z-sess-1 again before sending a prompt",
+      "ZCode did not acknowledge the resync of conversation/z-sess-1: ZCode RPC request aborted: " +
+        "v4/conversation/resync",
     ]);
   });
 });

@@ -18,7 +18,7 @@ import { configureSession, syncZCodeConfig } from "./configuration";
 import { openSession } from "./open";
 import { sendPrompt } from "./prompt";
 import type { QueuedInputsFactory } from "./queued-inputs";
-import { applySessionFrame, type FrameRecoveryContext } from "./recovery";
+import { applySessionFrame, resyncForPrompt, type FrameRecoveryContext } from "./recovery";
 import type { ActiveSession, SessionFrame } from "./state";
 import {
   closeDescendants,
@@ -89,6 +89,10 @@ export function createConnection(
     isLive: (session) => !closed && sessionsByTopic.get(session.topic) === session,
     emit,
     warn: (message) => console.warn(message),
+    setTimer(callback, ms) {
+      const timer = setTimeout(callback, ms);
+      return () => clearTimeout(timer);
+    },
   };
 
   async function applyPendingTitle(session: ActiveSession, title: string): Promise<void> {
@@ -470,6 +474,7 @@ export function createConnection(
           clientId,
           connectionId,
           emit,
+          recoverSession: (target) => resyncForPrompt(target, frameRecovery),
           ensurePromptActive() {
             if (closed) {
               throw new ProviderConnectionClosedError();

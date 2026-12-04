@@ -57,13 +57,16 @@ export async function sendPrompt(
     clientId,
     connectionId,
     emit,
+    recoverSession,
     ensurePromptActive,
   }: {
     transport: ZCodeTransport;
     clientId: string;
     connectionId: string;
     emit: (event: ProviderEvent) => void;
-    ensurePromptActive: () => void;
+    /** Catches a session up whose conversation frames stopped applying, before ZCode is asked to run anything. */
+    recoverSession(session: ActiveSession): Promise<void>;
+    ensurePromptActive(): void;
   },
 ): Promise<void> {
   if (!session) {
@@ -80,6 +83,10 @@ export async function sendPrompt(
   }
 
   try {
+    // ZCode would run the prompt, but with the subscription's frames dropped none of it would
+    // reach the timeline. A session that lost its frames catches up first, or the prompt stays unsent.
+    await recoverSession(session);
+    ensurePromptActive();
     const state = session.projection.getState();
     const steering = input.prompt.delivery === "steer";
     const steeredTurnId = steering ? state.activeTurnId : null;
