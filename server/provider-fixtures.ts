@@ -1,7 +1,8 @@
-import type { ProviderSessionConfig } from "@getpaseo/plugin/server/provider";
+import type { ProviderEvent, ProviderSessionConfig } from "@getpaseo/plugin/server/provider";
 import { z } from "zod";
 import { DEFAULT_ZCODE_COMMAND } from "./launch";
 import { createZCodeProvider } from "./provider";
+import { createBackgroundWork } from "./session/background-work";
 import type { ZCodeNotification, ZCodeServerRequest } from "./transport/protocol";
 import type { ZCodeTransport } from "./transport/stdio";
 
@@ -234,6 +235,56 @@ export function snapshotFrame(seq: number, phase: string, turnState: string, com
       },
     },
   };
+}
+
+export function settingsFrame(seq: number, ...deltas: unknown[]): ZCodeNotification {
+  const snapshot = snapshotFrame(seq, "draft", "running");
+  return {
+    ...snapshot,
+    params: {
+      ...snapshot.params,
+      deliveryKind: "online",
+      frame: {
+        ...snapshot.params.frame,
+        payload: { kind: "deltas", deltas },
+      },
+    },
+  };
+}
+
+export async function openConfiguredSession(config: ProviderSessionConfig, resume = false) {
+  const fake = createFakeZCodeTransport(snapshotFrame(1, "draft", "running"));
+  const backgroundWork = createBackgroundWork();
+  const provider = createZCodeProvider({
+    backgroundWork,
+    createTransport: () => fake.transport,
+    prepareTransport: async () => {},
+    resolveCatalog: () => ({ models: [], modes: [] }),
+  });
+  const connection = await provider.connect({
+    versions: [1],
+    capabilities: [
+      "permission",
+      "permission.tool_policy",
+      "session.persistence",
+      "session.can_stop_runtime",
+      "prompt.message",
+      "prompt.command",
+    ],
+    launch: { command: DEFAULT_ZCODE_COMMAND[0], args: [], env: {} },
+  });
+  const events: ProviderEvent[] = [];
+  connection.onEvent((event) => events.push(event));
+  await connection.send({
+    type: "session.open",
+    requestId: "open",
+    sessionId: "paseo-1",
+    config,
+    ...(resume ? { persistence: { version: 1, data: { zcodeSessionId: "zcode-sess-1" } } } : {}),
+    history: "replay",
+  });
+  await flushMicrotasks();
+  return { fake, connection, events, backgroundWork };
 }
 
 export async function openImageSession() {
