@@ -20,8 +20,14 @@ const turnHeaderRowSchema = z.object({
   kind: z.literal("turnHeader"),
   state: z.string(),
   sourceCommandId: z.string().optional(),
+  startedAt: z.number().optional(),
+  endedAt: z.number().optional(),
   outputTokens: z.number().int().nonnegative().optional(),
   activeMs: z.number().nonnegative().optional(),
+  historyRoundCount: z.number().int().nonnegative().optional(),
+  fileChanges: z
+    .object({ additions: z.number(), deletions: z.number(), files: z.number() })
+    .optional(),
 });
 
 const assistantTextRowSchema = z.object({
@@ -59,6 +65,8 @@ const toolCallRowSchema = z.object({
     .catch(undefined),
   backgrounded: z.literal(true).optional(),
   workId: z.string().optional(),
+  startedAt: z.number().optional(),
+  endedAt: z.number().optional(),
 });
 
 const subagentRowSchema = z.object({
@@ -205,6 +213,7 @@ export const conversationRowSchema = z.union([
 ]);
 export type V4Row = z.infer<typeof conversationRowSchema>;
 export type V4UserInputRow = z.infer<typeof userInputRowSchema>;
+export type V4TurnHeaderRow = z.infer<typeof turnHeaderRowSchema>;
 export type V4ToolCallRow = z.infer<typeof toolCallRowSchema>;
 export type V4ArtifactRow = z.infer<typeof artifactRowSchema>;
 export type V4SubagentRow = z.infer<typeof subagentRowSchema>;

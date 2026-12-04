@@ -1,6 +1,5 @@
 import type {
   ProviderEvent,
-  ProviderMetric,
   ProviderPermissionRequest,
   ProviderTimelineItem,
 } from "@getpaseo/plugin/server/provider";
@@ -16,8 +15,16 @@ import {
   type subagentProjectionStateSchema,
 } from "./conversation-frame";
 import { createV4FrameReader } from "./frame";
+import {
+  sessionMetrics,
+  turnMetrics,
+  usageDelta,
+  type MetricTokens,
+  type RuntimeUsage,
+  type TimeInterval,
+} from "./metrics";
 import { mapPermissionInteraction } from "./permissions";
-import type { V4Row, V4SubagentRow, V4ToolCallRow } from "./rows";
+import type { V4Row, V4SubagentRow, V4ToolCallRow, V4TurnHeaderRow } from "./rows";
 import {
   descriptorFromSubagentRow,
   descriptorFromSubagentSummary,
@@ -56,8 +63,16 @@ function isRunningPhase(phase: V4SessionPhase | null): boolean {
   return phase === "running" || phase === "prewarming";
 }
 
-const tokenFormat = new Intl.NumberFormat("en-US");
-const secondsFormat = new Intl.NumberFormat("en-US", { maximumFractionDigits: 2 });
+function isTurnHeader(row: V4Row | undefined): row is V4TurnHeaderRow {
+  return row?.kind === "turnHeader" && "state" in row;
+}
+
+function elapsedMs(header: V4TurnHeaderRow): number | null {
+  const { startedAt, endedAt } = header;
+  return startedAt !== undefined && endedAt !== undefined && endedAt >= startedAt
+    ? endedAt - startedAt
+    : null;
+}
 
 export function createV4SessionProjection(
   paseoSessionId: string,
@@ -76,6 +91,12 @@ export function createV4SessionProjection(
   let lastErrorMessage: string | null = null;
   let lastEmittedErrorMessage: string | null = null;
   let config: V4SessionConfig | null = null;
+  // ZCode's totals for its current process; null until it reports them.
+  let runtime: RuntimeUsage | null = null;
+  // What the active turn started from; null for a turn that was already running when subscribed.
+  let turnStartUsage: RuntimeUsage | null = null;
+  // The last live turn that finished; null until one does.
+  let lastTurnTokens: MetricTokens | null = null;
 
   function applyConfig(next: z.infer<typeof sessionConfigSchema>): void {
     config = {
@@ -219,6 +240,7 @@ export function createV4SessionProjection(
     { contextWindow, cumulative }: z.infer<typeof sessionUsageSchema>,
     events: ProviderEvent[],
   ): void {
+    runtime = cumulative;
     events.push({
       type: "session.usage",
       sessionId: paseoSessionId,
@@ -235,22 +257,64 @@ export function createV4SessionProjection(
       },
     });
     if (reportSessionMetrics) {
-      const metrics = [
-        { label: "Runtime input tokens", value: tokenFormat.format(cumulative.inputTokens) },
-        { label: "Runtime output tokens", value: tokenFormat.format(cumulative.outputTokens) },
-        {
-          label: "Runtime cache read tokens",
-          value: tokenFormat.format(cumulative.cacheReadTokens),
-        },
-      ];
-      if (cumulative.cacheWriteTokens !== undefined) {
-        metrics.push({
-          label: "Runtime cache write tokens",
-          value: tokenFormat.format(cumulative.cacheWriteTokens),
-        });
-      }
-      events.push({ type: "session.metrics", sessionId: paseoSessionId, metrics });
+      events.push({
+        type: "session.metrics",
+        sessionId: paseoSessionId,
+        metrics: sessionMetrics(runtime, lastTurnTokens),
+      });
     }
+  }
+
+  /**
+   * Whether a control moves the session into a running phase, judged against the
+   * phase before it.
+   */
+  function opensTurn(nextControl: z.infer<typeof sessionControlSchema>): boolean {
+    return !isRunningPhase(phase) && isRunningPhase(nextControl.phase);
+  }
+
+  /**
+   * Records what the turn starts from. It has to run before the usage of the same
+   * patch is applied, or the turn's own tokens would be left out of its count.
+   */
+  function beginTurn(nextControl: z.infer<typeof sessionControlSchema>): void {
+    if (opensTurn(nextControl)) {
+      turnStartUsage = runtime;
+    }
+  }
+
+  /**
+   * The tokens of the turn that finished. Its prompt is the change in ZCode's
+   * totals; ZCode reports its output on the header.
+   */
+  function finishedTurnTokens(header: V4TurnHeaderRow): MetricTokens | null {
+    if (!turnStartUsage || !runtime || header.outputTokens === undefined) {
+      return null;
+    }
+    const prompt = usageDelta(turnStartUsage, runtime);
+    return {
+      input: prompt.input,
+      output: header.outputTokens,
+      cacheRead: prompt.cacheRead,
+      cacheWrite: prompt.cacheWrite,
+    };
+  }
+
+  /**
+   * When the turn's tool calls ran. ZCode numbers rows in arrival order, so the
+   * calls after the header belong to this turn; a call records its end only once it finished.
+   */
+  function turnToolRuns(headerRowId: number): TimeInterval[] {
+    const runs: TimeInterval[] = [];
+    for (const row of rows.values()) {
+      if (row.kind !== "toolCall" || !("toolCallId" in row) || row.rowId <= headerRowId) {
+        continue;
+      }
+      if (row.startedAt !== undefined && row.endedAt !== undefined) {
+        runs.push([row.startedAt, row.endedAt]);
+      }
+    }
+    return runs;
   }
 
   function emitStandaloneError(
@@ -281,7 +345,7 @@ export function createV4SessionProjection(
     events: ProviderEvent[],
     allowStandaloneError = true,
   ): void {
-    const prevPhase = phase;
+    const openingTurn = opensTurn(nextControl);
     phase = nextControl.phase;
     lastErrorMessage =
       nextControl.phase === "error"
@@ -291,7 +355,7 @@ export function createV4SessionProjection(
       lastEmittedErrorMessage = null;
     }
 
-    if (!isRunningPhase(prevPhase) && isRunningPhase(nextControl.phase)) {
+    if (openingTurn) {
       const header = Array.from(rows.values()).findLast(
         (row) => row.kind === "turnHeader" && "state" in row && row.state === "running",
       );
@@ -315,25 +379,21 @@ export function createV4SessionProjection(
       const header = activeTurnHeaderId === undefined ? undefined : rows.get(activeTurnHeaderId);
       activeTurnHeaderId = undefined;
       if (nextControl.phase === "completedSuccess") {
-        const metrics: ProviderMetric[] = [];
-        if (
-          header?.kind === "turnHeader" &&
-          "state" in header &&
-          header.state === "completedSuccess"
-        ) {
-          if ("outputTokens" in header && typeof header.outputTokens === "number") {
-            metrics.push({
-              label: "Output tokens",
-              value: tokenFormat.format(header.outputTokens),
-            });
-          }
-          if ("activeMs" in header && typeof header.activeMs === "number") {
-            metrics.push({
-              label: "Active time",
-              value: `${secondsFormat.format(header.activeMs / 1000)}s`,
-            });
-          }
-        }
+        const finished =
+          isTurnHeader(header) && header.state === "completedSuccess" ? header : undefined;
+        // A turn without its completed header, or without the totals it started from, says
+        // nothing about its tokens, so a partial count is never shown.
+        lastTurnTokens = finished ? finishedTurnTokens(finished) : null;
+        const metrics = finished
+          ? turnMetrics({
+              tokens: lastTurnTokens,
+              elapsedMs: elapsedMs(finished),
+              activeMs: finished.activeMs ?? null,
+              steps: finished.historyRoundCount ?? null,
+              toolRuns: turnToolRuns(finished.rowId),
+              fileChanges: finished.fileChanges ?? null,
+            })
+          : [];
         events.push({
           type: "session.turn",
           sessionId: paseoSessionId,
@@ -341,6 +401,13 @@ export function createV4SessionProjection(
           state: "completed",
           ...(metrics.length > 0 ? { metrics } : {}),
         });
+        if (reportSessionMetrics) {
+          events.push({
+            type: "session.metrics",
+            sessionId: paseoSessionId,
+            metrics: sessionMetrics(runtime, lastTurnTokens),
+          });
+        }
       } else if (nextControl.phase === "completedInterrupted") {
         events.push({
           type: "session.turn",
@@ -415,6 +482,22 @@ export function createV4SessionProjection(
 
     if (frame.payload.kind === "snapshot") {
       const snapshot = frame.payload.snapshot;
+      const previousHeader =
+        activeTurnHeaderId === undefined ? undefined : rows.get(activeTurnHeaderId);
+      const snapshotHeader = snapshot.rows.window.find((row) => row.rowId === activeTurnHeaderId);
+      const sameTurn =
+        snapshot.logEpoch === logEpoch &&
+        isTurnHeader(previousHeader) &&
+        isTurnHeader(snapshotHeader) &&
+        snapshotHeader.startedAt === previousHeader.startedAt &&
+        snapshotHeader.sourceCommandId === previousHeader.sourceCommandId &&
+        snapshotHeader.state ===
+          (isRunningPhase(snapshot.control.phase) ? "running" : "completedSuccess");
+      // A resync can carry the final totals and the turn completion together.
+      runtime = sameTurn ? (snapshot.usage?.cumulative ?? null) : null;
+      if (!sameTurn) {
+        turnStartUsage = null;
+      }
       logEpoch = snapshot.logEpoch;
       seq = snapshot.seq;
       revision = snapshot.revision;
@@ -530,6 +613,9 @@ export function createV4SessionProjection(
       }
 
       if (delta.op === "state.updated" && "patch" in delta) {
+        if (delta.patch.control !== undefined) {
+          beginTurn(delta.patch.control);
+        }
         if (delta.patch.usage) {
           emitUsage(delta.patch.usage, events);
         }
