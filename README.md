@@ -1,59 +1,78 @@
-# paseo-plugin-provider-zcode
+<h1 align="center">ZCode Provider Plugin for Paseo</h1>
 
-English | [한국어](README.ko.md)
+<p align="center">
+  <a href="https://github.com/jiho0307/paseo-plugin-provider-zcode/actions/workflows/ci.yml"><img src="https://github.com/jiho0307/paseo-plugin-provider-zcode/actions/workflows/ci.yml/badge.svg?branch=main" alt="CI on main"></a>
+  <a href="LICENSE"><img src="https://img.shields.io/badge/License-Apache_2.0-blue.svg" alt="Apache-2.0 license"></a>
+</p>
 
-A [Paseo](https://github.com/getpaseo/paseo) plugin that adds ZCode as an agent provider.
-It talks to the ZCode `app-server` directly over stdio using ZCode Protocol V4, and reuses the
-credentials of your local ZCode Desktop sign-in.
+<p align="center">
+  An unofficial <a href="https://github.com/getpaseo/paseo">Paseo</a> plugin for running ZCode agents with your ZCode Desktop sign-in.
+</p>
 
-## Requirements
+<p align="center">English · <a href="README.ko.md">한국어</a></p>
 
-| Component | Version                                |
-| --------- | -------------------------------------- |
-| Paseo     | >= 0.19.0                              |
-| ZCode CLI | >= 0.18.3 (bundled with ZCode Desktop) |
-| Node.js   | >= 22.16.0                             |
+<p align="center">
+  <a href="#quick-start">Install</a> · <a href="#features">Features</a> · <a href="docs/known-limitations/README.md">Known limitations</a>
+</p>
 
-ZCode Desktop must be installed and signed in on the same host as the Paseo daemon. By default the
-plugin launches `/usr/lib/zcode/glm/zcode.cjs app-server --stdio`.
+## Quick start
+
+The plugin uses the ZCode Desktop runtime and sign-in on the host that runs the Paseo daemon.
+
+1. Install ZCode Desktop and sign in on the host that runs the Paseo daemon.
+2. Turn on **Settings → Plugins → Enable plugins** for that daemon, then install the plugin.
+
+   ```bash
+   paseo plugin install git:jiho0307/paseo-plugin-provider-zcode
+   ```
+
+3. Create an agent in Paseo and choose **ZCode** as the provider.
+
+| Component                              | Minimum version |
+| -------------------------------------- | --------------- |
+| Paseo                                  | 0.19.0          |
+| ZCode CLI (bundled with ZCode Desktop) | 0.18.3          |
+| Node.js                                | 22.16.0         |
 
 > [!NOTE]
-> This plugin is developed and tested only on Arch Linux with the AUR `zcode-bin` package. The
-> default paths above come from that package. Other distributions, macOS, and Windows are untested.
+> Verified on Arch Linux with Paseo 0.19.1 and AUR `zcode-bin` 4.1.2-1 (ZCode CLI 0.18.3).
+> The default launch path comes from that package. Other distributions, macOS, and Windows are untested.
 
-## Install
+If ZCode is missing from the provider list, run `paseo plugin ls` to check that the plugin is
+running on the target daemon. Also check that you are signed in to ZCode Desktop on that host.
 
-Install directly from GitHub. Paseo runs `npm ci` on the daemon host to install the runtime dependencies.
+### Update and view logs
 
-```bash
-paseo plugin install git:jiho0307/paseo-plugin-provider-zcode
-```
-
-For local development, clone the repository and install from the checkout.
+Use the first command to update the plugin and the second to view its logs on the daemon.
 
 ```bash
-git clone https://github.com/jiho0307/paseo-plugin-provider-zcode.git paseo-plugin-provider-zcode
-cd paseo-plugin-provider-zcode
-npm install
-paseo plugin install "$PWD"
+paseo plugin update paseo-plugin-provider-zcode
+paseo plugin logs paseo-plugin-provider-zcode
 ```
 
-Update ZCode using the same method you used to install it. On Arch Linux, update the AUR
-`zcode-bin` package.
-
-Plugins run unsandboxed with the daemon user's access. The plugin reads ZCode's local credential
-and configuration files read-only to authenticate the `app-server` subprocess; it never writes
-them or returns tokens to clients.
+<p align="center">
+  <img src="assets/screenshot.png" width="700" alt="ZCode model selection, context window, and usage in Paseo">
+</p>
 
 ## Features
 
-- ZCode sessions as Paseo agents, including resume and import of existing ZCode sessions
-- Permission modes, plan mode, and model/thinking selection
-- Image attachments, todos, subagents, and context compaction
-- Paseo and ZCode MCP servers passed to the session
-- Z.ai usage reporting
+- Start or resume ZCode sessions in Paseo and [import saved sessions from the same directory](docs/known-limitations/session-import-limited-to-one-directory.md).
+- Choose a model, thinking level, permission mode, and plan mode.
+- Attach images and use todos, subagents, and context compaction.
+- [View and stop background work](docs/decisions/0008-background-work-pill.md) from the composer.
+- Use Paseo and ZCode MCP servers in new sessions. [Paseo MCP servers are missing after reopening a saved session](docs/known-limitations/paseo-mcp-servers-missing-after-resume.md).
+- View Z.ai usage in Paseo.
 
-### Provider capabilities
+### Import an existing ZCode session
+
+Open **Import session** from the Paseo workspace for the directory where the session started.
+Keep the picker scoped to that directory. The **All directories** view does not list ZCode
+sessions. [Session import scope](docs/known-limitations/session-import-limited-to-one-directory.md)
+
+See the [known limitations](docs/known-limitations/README.md) for details.
+
+<details>
+<summary>Provider capabilities</summary>
 
 Paseo provider capabilities (Paseo 0.19.0) and their status in this plugin. ❌ entries note whether
 the gap is in this plugin or in ZCode Protocol V4.
@@ -85,9 +104,26 @@ and enable specific features when negotiated with Paseo.
 | `request.cancel`              | Optional    | ❌     | Catalog lookup and runtime stop checks run synchronously, so they cannot be canceled while running. Revisited when both become cancellable tasks.                                                                                                                    |
 | `timeline.plugin`             | Optional    | ❌     | Paseo’s built-in tool UI already shows shell commands and output. A PDF creation test produced no ZCode V4 `artifact` rows to render. Revisited when a display need that the built-in tool UI cannot handle is confirmed along with ZCode V4 data for it.            |
 
-See [docs/known-limitations](docs/known-limitations) for current limitations.
+</details>
 
 ## Development
+
+The plugin launches `/usr/lib/zcode/glm/zcode.cjs app-server --stdio` by default and communicates
+over stdio using ZCode Protocol V4. On installation, Paseo runs `npm ci` on the daemon host to
+install runtime dependencies.
+
+The plugin runs unsandboxed with the daemon user's permissions. It uses read-only access to
+local ZCode credentials and settings to authenticate the `app-server` subprocess. Tokens stay on
+the daemon host.
+
+Clone and install the plugin from the local checkout.
+
+```bash
+git clone https://github.com/jiho0307/paseo-plugin-provider-zcode.git paseo-plugin-provider-zcode
+cd paseo-plugin-provider-zcode
+npm install
+paseo plugin install "$PWD"
+```
 
 ```bash
 npm run typecheck
@@ -96,6 +132,9 @@ npm run format:check
 npm run test:unit   # unit tests only
 npm test            # also runs E2E tests against a local ZCode install
 ```
+
+See the [design decisions](docs/decisions/README.md) for V4 communication, MCP configuration
+merging, and how the plugin displays background work.
 
 ## License
 

@@ -1,59 +1,78 @@
-# paseo-plugin-provider-zcode
+<h1 align="center">ZCode Provider Plugin for Paseo</h1>
 
-[English](README.md) | 한국어
+<p align="center">
+  <a href="https://github.com/jiho0307/paseo-plugin-provider-zcode/actions/workflows/ci.yml"><img src="https://github.com/jiho0307/paseo-plugin-provider-zcode/actions/workflows/ci.yml/badge.svg?branch=main" alt="CI on main"></a>
+  <a href="LICENSE"><img src="https://img.shields.io/badge/License-Apache_2.0-blue.svg" alt="Apache-2.0 license"></a>
+</p>
 
-ZCode를 에이전트 프로바이더로 추가하는 [Paseo](https://github.com/getpaseo/paseo)
-플러그인입니다. ZCode Protocol V4를 사용해 stdio로 ZCode `app-server`와 직접 통신하며, 로컬
-ZCode Desktop의 로그인 자격 증명을 재사용합니다.
+<p align="center">
+  ZCode Desktop 로그인으로 ZCode 에이전트를 실행하는 비공식 <a href="https://github.com/getpaseo/paseo">Paseo</a> 플러그인입니다.
+</p>
 
-## 요구 사항
+<p align="center"><a href="README.md">English</a> · 한국어</p>
 
-| 구성 요소 | 버전                               |
-| --------- | ---------------------------------- |
-| Paseo     | >= 0.19.0                          |
-| ZCode CLI | >= 0.18.3 (ZCode Desktop에 번들됨) |
-| Node.js   | >= 22.16.0                         |
+<p align="center">
+  <a href="#빠른-시작">설치</a> · <a href="#주요-기능">주요 기능</a> · <a href="docs/known-limitations/README.md">알려진 제한 사항</a>
+</p>
 
-Paseo 데몬과 같은 호스트에 ZCode Desktop이 설치되어 있고 로그인된 상태여야 합니다. 기본값으로
-플러그인은 `/usr/lib/zcode/glm/zcode.cjs app-server --stdio`를 실행합니다.
+## 빠른 시작
+
+플러그인은 Paseo 데몬 호스트에 설치된 ZCode Desktop의 런타임과 로그인 정보를 사용합니다.
+
+1. Paseo 데몬이 실행되는 호스트에 ZCode Desktop을 설치하고 로그인하세요.
+2. 해당 데몬의 **Settings → Plugins → Enable plugins**를 켠 뒤 플러그인을 설치하세요.
+
+   ```bash
+   paseo plugin install git:jiho0307/paseo-plugin-provider-zcode
+   ```
+
+3. Paseo에서 새 에이전트를 만들고 프로바이더로 **ZCode**를 선택하세요.
+
+| 구성 요소                        | 최소 버전 |
+| -------------------------------- | --------- |
+| Paseo                            | 0.19.0    |
+| ZCode CLI (ZCode Desktop에 포함) | 0.18.3    |
+| Node.js                          | 22.16.0   |
 
 > [!NOTE]
-> 이 플러그인은 Arch Linux의 AUR `zcode-bin` 패키지 환경에서만 개발 및 테스트되었습니다. 위 기본
-> 경로 역시 해당 패키지 기준이며, 다른 배포판과 macOS, Windows에서는 테스트되지 않았습니다.
+> 검증 환경은 Arch Linux, Paseo 0.19.1, AUR `zcode-bin` 4.1.2-1(ZCode CLI 0.18.3)입니다.
+> 기본 실행 경로는 이 패키지를 기준으로 하며, 다른 배포판과 macOS, Windows에서는 테스트하지 않았습니다.
 
-## 설치
+ZCode가 프로바이더 목록에 보이지 않으면 `paseo plugin ls`로 대상 데몬에서 플러그인이
+실행 중인지 확인하세요. 같은 호스트에서 ZCode Desktop에 로그인했는지도 확인하세요.
 
-GitHub에서 직접 설치할 수 있습니다. Paseo는 데몬 호스트에서 `npm ci`를 실행해 런타임 의존성을 설치합니다.
+### 업데이트와 로그 확인
 
-```bash
-paseo plugin install git:jiho0307/paseo-plugin-provider-zcode
-```
-
-로컬에서 개발하려면 저장소를 클론한 뒤 해당 경로에서 설치합니다.
+플러그인을 업데이트하거나 데몬에서 플러그인 로그를 확인하려면 아래 명령을 사용하세요.
 
 ```bash
-git clone https://github.com/jiho0307/paseo-plugin-provider-zcode.git paseo-plugin-provider-zcode
-cd paseo-plugin-provider-zcode
-npm install
-paseo plugin install "$PWD"
+paseo plugin update paseo-plugin-provider-zcode
+paseo plugin logs paseo-plugin-provider-zcode
 ```
 
-ZCode는 처음 설치할 때 사용한 방식으로 업데이트합니다. Arch Linux에서는 AUR의 `zcode-bin`
-패키지를 업데이트합니다.
+<p align="center">
+  <img src="assets/screenshot.png" width="700" alt="Paseo에서 ZCode 모델 선택과 컨텍스트 및 사용량을 보여주는 화면">
+</p>
 
-플러그인은 샌드박스 없이 데몬 사용자 권한으로 실행됩니다. 이 플러그인은 `app-server` 하위
-프로세스 인증을 위해 ZCode의 로컬 자격 증명 및 설정 파일을 읽기 전용으로만 읽으며, 해당 파일을
-수정하거나 클라이언트에 토큰을 반환하지 않습니다.
+## 주요 기능
 
-## 기능
+- 새 ZCode 세션을 시작하거나 기존 세션을 이어서 작업할 수 있습니다. [같은 디렉터리의 기존 세션을 가져올 수도 있습니다](docs/known-limitations/session-import-limited-to-one-directory.md).
+- 모델, 사고 수준, 권한 모드, 플랜 모드를 선택할 수 있습니다.
+- 이미지 첨부, 할 일 목록, 서브에이전트, 컨텍스트 압축을 지원합니다.
+- 메시지 입력창에서 [백그라운드 작업을 확인하고 중지할 수 있습니다](docs/decisions/0008-background-work-pill.md).
+- 새 세션에는 Paseo와 ZCode의 MCP 서버를 함께 전달합니다. [저장된 세션을 다시 열면 Paseo가 전달한 MCP 서버가 빠집니다](docs/known-limitations/paseo-mcp-servers-missing-after-resume.md).
+- Paseo에서 Z.ai 사용량을 확인할 수 있습니다.
 
-- 기존 ZCode 세션 이어하기(resume) 및 가져오기(import)를 포함한 Paseo 에이전트 연동
-- 권한 모드, 플랜 모드, 모델 및 사고(thinking) 설정 선택
-- 이미지 첨부, 할 일(todos), 서브에이전트, 컨텍스트 압축 지원
-- Paseo 및 ZCode MCP 서버를 세션에 전달
-- Z.ai 사용량 리포팅
+### 기존 ZCode 세션 가져오기
 
-### Provider capability
+세션을 시작했던 디렉터리의 Paseo 워크스페이스에서 **세션 가져오기**를 열고,
+가져오기 목록의 범위를 해당 디렉터리로 유지하세요. 전체 디렉터리 보기에서는 ZCode 세션이 표시되지
+않습니다. [세션 가져오기 범위](docs/known-limitations/session-import-limited-to-one-directory.md)
+
+자세한 제약은 [알려진 제한 사항](docs/known-limitations/README.md)을 참고하세요.
+
+<details>
+<summary>프로바이더 지원 항목</summary>
 
 Paseo 0.19.0이 정의한 provider capability와 이 플러그인의 지원 현황입니다. ❌ 항목의 비고에는
 이 플러그인이 아직 구현하지 않은 것인지, ZCode Protocol V4가 지원하지 않는 것인지를 적었습니다.
@@ -85,9 +104,24 @@ Paseo와 지원 여부를 협의한 뒤 해당 기능을 사용할 수 있습니
 | `request.cancel`              | 선택      | ❌   | 카탈로그 조회와 런타임 종료 가능 여부 확인은 동기적으로 처리하므로 실행 중에 취소할 수 없습니다. 두 작업이 취소 가능해지면 다시 검토합니다.                                                                                               |
 | `timeline.plugin`             | 선택      | ❌   | Paseo 기본 도구 UI에서 셸 명령과 출력을 볼 수 있습니다. PDF 생성 테스트에서는 렌더링할 ZCode V4 `artifact` 행이 들어오지 않았습니다. 기본 도구 UI로 표시하기 어려운 요구와 그에 대한 ZCode V4 행 데이터가 함께 확인되면 다시 검토합니다.  |
 
-현재 제한 사항은 [docs/known-limitations](docs/known-limitations)를 참고하세요.
+</details>
 
 ## 개발
+
+플러그인은 기본적으로 `/usr/lib/zcode/glm/zcode.cjs app-server --stdio`를 실행하며, stdio를 통해
+ZCode Protocol V4로 통신합니다. Paseo는 설치 시 데몬 호스트에서 `npm ci`로 런타임 의존성을 설치합니다.
+
+플러그인은 샌드박스 없이 데몬 사용자 권한으로 실행됩니다. `app-server` 인증에 사용하는 ZCode 로컬
+자격 증명과 설정은 읽기 전용으로 접근하며, 토큰은 데몬 호스트에 머뭅니다.
+
+저장소를 클론한 뒤 체크아웃 경로에서 설치하세요.
+
+```bash
+git clone https://github.com/jiho0307/paseo-plugin-provider-zcode.git paseo-plugin-provider-zcode
+cd paseo-plugin-provider-zcode
+npm install
+paseo plugin install "$PWD"
+```
 
 ```bash
 npm run typecheck
@@ -96,6 +130,9 @@ npm run format:check
 npm run test:unit   # 유닛 테스트만 실행
 npm test            # 로컬 ZCode 설치 환경을 대상으로 E2E 테스트도 함께 실행
 ```
+
+V4 통신, MCP 설정 병합, 백그라운드 작업 표시에 관한 내용은
+[설계 결정](docs/decisions/README.md)을 참고하세요.
 
 ## 라이선스
 
