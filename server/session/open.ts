@@ -1,4 +1,5 @@
 import { randomUUID } from "node:crypto";
+import { publishCommands } from "./commands";
 import type {
   ProviderCatalog,
   ProviderEvent,
@@ -60,16 +61,6 @@ const subscribeAckResultSchema = z.object({
     mode: z.enum(["snapshot", "resume"]),
     logEpoch: z.string().min(1),
   }),
-});
-
-const workspacePresentationSchema = z.object({
-  slashCommands: z.array(
-    z.object({
-      name: z.string().min(1),
-      description: z.string(),
-      inputHint: z.string().optional(),
-    }),
-  ),
 });
 
 function parsePersistedZCodeSessionId(persistence: ProviderPersistence | undefined): string | null {
@@ -292,36 +283,7 @@ export async function openSession(
       syncLiveSubsessions(session, subsessionContext);
     }
     if (capabilities.includes("prompt.command")) {
-      try {
-        const { slashCommands } = await transport.request(
-          "workspace/readPresentation",
-          {
-            workspace: {
-              workspacePath: session.workspacePath,
-              workspaceKey: session.workspacePath,
-            },
-          },
-          { resultSchema: workspacePresentationSchema, timeoutMs: 5_000 },
-        );
-        emit({
-          type: "session.commands",
-          sessionId: input.sessionId,
-          commands: slashCommands.map(({ name, description, inputHint }) => {
-            const argumentHint = inputHint?.replace(/^\/\S+\s*/, "");
-            return { name, description, ...(argumentHint ? { argumentHint } : {}) };
-          }),
-        });
-      } catch {
-        emit({
-          type: "session.notice",
-          sessionId: input.sessionId,
-          notice: {
-            id: "zcode-slash-commands",
-            severity: "warning",
-            title: "Could not load ZCode slash commands",
-          },
-        });
-      }
+      await publishCommands(transport, session, emit);
     }
     emit({
       type: "session.ready",

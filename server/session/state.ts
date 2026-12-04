@@ -6,6 +6,7 @@ export interface ActiveSession {
   parentSessionId?: string;
   zcodeSessionId: string;
   workspacePath: string;
+  slashMentions?: ReadonlyMap<string, string>;
   topic: string;
   subscriptionId: string;
   projection: V4SessionProjection;

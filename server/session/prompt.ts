@@ -192,7 +192,10 @@ export async function sendPrompt(
         ...(state.logEpoch ? { baseLogEpoch: state.logEpoch } : {}),
         type: "sendText",
         payload: {
-          text,
+          text: text.replace(/(^|\s)\/(skill:[^\s]+)(?=\s|$)/g, (match, prefix, name) => {
+            const mention = session.slashMentions?.get(name);
+            return mention ? prefix + mention : match;
+          }),
           ...(attachments.length > 0 ? { attachments } : {}),
           ...(steering ? { requestedDelivery: "guide" } : {}),
           ...(modelSelection ? { modelSelection } : {}),

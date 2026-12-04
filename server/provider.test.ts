@@ -64,6 +64,25 @@ function createFakeZCodeTransport(initialFrame?: ZCodeNotification) {
             { name: "init", description: "Initialize workspace", inputHint: "/init [notes]" },
           ],
         };
+      } else if (method === "skills/referenceCatalog") {
+        result = {
+          skills: [
+            {
+              name: "review",
+              description: "User review",
+              path: "/user/SKILL.md",
+              scope: "user",
+              enabled: true,
+            },
+            {
+              name: "review",
+              description: "Review changes",
+              path: "/workspace/review (local)/SKILL.md",
+              scope: "workspace",
+              enabled: true,
+            },
+          ],
+        };
       } else if (method === "v4/conversation/subscribe") {
         if (initialFrame) {
           emitNotification(initialFrame);
@@ -361,7 +380,7 @@ describe("createZCodeProvider", () => {
     await connection.close();
   });
 
-  it("publishes ZCode workspace slash commands and accepts selected commands", async () => {
+  it("publishes ZCode commands and skills and sends native skill mentions", async () => {
     const fake = createFakeZCodeTransport();
     const provider = createZCodeProvider({
       createTransport: () => fake.transport,
@@ -395,6 +414,7 @@ describe("createZCodeProvider", () => {
       commands: [
         { name: "compact", description: "Compact context" },
         { name: "init", description: "Initialize workspace", argumentHint: "[notes]" },
+        { name: "skill:review", description: "Review changes", kind: "skill" },
       ],
     });
     expect(events.at(-2)?.type).toBe("session.ready");
@@ -413,6 +433,28 @@ describe("createZCodeProvider", () => {
       type: "sendText",
       payload: { text: "/init notes" },
     });
+
+    for (const { input, text } of [
+      {
+        input: { type: "command" as const, name: "skill:review", arguments: "notes" },
+        text: "[$review](</workspace/review (local)/SKILL.md>) notes",
+      },
+      {
+        input: {
+          type: "message" as const,
+          content: [{ type: "text" as const, text: "Use /skill:review here" }],
+        },
+        text: "Use [$review](</workspace/review (local)/SKILL.md>) here",
+      },
+    ]) {
+      await connection.send({
+        type: "session.prompt",
+        sessionId: "paseo-1",
+        prompt: { clientMessageId: "mention-" + text, delivery: "auto", input },
+      });
+      await flushMicrotasks();
+      expect(fake.calls.at(-1)?.params).toMatchObject({ type: "sendText", payload: { text } });
+    }
 
     events.length = 0;
     await connection.send({
