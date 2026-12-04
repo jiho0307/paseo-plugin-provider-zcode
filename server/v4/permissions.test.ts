@@ -97,6 +97,44 @@ describe("mapPermissionResponseToV4Answer", () => {
     ).toEqual({ interactionId: "int-ask", answer: { action: "decline" } });
   });
 
+  it("answers MCP elicitations with option values in question order", () => {
+    const request = {
+      id: "mcp-elicit-1",
+      name: "McpElicitation",
+      kind: "question" as const,
+      input: {
+        questions: [
+          {
+            question: "Pick a deployment target\n\nRegion",
+            header: "Region",
+            options: [
+              { label: "Europe", value: "eu" },
+              { label: "United States", value: "us" },
+            ],
+          },
+          { question: "How many replicas?", header: "Replicas", options: [] },
+          { question: "Confirm?", header: "Confirm", options: [] },
+        ],
+      },
+    };
+
+    expect(
+      mapPermissionResponseToV4Answer("mcp-elicit-1", request, {
+        behavior: "allow",
+        updatedInput: { answers: { Region: "United States", Replicas: "3", Confirm: "" } },
+      }),
+    ).toEqual({
+      interactionId: "mcp-elicit-1",
+      answer: { action: "accept", content: { answer_0: "us", answer_1: "3" } },
+    });
+    expect(
+      mapPermissionResponseToV4Answer("mcp-elicit-1", request, {
+        behavior: "deny",
+        message: "Dismissed by user",
+      }),
+    ).toEqual({ interactionId: "mcp-elicit-1", answer: { action: "decline" } });
+  });
+
   it("rejects an AskUserQuestion approval without answers", () => {
     const request = {
       id: "int-ask",

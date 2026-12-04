@@ -1203,6 +1203,93 @@ describe("createV4SessionProjection", () => {
     ]);
   });
 
+  it("maps ZCode MCP elicitation requests to Paseo question permissions", () => {
+    const projection = createV4SessionProjection("paseo-sess-e");
+    const events = projection.applyWireFrame(
+      completeFrame("sub-1", 0, 1, {
+        kind: "snapshot",
+        snapshot: {
+          protocolVersion: 1,
+          sessionId: "z-sess-e",
+          logEpoch: "epoch-1",
+          seq: 1,
+          revision: 1,
+          control: { phase: "completedSuccess" },
+          pendingInteractions: [
+            {
+              interactionId: "mcp-elicit-1",
+              kind: "userInput",
+              payload: {
+                kind: "userInput",
+                prompt: "Pick a deployment target",
+                freeText: true,
+                toolName: "McpElicitation",
+                toolCallId: "tc-mcp",
+                schema: {
+                  interaction: "mcp_elicitation",
+                  serverName: "deployer",
+                  requestedSchema: { type: "object", properties: {} },
+                },
+                questions: [
+                  {
+                    header: "Region",
+                    question: "Pick a deployment target\n\nRegion",
+                    options: [
+                      { value: "eu", label: "Europe" },
+                      { value: "us", label: "United States" },
+                    ],
+                  },
+                  {
+                    header: "Replicas",
+                    question: "How many replicas?",
+                    options: [{ value: "__zcode_free_text__", label: "Type your answer" }],
+                  },
+                ],
+              },
+            },
+          ],
+          rows: { window: [] },
+        },
+      }),
+    );
+
+    expect(events).toEqual([
+      {
+        type: "session.permission",
+        sessionId: "paseo-sess-e",
+        request: {
+          id: "mcp-elicit-1",
+          name: "McpElicitation",
+          kind: "question",
+          title: "Question",
+          description: "Requested by the deployer MCP server.",
+          input: {
+            questions: [
+              {
+                question: "Pick a deployment target\n\nRegion",
+                header: "Region",
+                options: [
+                  { label: "Europe", value: "eu" },
+                  { label: "United States", value: "us" },
+                ],
+                multiSelect: false,
+                allowOther: false,
+              },
+              {
+                question: "How many replicas?",
+                header: "Replicas",
+                options: [],
+                multiSelect: false,
+                allowOther: false,
+              },
+            ],
+          },
+          metadata: { toolCallId: "tc-mcp" },
+        },
+      },
+    ]);
+  });
+
   it("reports the ZCode session mode and plan state from snapshots and config deltas", () => {
     const projection = createV4SessionProjection("paseo-sess-4");
     const config = { mode: "guarded", planEnabled: false };

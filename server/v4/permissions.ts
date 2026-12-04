@@ -51,8 +51,38 @@ const askUserQuestionPayloadSchema = z.object({
     .min(1),
 });
 
+const MCP_ELICITATION_TOOL_NAME = "McpElicitation";
+// ZCode gives free-text elicitation fields this placeholder option; Paseo shows a text field
+// for a question without options instead.
+const MCP_ELICITATION_FREE_TEXT_OPTION = "__zcode_free_text__";
+
+const mcpElicitationPayloadSchema = z.object({
+  kind: z.literal("userInput"),
+  toolName: z.literal(MCP_ELICITATION_TOOL_NAME),
+  toolCallId: z.string().optional(),
+  schema: z.object({
+    interaction: z.literal("mcp_elicitation"),
+    serverName: z.string().optional(),
+  }),
+  questions: z
+    .array(
+      z.object({
+        question: z.string(),
+        header: z.string(),
+        options: z.array(z.object({ value: z.string(), label: z.string() })),
+      }),
+    )
+    .min(1),
+});
+
 const questionRequestInputSchema = z.object({
-  questions: z.array(z.object({ question: z.string(), header: z.string() })),
+  questions: z.array(
+    z.object({
+      question: z.string(),
+      header: z.string(),
+      options: z.array(z.object({ label: z.string(), value: z.string().optional() })).optional(),
+    }),
+  ),
 });
 
 export class QuestionAnswersMissingError extends Error {
@@ -130,12 +160,47 @@ function mapQuestionInteraction(
   };
 }
 
+function mapMcpElicitationInteraction(
+  interaction: z.infer<typeof pendingInteractionSchema>,
+): ProviderPermissionRequest | null {
+  const parsed = mcpElicitationPayloadSchema.safeParse(interaction.payload);
+  if (!parsed.success) {
+    return null;
+  }
+
+  const { serverName } = parsed.data.schema;
+  return {
+    id: interaction.interactionId,
+    name: parsed.data.toolName,
+    kind: "question",
+    title: "Question",
+    ...(serverName ? { description: `Requested by the ${serverName} MCP server.` } : {}),
+    input: {
+      questions: parsed.data.questions.map((question) => ({
+        question: question.question,
+        header: question.header,
+        // Option values are kept because ZCode converts the answer by value, not by label.
+        options: question.options
+          .filter((option) => option.value !== MCP_ELICITATION_FREE_TEXT_OPTION)
+          .map((option) => ({ label: option.label, value: option.value })),
+        multiSelect: false,
+        allowOther: false,
+      })),
+    },
+    ...(parsed.data.toolCallId ? { metadata: { toolCallId: parsed.data.toolCallId } } : {}),
+  };
+}
+
 export function mapPermissionInteraction(
   interaction: z.infer<typeof pendingInteractionSchema>,
 ): ProviderPermissionRequest | null {
   const parsed = permissionPayloadSchema.safeParse(interaction.payload);
   if (!parsed.success) {
-    return mapQuestionInteraction(interaction) ?? mapPlanApprovalInteraction(interaction);
+    return (
+      mapQuestionInteraction(interaction) ??
+      mapMcpElicitationInteraction(interaction) ??
+      mapPlanApprovalInteraction(interaction)
+    );
   }
 
   const actions: ProviderPermissionAction[] = parsed.data.options.map((option) => {
@@ -166,31 +231,40 @@ export interface V4ResolveInteractionPayload {
     optionId?: string;
     freeText?: string;
     action: "accept" | "decline" | "cancel";
-    content?: { answer: string } | { answers: Record<string, string> };
+    content?: Record<string, string | Record<string, string>>;
   };
 }
 
-// Paseo's question card keys answers by header, while ZCode matches them to the full question text.
-function mapQuestionAnswers(
+// Paseo's question card keys answers by header and reports option labels. ZCode reads
+// AskUserQuestion answers by full question text, and MCP elicitation answers by question order
+// as option values that it converts to the server's requested types.
+function mapQuestionAnswerContent(
   interactionId: string,
   request: ProviderPermissionRequest,
   response: Extract<ProviderPermissionResponse, { behavior: "allow" }>,
-): Record<string, string> {
+): Record<string, string | Record<string, string>> {
   const answers = toJsonRecord(response.updatedInput?.answers);
   if (!answers) {
     throw new QuestionAnswersMissingError(interactionId);
   }
 
   const { questions } = questionRequestInputSchema.parse(request.input);
+  const isElicitation = request.name === MCP_ELICITATION_TOOL_NAME;
   const mapped: Record<string, string> = {};
-  for (const { question, header } of questions) {
+  questions.forEach(({ question, header, options }, index) => {
     const answer = answers[question] ?? answers[header];
-    if (typeof answer === "string") {
+    if (typeof answer !== "string" || answer.length === 0) {
+      return;
+    }
+    if (isElicitation) {
+      mapped[`answer_${index}`] =
+        options?.find((option) => option.label === answer)?.value ?? answer;
+    } else {
       mapped[question] = answer;
     }
-  }
+  });
 
-  return mapped;
+  return isElicitation ? mapped : { answers: mapped };
 }
 
 // ZCode reads a plan approval from `content.answer`: "approve" approves, and any other text is
@@ -224,7 +298,7 @@ export function mapPermissionResponseToV4Answer(
         response.behavior === "allow"
           ? {
               action: "accept",
-              content: { answers: mapQuestionAnswers(interactionId, request, response) },
+              content: mapQuestionAnswerContent(interactionId, request, response),
             }
           : { action: "decline" },
     };
