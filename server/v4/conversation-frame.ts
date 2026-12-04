@@ -59,6 +59,12 @@ export const subagentProjectionStateSchema = z.object({
   ended: z.array(subagentSummarySchema).default([]),
 });
 
+const goalStateSchema = z.object({
+  objective: z.string(),
+  status: z.enum(["active", "paused", "verifying", "verified", "notSatisfied", "failed"]),
+});
+export type V4GoalState = z.infer<typeof goalStateSchema>;
+
 const conversationSnapshotSchema = z.object({
   protocolVersion: z.literal(1),
   sessionId: z.string(),
@@ -68,6 +74,7 @@ const conversationSnapshotSchema = z.object({
   control: sessionControlSchema,
   usage: sessionUsageSchema.optional(),
   config: sessionConfigSchema.optional(),
+  goal: goalStateSchema.nullable().optional(),
   pendingInteractions: z.array(pendingInteractionSchema).default([]),
   subagents: subagentProjectionStateSchema.optional(),
   rows: z.object({
@@ -80,6 +87,7 @@ const statePatchSchema = z.object({
   control: sessionControlSchema.optional(),
   usage: sessionUsageSchema.optional(),
   config: sessionConfigSchema.optional(),
+  goal: goalStateSchema.nullable().optional(),
   pendingInteractions: z.array(pendingInteractionSchema).optional(),
   subagents: subagentProjectionStateSchema.optional(),
 });

@@ -8,6 +8,7 @@ import {
   logicalConversationFrameSchema,
   type LogicalConversationFrame,
   type V4SessionPhase,
+  type V4GoalState,
   type pendingInteractionSchema,
   type sessionConfigSchema,
   type sessionControlSchema,
@@ -42,6 +43,7 @@ export interface V4SessionProjectionState {
   activeTurnId: string | null;
   lastErrorMessage: string | null;
   config: V4SessionConfig | null;
+  goal: V4GoalState | null;
 }
 
 export interface V4SessionConfig {
@@ -91,6 +93,7 @@ export function createV4SessionProjection(
   let lastErrorMessage: string | null = null;
   let lastEmittedErrorMessage: string | null = null;
   let config: V4SessionConfig | null = null;
+  let goal: V4GoalState | null = null;
   // ZCode's totals for its current process; null until it reports them.
   let runtime: RuntimeUsage | null = null;
   // What the active turn started from; null for a turn that was already running when subscribed.
@@ -501,6 +504,7 @@ export function createV4SessionProjection(
       logEpoch = snapshot.logEpoch;
       seq = snapshot.seq;
       revision = snapshot.revision;
+      goal = snapshot.goal ?? null;
       rows.clear();
       compactionState.clear();
       emittedNotifications.clear();
@@ -622,6 +626,9 @@ export function createV4SessionProjection(
         if (delta.patch.revision !== undefined) {
           revision = delta.patch.revision;
         }
+        if (delta.patch.goal !== undefined) {
+          goal = delta.patch.goal;
+        }
         if (delta.patch.config) {
           applyConfig(delta.patch.config);
         }
@@ -650,7 +657,7 @@ export function createV4SessionProjection(
     },
 
     getState() {
-      return { logEpoch, seq, revision, phase, activeTurnId, lastErrorMessage, config };
+      return { logEpoch, seq, revision, phase, activeTurnId, lastErrorMessage, config, goal };
     },
 
     getSubagents() {

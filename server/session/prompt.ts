@@ -182,6 +182,65 @@ export async function sendPrompt(
       input.prompt.input.type === "command" && input.prompt.input.name === "goal"
         ? input.prompt.input.arguments.trim()
         : undefined;
+    const goalAction = goalArgs?.toLowerCase();
+    if (goalAction === "show") {
+      emit({
+        type: "session.notice",
+        sessionId: input.sessionId,
+        notice: state.goal
+          ? {
+              id: "zcode-goal-status",
+              severity: "info",
+              title: `Goal (${state.goal.status})`,
+              description: state.goal.objective,
+            }
+          : { id: "zcode-goal-status", severity: "info", title: "No ZCode goal is set" },
+      });
+      emit({
+        type: "session.prompt_result",
+        sessionId: input.sessionId,
+        clientMessageId: input.prompt.clientMessageId,
+        result: { type: "completed" },
+      });
+      return;
+    }
+
+    if (goalAction === "pause" || goalAction === "resume") {
+      const ack = await transport.request(
+        "v4/command",
+        {
+          commandId: input.prompt.clientMessageId,
+          clientId,
+          sessionId: session.zcodeSessionId,
+          baseRevision: state.revision,
+          ...(state.logEpoch ? { baseLogEpoch: state.logEpoch } : {}),
+          type: goalAction === "pause" ? "pauseGoal" : "resumeGoal",
+          payload: {},
+          issuedAt: Date.now(),
+        },
+        { resultSchema: promptAckSchema, timeoutMs: 15_000 },
+      );
+      const accepted = ack.status === "accepted" || ack.status === "duplicate";
+      emit({
+        type: "session.prompt_result",
+        sessionId: input.sessionId,
+        clientMessageId: input.prompt.clientMessageId,
+        result:
+          accepted || ack.status === "noop"
+            ? accepted && goalAction === "resume" && state.goal?.status === "paused"
+              ? { type: "turn", turnId: input.prompt.clientMessageId }
+              : { type: "completed" }
+            : {
+                type: "failed",
+                error: {
+                  ...(ack.reasonCode ? { code: ack.reasonCode } : {}),
+                  message: ack.message ?? `ZCode goal ${goalAction} ${ack.status}`,
+                },
+              },
+      });
+      return;
+    }
+
     let goalObjective: string | undefined;
     if (goalArgs !== undefined) {
       goalObjective = goalArgs.replace(/^replace(?:\s+|$)/i, "");
@@ -191,7 +250,15 @@ export async function sendPrompt(
           type: "session.prompt_result",
           sessionId: input.sessionId,
           clientMessageId: input.prompt.clientMessageId,
-          result: { type: "failed", error: { message: "Usage: /goal [replace] <objective>" } },
+          result: {
+            type: "failed",
+            error: {
+              message:
+                goalAction === "clear"
+                  ? "Clearing goals is not supported by ZCode V4"
+                  : "Usage: /goal [replace] <objective>",
+            },
+          },
         });
         return;
       }

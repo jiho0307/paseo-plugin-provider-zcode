@@ -406,7 +406,7 @@ describe("createZCodeProvider", () => {
         error: { code: "guard.planGoalMutuallyExclusive", message: "Plan is active" },
       },
     },
-    ...["", "replace", "resume", "pause", "clear", "show"].map((args) => ({
+    ...["", "replace"].map((args) => ({
       args,
       objective: "",
       ack: { status: "accepted" },
@@ -462,6 +462,72 @@ describe("createZCodeProvider", () => {
       type: "session.prompt_result",
       sessionId: "paseo-1",
       clientMessageId: "goal-1",
+      result,
+    });
+  });
+
+  it.each([
+    {
+      action: "pause",
+      status: "active",
+      requests: [{ type: "pauseGoal", payload: {}, baseRevision: 2, baseLogEpoch: "epoch-1" }],
+      notices: [],
+      result: { type: "completed" },
+    },
+    {
+      action: "resume",
+      status: "paused",
+      requests: [{ type: "resumeGoal", payload: {}, baseRevision: 2, baseLogEpoch: "epoch-1" }],
+      notices: [],
+      result: { type: "turn", turnId: "goal-control" },
+    },
+    {
+      action: "show",
+      status: "paused",
+      requests: [],
+      notices: [{ title: "Goal (paused)", description: "Ship the fix" }],
+      result: { type: "completed" },
+    },
+    {
+      action: "clear",
+      status: "paused",
+      requests: [],
+      notices: [],
+      result: { type: "failed", error: { message: "Clearing goals is not supported by ZCode V4" } },
+    },
+  ])("handles /goal $action", async ({ action, status, requests, notices, result }) => {
+    const { fake, connection, events } = await openConfiguredSession(DEFAULT_SESSION_CONFIG);
+    fake.emitNotification(
+      settingsFrame(2, {
+        op: "state.updated",
+        patch: { revision: 2, goal: { objective: "Ship the fix", status } },
+      }),
+    );
+    const callsBeforePrompt = fake.calls.length;
+    await connection.send({
+      type: "session.prompt",
+      sessionId: "paseo-1",
+      prompt: {
+        clientMessageId: "goal-control",
+        delivery: "auto",
+        input: { type: "command", name: "goal", arguments: action },
+      },
+    });
+    await flushMicrotasks();
+
+    expect(fake.calls.slice(callsBeforePrompt)).toMatchObject(
+      requests.map((params) => ({
+        method: "v4/command",
+        params: { commandId: "goal-control", ...params },
+      })),
+    );
+    expect(
+      events.filter((event) => event.type === "session.notice").map((event) => event.notice),
+    ).toMatchObject(notices);
+    expect(events.at(-1)).toEqual({
+      type: "session.prompt_result",
+      sessionId: "paseo-1",
+      clientMessageId: "goal-control",
       result,
     });
   });
@@ -667,7 +733,12 @@ describe("createZCodeProvider", () => {
     });
     const connection = await provider.connect({
       versions: [1],
-      capabilities: ["permission", "permission.tool_policy", "session.persistence"],
+      capabilities: [
+        "permission",
+        "permission.tool_policy",
+        "session.persistence",
+        "prompt.command",
+      ],
       launch: { command: DEFAULT_ZCODE_COMMAND[0], args: [], env: {} },
     });
     const events: ProviderEvent[] = [];
