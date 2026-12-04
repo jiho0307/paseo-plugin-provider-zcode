@@ -168,7 +168,7 @@ export function buildAccountProviderConfig(
   // ZCode joins the account and bundled layers by the runtime's path-derived revision.
   const sourceKey = createHash("sha256").update(path.resolve(builtinPath)).digest("hex");
   return {
-    revision: `account:paseo-native:${now()}`,
+    revision: `account:paseo-plugin-provider-zcode:${now()}`,
     basedOnZCodeBuiltinRevision: `zcode-builtin:${parsed.data.revision ?? 0}:${sourceKey}`,
     providers,
     states,

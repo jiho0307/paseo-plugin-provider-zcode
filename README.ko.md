@@ -2,7 +2,7 @@
 
 [English](README.md) | 한국어
 
-ZCode를 네이티브 에이전트 프로바이더로 추가하는 [Paseo](https://github.com/getpaseo/paseo)
+ZCode를 에이전트 프로바이더로 추가하는 [Paseo](https://github.com/getpaseo/paseo)
 플러그인입니다. ZCode Protocol V4를 사용해 stdio로 ZCode `app-server`와 직접 통신하며, 로컬
 ZCode Desktop의 로그인 자격 증명을 재사용합니다.
 

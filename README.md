@@ -2,7 +2,7 @@
 
 English | [한국어](README.ko.md)
 
-A [Paseo](https://github.com/getpaseo/paseo) plugin that adds ZCode as a native agent provider.
+A [Paseo](https://github.com/getpaseo/paseo) plugin that adds ZCode as an agent provider.
 It talks to the ZCode `app-server` directly over stdio using ZCode Protocol V4, and reuses the
 credentials of your local ZCode Desktop sign-in.
 

@@ -54,7 +54,7 @@ describe("provider-config", () => {
     );
 
     expect(payload).toEqual({
-      revision: "account:paseo-native:12345",
+      revision: "account:paseo-plugin-provider-zcode:12345",
       basedOnZCodeBuiltinRevision:
         "zcode-builtin:47:a83c538c3e14ce4e4f5e20acbead2ffc941ac23853a528e71d4db8bedddabd5f",
       providers: {

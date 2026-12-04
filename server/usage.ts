@@ -22,7 +22,7 @@ import {
 } from "./auth/provider-config";
 import { defaultResolveCatalog } from "./catalog";
 import { personalProviderConfigFilePath } from "./launch";
-import { ZCODE_NATIVE_PROVIDER_ID } from "./provider";
+import { ZCODE_PROVIDER_ID } from "./provider";
 
 const ZAI_ACCOUNT_PROVIDER_ID = "account:zai-individual-coding-plan";
 
@@ -171,11 +171,11 @@ export const zaiUsageSource: UsageSourceRegistration = {
   id: "zcode-zai",
   label: "ZCode",
   icon: "icon.svg",
-  provider: ZCODE_NATIVE_PROVIDER_ID,
-  providers: [ZCODE_NATIVE_PROVIDER_ID],
+  provider: ZCODE_PROVIDER_ID,
+  providers: [ZCODE_PROVIDER_ID],
   input: inputSchema,
   async discover(scope) {
-    if (scope.kind === "session" && scope.provider !== ZCODE_NATIVE_PROVIDER_ID) return [];
+    if (scope.kind === "session" && scope.provider !== ZCODE_PROVIDER_ID) return [];
     if (scope.kind === "session" && scope.model && !scope.launch) return [];
     const env = scope.launch?.env ?? (scope.kind === "session" ? scope.env : {});
     const baseDir = resolve(env.ZCODE_DATA_BASE_DIR?.trim() || homedir());

@@ -6,7 +6,7 @@ import type {
 import { describe, expect, it } from "vitest";
 import { DEFAULT_ZCODE_MODES } from "./catalog";
 import { DEFAULT_ZCODE_COMMAND } from "./launch";
-import { createZCodeNativeProvider, UnsupportedProviderProtocolError } from "./provider";
+import { createZCodeProvider, UnsupportedProviderProtocolError } from "./provider";
 import { ProviderConnectionClosedError } from "./session/connection";
 import type { ZCodeNotification, ZCodeServerRequest } from "./transport/protocol";
 import type { ZCodeTransport } from "./transport/stdio";
@@ -152,9 +152,9 @@ async function flushMicrotasks(): Promise<void> {
   await new Promise<void>((resolve) => setImmediate(resolve));
 }
 
-describe("createZCodeNativeProvider", () => {
+describe("createZCodeProvider", () => {
   it("registers ZCode metadata and the default app-server command", () => {
-    const provider = createZCodeNativeProvider();
+    const provider = createZCodeProvider();
 
     expect(provider.id).toBe("zcode");
     expect(provider.label).toBe("ZCode");
@@ -167,7 +167,7 @@ describe("createZCodeNativeProvider", () => {
 
   it("reports an unreadable built-in configuration from the effective launch", async () => {
     const configPath = "/custom/zcode-builtin.json";
-    const provider = createZCodeNativeProvider({
+    const provider = createZCodeProvider({
       async accessBuiltinConfig(path) {
         expect(path).toBe(configPath);
         return Promise.reject(new Error("File is unreadable"));
@@ -190,7 +190,7 @@ describe("createZCodeNativeProvider", () => {
 
   it("inspects the CLI version using the resolved launch and its environment", async () => {
     const signal = new AbortController().signal;
-    const provider = createZCodeNativeProvider({
+    const provider = createZCodeProvider({
       async runVersionCommand(command, args, options) {
         expect(command).toBe("/custom/node");
         expect(args).toEqual(["/custom/zcode.cjs", "--version"]);
@@ -216,7 +216,7 @@ describe("createZCodeNativeProvider", () => {
   });
 
   it("reports an unresolved CLI as not installed", async () => {
-    const provider = createZCodeNativeProvider({
+    const provider = createZCodeProvider({
       async runVersionCommand() {
         throw new Error("An unresolved CLI cannot be probed");
       },
@@ -231,7 +231,7 @@ describe("createZCodeNativeProvider", () => {
   });
 
   it("shares one catalogue key across targets for the same launch", async () => {
-    const provider = createZCodeNativeProvider();
+    const provider = createZCodeProvider();
     const launch = {
       command: "/custom/node",
       args: ["/custom/zcode.cjs", "app-server", "--stdio"],
@@ -261,13 +261,13 @@ describe("createZCodeNativeProvider", () => {
   });
 
   it("keeps target-specific catalogue caching without a launch", async () => {
-    const provider = createZCodeNativeProvider();
+    const provider = createZCodeProvider();
 
     await expect(provider.getCatalogCacheKey?.({ scope: "global" })).resolves.toBeUndefined();
   });
 
   it("rejects connect when protocol version 1 is not offered", async () => {
-    const provider = createZCodeNativeProvider();
+    const provider = createZCodeProvider();
 
     await expect(
       provider.connect({
@@ -313,7 +313,7 @@ describe("createZCodeNativeProvider", () => {
         },
       },
     });
-    const provider = createZCodeNativeProvider({
+    const provider = createZCodeProvider({
       createTransport: () => fake.transport,
       prepareTransport: async () => {},
       resolveCatalog: () => ({ models: [], modes: [] }),
@@ -363,7 +363,7 @@ describe("createZCodeNativeProvider", () => {
 
   it("publishes ZCode workspace slash commands and accepts selected commands", async () => {
     const fake = createFakeZCodeTransport();
-    const provider = createZCodeNativeProvider({
+    const provider = createZCodeProvider({
       createTransport: () => fake.transport,
       prepareTransport: async () => {},
       resolveCatalog: () => ({ models: [], modes: [] }),
@@ -532,7 +532,7 @@ describe("createZCodeNativeProvider", () => {
 
   async function openConfiguredSession(config: ProviderSessionConfig, resume = false) {
     const fake = createFakeZCodeTransport(snapshotFrame(1, "draft", "running"));
-    const provider = createZCodeNativeProvider({
+    const provider = createZCodeProvider({
       createTransport: () => fake.transport,
       prepareTransport: async () => {},
       resolveCatalog: () => ({ models: [], modes: [] }),
@@ -706,7 +706,7 @@ describe("createZCodeNativeProvider", () => {
     const fake = createFakeZCodeTransport();
     const staged: Array<{ data: string; mimeType: string }> = [];
     const removed: string[] = [];
-    const provider = createZCodeNativeProvider({
+    const provider = createZCodeProvider({
       createTransport: () => fake.transport,
       prepareTransport: async () => {},
       resolveCatalog: () => ({ models: [], modes: [] }),
@@ -1076,7 +1076,7 @@ describe("createZCodeNativeProvider", () => {
 
   it("opens a fresh V4 session, streams deltas, handles interrupt, and closes cleanly", async () => {
     const fake = createFakeZCodeTransport();
-    const provider = createZCodeNativeProvider({
+    const provider = createZCodeProvider({
       createTransport: () => fake.transport,
       prepareTransport: async () => {},
       resolveCatalog: () => ({
@@ -1371,7 +1371,7 @@ describe("createZCodeNativeProvider", () => {
         },
       },
     });
-    const provider = createZCodeNativeProvider({
+    const provider = createZCodeProvider({
       createTransport: () => fake.transport,
       prepareTransport: async () => {},
       resolveCatalog: () => ({
@@ -1470,7 +1470,7 @@ describe("createZCodeNativeProvider", () => {
 
   it("responds to catalog requests with ZCode modes and models", async () => {
     const fake = createFakeZCodeTransport();
-    const provider = createZCodeNativeProvider({
+    const provider = createZCodeProvider({
       createTransport: () => fake.transport,
       prepareTransport: async () => {},
       resolveCatalog: () => ({
@@ -1566,7 +1566,7 @@ describe("createZCodeNativeProvider", () => {
       defaultThinkingOption: "high",
     };
 
-    const provider = createZCodeNativeProvider({
+    const provider = createZCodeProvider({
       createTransport: () => fake.transport,
       prepareTransport: async () => {},
       resolveCatalog: () => catalog,
@@ -1732,7 +1732,7 @@ describe("createZCodeNativeProvider", () => {
   it("creates sessions with Paseo MCP servers merged with ZCode's own servers", async () => {
     const fake = createFakeZCodeTransport();
     const loadedFor: string[] = [];
-    const provider = createZCodeNativeProvider({
+    const provider = createZCodeProvider({
       createTransport: () => fake.transport,
       prepareTransport: async () => {},
       resolveCatalog: () => ({ models: [], modes: DEFAULT_ZCODE_MODES }),
@@ -1794,7 +1794,7 @@ describe("createZCodeNativeProvider", () => {
 
   it("rejects unknown provider options without changing the session", async () => {
     const fake = createFakeZCodeTransport();
-    const provider = createZCodeNativeProvider({
+    const provider = createZCodeProvider({
       createTransport: () => fake.transport,
       prepareTransport: async () => {},
       resolveCatalog: () => ({ models: [], modes: DEFAULT_ZCODE_MODES }),
@@ -1836,7 +1836,7 @@ describe("createZCodeNativeProvider", () => {
 
   it("follows plan mode changes that ZCode tools make", async () => {
     const fake = createFakeZCodeTransport();
-    const provider = createZCodeNativeProvider({
+    const provider = createZCodeProvider({
       createTransport: () => fake.transport,
       prepareTransport: async () => {},
       resolveCatalog: () => ({ models: [], modes: DEFAULT_ZCODE_MODES }),

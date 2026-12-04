@@ -3,7 +3,7 @@ import { describe, expect, it } from "vitest";
 import { z } from "zod";
 import { DEFAULT_ZCODE_MODES } from "../catalog";
 import { DEFAULT_ZCODE_COMMAND } from "../launch";
-import { createZCodeNativeProvider } from "../provider";
+import { createZCodeProvider } from "../provider";
 import type { ZCodeNotification, ZCodeServerRequest } from "../transport/protocol";
 import type { ZCodeTransport } from "../transport/stdio";
 
@@ -201,7 +201,7 @@ describe("session.subsession support", () => {
       },
     });
 
-    const provider = createZCodeNativeProvider({
+    const provider = createZCodeProvider({
       createTransport: () => fake.transport,
       prepareTransport: async () => {},
       resolveCatalog: () => ({ models: [], modes: DEFAULT_ZCODE_MODES }),
@@ -389,7 +389,7 @@ describe("session.subsession support", () => {
       },
     });
 
-    const provider = createZCodeNativeProvider({
+    const provider = createZCodeProvider({
       createTransport: () => fake.transport,
       prepareTransport: async () => {},
       resolveCatalog: () => ({ models: [], modes: DEFAULT_ZCODE_MODES }),
@@ -457,7 +457,7 @@ describe("session.subsession support", () => {
       },
     });
 
-    const provider = createZCodeNativeProvider({
+    const provider = createZCodeProvider({
       createTransport: () => fake.transport,
       prepareTransport: async () => {},
       resolveCatalog: () => ({ models: [], modes: DEFAULT_ZCODE_MODES }),
@@ -627,7 +627,7 @@ describe("session.subsession support", () => {
       },
     });
 
-    const provider = createZCodeNativeProvider({
+    const provider = createZCodeProvider({
       createTransport: () => fake.transport,
       prepareTransport: async () => {},
       resolveCatalog: () => ({ models: [], modes: DEFAULT_ZCODE_MODES }),
@@ -792,7 +792,7 @@ describe("session.subsession support", () => {
       },
     });
 
-    const provider = createZCodeNativeProvider({
+    const provider = createZCodeProvider({
       createTransport: () => fake.transport,
       prepareTransport: async () => {},
       resolveCatalog: () => ({ models: [], modes: DEFAULT_ZCODE_MODES }),
@@ -863,7 +863,7 @@ describe("session.subsession support", () => {
       },
     });
 
-    const provider = createZCodeNativeProvider({
+    const provider = createZCodeProvider({
       createTransport: () => fake.transport,
       prepareTransport: async () => {},
       resolveCatalog: () => ({ models: [], modes: DEFAULT_ZCODE_MODES }),

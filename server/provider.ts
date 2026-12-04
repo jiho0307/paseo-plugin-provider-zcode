@@ -21,7 +21,7 @@ import { createConnection } from "./session/connection";
 import { defaultImageStaging, type ImageStaging } from "./session/prompt";
 import type { ZCodeTransport } from "./transport/stdio";
 
-export const ZCODE_NATIVE_PROVIDER_ID = "zcode";
+export const ZCODE_PROVIDER_ID = "zcode";
 
 const SUPPORTED_CAPABILITIES = [
   "prompt.message",
@@ -46,12 +46,12 @@ export class UnsupportedProviderProtocolError extends Error {
 
 export class MissingProviderLaunchError extends Error {
   constructor() {
-    super(`Paseo did not supply a launch configuration for ${ZCODE_NATIVE_PROVIDER_ID}`);
+    super(`Paseo did not supply a launch configuration for ${ZCODE_PROVIDER_ID}`);
     this.name = "MissingProviderLaunchError";
   }
 }
 
-export interface ZCodeNativeProviderDependencies {
+export interface ZCodeProviderDependencies {
   accessBuiltinConfig?(path: string, mode: number): Promise<void>;
   runVersionCommand?: typeof execCommand;
   createTransport?(launch: ProviderLaunch): ZCodeTransport;
@@ -61,9 +61,7 @@ export interface ZCodeNativeProviderDependencies {
   imageStaging?: ImageStaging;
 }
 
-export function createZCodeNativeProvider(
-  deps: ZCodeNativeProviderDependencies = {},
-): ProviderRegistration {
+export function createZCodeProvider(deps: ZCodeProviderDependencies = {}): ProviderRegistration {
   const accessBuiltinConfig = deps.accessBuiltinConfig ?? access;
   const runVersionCommand = deps.runVersionCommand ?? execCommand;
   const createTransport = deps.createTransport ?? defaultCreateTransport;
@@ -75,9 +73,9 @@ export function createZCodeNativeProvider(
     ((cwd: string, launch: ProviderLaunch) => loadLocalZCodeMcpConfig(cwd, launch.env));
 
   return {
-    id: ZCODE_NATIVE_PROVIDER_ID,
+    id: ZCODE_PROVIDER_ID,
     label: "ZCode",
-    description: "Native ZCode provider connecting directly to ZCode app-server over stdio",
+    description: "ZCode provider connecting directly to ZCode app-server over stdio",
     icon: "icon.svg",
     docsUrl: "https://github.com/jiho0307/paseo-plugin-provider-zcode#requirements",
     command: DEFAULT_ZCODE_COMMAND,
