@@ -1,0 +1,32 @@
+# Background work status is only partially visible
+
+Status: reproduced on 2026-12-04 (ZCode CLI 0.18.3, Paseo 0.19.1).
+
+## Some completions leave no trace in the timeline
+
+When background work reports back while the session is idle, ZCode starts a
+turn for the result, and the plugin shows a `Background result` card titled
+with ZCode's summary of the work right before the model's reply. Results that
+arrive together become one turn, and the card joins their titles with a
+middle dot (`·`). ZCode also updates the original tool card, for example a
+backgrounded `Bash` call, with the final output.
+
+When a result arrives while a turn is running, ZCode adds it to that turn
+instead. It starts no turn and does not update the original tool card, so
+Paseo shows no `Background result` card, and the tool card keeps its
+`Command running in background ...` output. The model still receives the
+result and may mention it in its reply.
+
+ZCode sends nothing over V4 for these mid-turn results, so the plugin cannot
+show them.
+
+Reference: `persistBackgroundTaskNotificationBatch` in ZCode's
+`apps/zcode-cli/packages/core/src/runtime/methods/background-notifications.ts`.
+
+## The Background work panel stays empty
+
+Paseo lists an agent's running shells and monitors in its Background work
+panel and lets the user stop them there. Built-in providers fill the panel with
+`background_work` events, but the Paseo plugin SDK has no such event, so this
+plugin cannot list ZCode's background work there. Running background work
+appears only as tool cards in the timeline.
