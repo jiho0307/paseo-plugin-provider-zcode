@@ -8,6 +8,7 @@ export interface ActiveSession {
   zcodeSessionId: string;
   workspacePath: string;
   queuedInputs?: QueuedInputs;
+  pendingPromptAbort?: AbortController;
   slashMentions?: ReadonlyMap<string, string>;
   topic: string;
   subscriptionId: string;

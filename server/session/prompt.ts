@@ -1,7 +1,3 @@
-import { randomUUID } from "node:crypto";
-import { mkdir, rm, writeFile } from "node:fs/promises";
-import { tmpdir } from "node:os";
-import { basename, join } from "node:path";
 import type {
   ProviderEvent,
   ProviderInput,
@@ -11,6 +7,7 @@ import { z } from "zod";
 import { VALID_ZCODE_MODES } from "../catalog";
 import { renderPromptAttachmentAsText } from "../prompt-attachments";
 import type { ZCodeTransport } from "../transport/stdio";
+import { uploadImage, type ZCodeAttachmentRef } from "../v4/attachment-upload";
 import { buildZCodeModelSelection } from "./configuration";
 import type { ActiveSession } from "./state";
 
@@ -21,36 +18,9 @@ const promptAckSchema = z.object({
   result: z.object({ type: z.string(), delivery: z.string().optional() }).optional(),
 });
 
-/** Local files that carry inline prompt images to ZCode, which accepts attachments only by path. */
-export interface ImageStaging {
-  /** Writes a base64 image to disk and returns its absolute path. */
-  stage(data: string, mimeType: string): Promise<string>;
-  remove(path: string): Promise<void>;
-}
-
-interface ZCodeAttachmentRef {
-  ref: string;
-  fileName: string;
-  mime: string;
-  bytes: number;
-}
-
-export const defaultImageStaging: ImageStaging = {
-  async stage(data, mimeType) {
-    const dir = join(tmpdir(), "paseo-zcode-attachments");
-    await mkdir(dir, { recursive: true, mode: 0o700 });
-    const path = join(dir, `${randomUUID()}.${mimeType.split("/")[1]?.split(/[+;]/)[0] ?? "bin"}`);
-    await writeFile(path, Buffer.from(data, "base64"), { flag: "wx", mode: 0o600 });
-    return path;
-  },
-  async remove(path) {
-    await rm(path, { force: true });
-  },
-};
-
 async function buildPromptInput(
   prompt: ProviderPrompt,
-  stageImage: (data: string, mimeType: string) => Promise<string>,
+  attachImage: (data: string, mimeType: string) => Promise<ZCodeAttachmentRef>,
 ): Promise<{ text: string; attachments: ZCodeAttachmentRef[] }> {
   if (prompt.input.type === "command") {
     const args = prompt.input.arguments.trim();
@@ -64,13 +34,7 @@ async function buildPromptInput(
   const attachments: ZCodeAttachmentRef[] = [];
   for (const item of prompt.input.content) {
     if (item.type === "image") {
-      const path = await stageImage(item.data, item.mimeType);
-      attachments.push({
-        ref: path,
-        fileName: basename(path),
-        mime: item.mimeType,
-        bytes: Buffer.byteLength(item.data, "base64"),
-      });
+      attachments.push(await attachImage(item.data, item.mimeType));
     } else if (item.type === "uploaded_file") {
       attachments.push({
         ref: item.path,
@@ -91,13 +55,15 @@ export async function sendPrompt(
   {
     transport,
     clientId,
+    connectionId,
     emit,
-    stageImage,
+    ensurePromptActive,
   }: {
     transport: ZCodeTransport;
     clientId: string;
+    connectionId: string;
     emit: (event: ProviderEvent) => void;
-    stageImage: (turnId: string, data: string, mimeType: string) => Promise<string>;
+    ensurePromptActive: () => void;
   },
 ): Promise<void> {
   if (!session) {
@@ -266,16 +232,25 @@ export async function sendPrompt(
 
     const turnId = input.prompt.clientMessageId;
     const { text, attachments } = await buildPromptInput(input.prompt, (data, mimeType) =>
-      stageImage(turnId, data, mimeType),
+      uploadImage(
+        transport,
+        connectionId,
+        session.zcodeSessionId,
+        data,
+        mimeType,
+        ensurePromptActive,
+      ),
     );
+    ensurePromptActive();
+    const { revision, logEpoch } = session.projection.getState();
     const ack = await transport.request(
       "v4/command",
       {
         commandId: input.prompt.clientMessageId,
         clientId,
         sessionId: session.zcodeSessionId,
-        ...(state.revision > 0 ? { baseRevision: state.revision } : {}),
-        ...(state.logEpoch ? { baseLogEpoch: state.logEpoch } : {}),
+        ...(revision > 0 ? { baseRevision: revision } : {}),
+        ...(logEpoch ? { baseLogEpoch: logEpoch } : {}),
         type: goalObjective === undefined ? "sendText" : "sendGoalCommand",
         payload: {
           ...(goalObjective === undefined

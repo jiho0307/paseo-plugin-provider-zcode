@@ -3,7 +3,9 @@ import type {
   ProviderInput,
   ProviderSessionConfig,
 } from "@getpaseo/plugin/server/provider";
+import { createHash } from "node:crypto";
 import { describe, expect, it } from "vitest";
+import { z } from "zod";
 import { DEFAULT_ZCODE_MODES } from "./catalog";
 import { DEFAULT_ZCODE_COMMAND } from "./launch";
 import { createZCodeProvider, UnsupportedProviderProtocolError } from "./provider";
@@ -24,6 +26,7 @@ function createFakeZCodeTransport(initialFrame?: ZCodeNotification) {
   let permissionAck: unknown = { status: "accepted" };
   let promptAck: unknown = { status: "accepted", commandId: "cmd-next" };
   let commandQuery: unknown = { results: [] };
+  let beforeAttachmentChunk: (() => Promise<void>) | undefined;
 
   const transport: ZCodeTransport = {
     async request(
@@ -51,6 +54,17 @@ function createFakeZCodeTransport(initialFrame?: ZCodeNotification) {
         } else {
           result = { status: "accepted", commandId: "cmd-next" };
         }
+      } else if (method === "v4/attachment/begin") {
+        const { uploadId } = z.object({ uploadId: z.string() }).parse(params);
+        result = { uploadId, state: "staging", nextChunkIndex: 0 };
+      } else if (method === "v4/attachment/chunk") {
+        const { uploadId, chunkIndex } = z
+          .object({ uploadId: z.string(), chunkIndex: z.number() })
+          .parse(params);
+        await beforeAttachmentChunk?.();
+        result = { uploadId, nextChunkIndex: chunkIndex + 1 };
+      } else if (method === "v4/attachment/commit") {
+        result = { ref: "zcode-artifact://attachment/image-1" };
       } else if (method === "v4/commands/query") {
         result = commandQuery;
       } else if (method === "v4/conversation/rowsRange") {
@@ -137,6 +151,9 @@ function createFakeZCodeTransport(initialFrame?: ZCodeNotification) {
     transport,
     calls,
     emitNotification,
+    setBeforeAttachmentChunk(hook: () => Promise<void>) {
+      beforeAttachmentChunk = hook;
+    },
     setPromptAck(ack: unknown) {
       promptAck = ack;
     },
@@ -1034,25 +1051,12 @@ describe("createZCodeProvider", () => {
     },
   );
 
-  async function openImageSession(
-    stage: (data: string) => Promise<string> = async () => "/staged/image-1.png",
-  ) {
+  async function openImageSession() {
     const fake = createFakeZCodeTransport();
-    const staged: Array<{ data: string; mimeType: string }> = [];
-    const removed: string[] = [];
     const provider = createZCodeProvider({
       createTransport: () => fake.transport,
       prepareTransport: async () => {},
       resolveCatalog: () => ({ models: [], modes: [] }),
-      imageStaging: {
-        async stage(data, mimeType) {
-          staged.push({ data, mimeType });
-          return stage(data);
-        },
-        async remove(path) {
-          removed.push(path);
-        },
-      },
     });
     const connection = await provider.connect({
       versions: [1],
@@ -1067,10 +1071,10 @@ describe("createZCodeProvider", () => {
       history: "replay",
     });
     await flushMicrotasks();
-    return { fake, connection, staged, removed };
+    return { fake, connection };
   }
 
-  const IMAGE_PROMPT: ProviderInput = {
+  const IMAGE_PROMPT = {
     type: "session.prompt",
     sessionId: "paseo-1",
     prompt: {
@@ -1092,31 +1096,89 @@ describe("createZCodeProvider", () => {
         ],
       },
     },
-  };
+  } satisfies ProviderInput;
 
-  it("sends images and uploaded files to ZCode as local path attachments", async () => {
-    const { fake, connection, staged, removed } = await openImageSession();
+  it("uploads an inline image in chunks and sends its ref alongside an uploaded file", async () => {
+    const { fake, connection } = await openImageSession();
+    const data = Buffer.alloc(512 * 1024 + 1, 42);
+    const content = IMAGE_PROMPT.prompt.input.content;
+    const callCount = fake.calls.length;
 
-    await connection.send(IMAGE_PROMPT);
-    await flushMicrotasks();
-
-    expect(staged).toEqual([{ data: "aGVsbG8=", mimeType: "image/png" }]);
-    expect(fake.calls.at(-1)?.params).toMatchObject({
-      type: "sendText",
-      payload: {
-        text: "What is this?",
-        attachments: [
-          { ref: "/staged/image-1.png", fileName: "image-1.png", mime: "image/png", bytes: 5 },
-          { ref: "/uploads/notes.pdf", fileName: "notes.pdf", mime: "application/pdf", bytes: 42 },
-        ],
+    await connection.send({
+      ...IMAGE_PROMPT,
+      prompt: {
+        ...IMAGE_PROMPT.prompt,
+        input: {
+          type: "message",
+          content: [
+            content[0],
+            { type: "image", data: data.toString("base64"), mimeType: "image/png" },
+            content[2],
+          ],
+        },
       },
     });
-
-    fake.emitNotification(snapshotFrame(1, "running", "running"));
-    expect(removed).toEqual([]);
-    fake.emitNotification(snapshotFrame(2, "completedSuccess", "completed"));
     await flushMicrotasks();
-    expect(removed).toEqual(["/staged/image-1.png"]);
+
+    const subscription = fake.calls.find(({ method }) => method === "v4/conversation/subscribe");
+    const { connectionId } = z.object({ connectionId: z.string() }).parse(subscription?.params);
+    const { uploadId } = z.object({ uploadId: z.uuid() }).parse(fake.calls[callCount]?.params);
+    const upload = { connectionId, uploadId, sessionId: "zcode-sess-1" };
+    expect(fake.calls.slice(callCount)).toEqual([
+      {
+        method: "v4/attachment/begin",
+        params: {
+          ...upload,
+          fileName: "image.png",
+          mime: "image/png",
+          totalBytes: data.length,
+          totalChunks: 2,
+          checksum: `sha256:${createHash("sha256").update(data).digest("hex")}`,
+        },
+      },
+      {
+        method: "v4/attachment/chunk",
+        params: {
+          ...upload,
+          chunkIndex: 0,
+          dataBase64: data.subarray(0, -1).toString("base64"),
+        },
+      },
+      {
+        method: "v4/attachment/chunk",
+        params: {
+          ...upload,
+          chunkIndex: 1,
+          dataBase64: "Kg==",
+        },
+      },
+      { method: "v4/attachment/commit", params: upload },
+      {
+        method: "v4/command",
+        params: expect.objectContaining({
+          type: "sendText",
+          payload: {
+            text: "What is this?",
+            mode: "build",
+            planEnabled: false,
+            attachments: [
+              {
+                ref: "zcode-artifact://attachment/image-1",
+                fileName: "image.png",
+                mime: "image/png",
+                bytes: data.length,
+              },
+              {
+                ref: "/uploads/notes.pdf",
+                fileName: "notes.pdf",
+                mime: "application/pdf",
+                bytes: 42,
+              },
+            ],
+          },
+        }),
+      },
+    ]);
     await connection.close();
   });
 
@@ -1155,8 +1217,8 @@ describe("createZCodeProvider", () => {
     await connection.close();
   });
 
-  it("declines steer without an active turn before staging attachments", async () => {
-    const { fake, connection, staged } = await openImageSession();
+  it("declines steer without an active turn before uploading attachments", async () => {
+    const { fake, connection } = await openImageSession();
     const callCount = fake.calls.length;
     const events: ProviderEvent[] = [];
     connection.onEvent((event) => events.push(event));
@@ -1168,7 +1230,6 @@ describe("createZCodeProvider", () => {
     await flushMicrotasks();
 
     expect(fake.calls).toHaveLength(callCount);
-    expect(staged).toEqual([]);
     expect(events).toEqual([
       {
         type: "session.prompt_result",
@@ -1180,8 +1241,8 @@ describe("createZCodeProvider", () => {
     await connection.close();
   });
 
-  it("keeps a queued steer image until its own turn finishes", async () => {
-    const { fake, connection, removed } = await openImageSession();
+  it("sends the committed image ref when ZCode queues a steer", async () => {
+    const { fake, connection } = await openImageSession();
     fake.emitNotification(snapshotFrame(1, "running", "running", "active-1"));
     fake.setPromptAck({
       status: "accepted",
@@ -1203,7 +1264,12 @@ describe("createZCodeProvider", () => {
       payload: {
         requestedDelivery: "guide",
         attachments: [
-          { ref: "/staged/image-1.png", fileName: "image-1.png", mime: "image/png", bytes: 5 },
+          {
+            ref: "zcode-artifact://attachment/image-1",
+            fileName: "image.png",
+            mime: "image/png",
+            bytes: 5,
+          },
           { ref: "/uploads/notes.pdf", fileName: "notes.pdf", mime: "application/pdf", bytes: 42 },
         ],
       },
@@ -1227,12 +1293,6 @@ describe("createZCodeProvider", () => {
       },
     ]);
 
-    fake.emitNotification(snapshotFrame(2, "completedSuccess", "completed", "active-1"));
-    fake.emitNotification(snapshotFrame(3, "running", "running"));
-    expect(removed).toEqual([]);
-    fake.emitNotification(snapshotFrame(4, "completedSuccess", "completed"));
-    await flushMicrotasks();
-    expect(removed).toEqual(["/staged/image-1.png"]);
     await connection.close();
   });
 
@@ -1442,75 +1502,92 @@ describe("createZCodeProvider", () => {
     await connection.close();
   });
 
-  it("removes staged images when ZCode rejects the prompt", async () => {
-    const { fake, connection, removed } = await openImageSession();
-    fake.setPromptAck({ commandId: "img-1", status: "failed", message: "busy" });
+  it("aborts a failed image upload and reports the original error without sending a prompt", async () => {
+    const { fake, connection } = await openImageSession();
+    fake.setBeforeAttachmentChunk(async () => {
+      throw new Error("upload rejected");
+    });
+    const events: ProviderEvent[] = [];
+    connection.onEvent((event) => events.push(event));
+    const callCount = fake.calls.length;
 
     await connection.send(IMAGE_PROMPT);
     await flushMicrotasks();
 
-    expect(removed).toEqual(["/staged/image-1.png"]);
-    await connection.close();
-  });
-
-  it("removes already staged images when staging a later image fails", async () => {
-    const { connection, removed } = await openImageSession(async (data) => {
-      if (data === "Ynll") {
-        throw new Error("disk full");
-      }
-      return "/staged/first.png";
+    expect(fake.calls.slice(callCount).map(({ method }) => method)).toEqual([
+      "v4/attachment/begin",
+      "v4/attachment/chunk",
+      "v4/attachment/abort",
+    ]);
+    expect(fake.calls.at(-1)?.params).toEqual({
+      connectionId: expect.stringMatching(/^paseo-conn-/),
+      uploadId: expect.stringMatching(/^[0-9a-f-]{36}$/),
+      sessionId: "zcode-sess-1",
     });
-    const events: ProviderEvent[] = [];
-    connection.onEvent((event) => events.push(event));
-
-    await connection.send({
-      type: "session.prompt",
-      sessionId: "paseo-1",
-      prompt: {
-        clientMessageId: "img-2",
-        delivery: "auto",
-        input: {
-          type: "message",
-          content: [
-            { type: "image", data: "aGk=", mimeType: "image/png" },
-            { type: "image", data: "Ynll", mimeType: "image/png" },
-          ],
-        },
-      },
-    });
-    await flushMicrotasks();
-
     expect(events).toEqual([
       {
         type: "session.prompt_result",
         sessionId: "paseo-1",
-        clientMessageId: "img-2",
-        result: { type: "failed", error: { message: "disk full" } },
+        clientMessageId: "img-1",
+        result: { type: "failed", error: { message: "upload rejected" } },
       },
     ]);
-    expect(removed).toEqual(["/staged/first.png"]);
     await connection.close();
   });
 
-  it("removes staged images of unfinished turns when the connection closes", async () => {
-    const { connection, removed } = await openImageSession();
+  it("aborts the upload without committing or sending the prompt when the session closes", async () => {
+    const { fake, connection } = await openImageSession();
+    const chunk = Promise.withResolvers<void>();
+    fake.setBeforeAttachmentChunk(() => chunk.promise);
+    const callCount = fake.calls.length;
 
     await connection.send(IMAGE_PROMPT);
     await flushMicrotasks();
-    expect(removed).toEqual([]);
+    await connection.send({ type: "session.close", sessionId: "paseo-1", requestId: "close" });
+    await flushMicrotasks();
+    chunk.resolve();
+    await flushMicrotasks();
 
+    expect(fake.calls.slice(callCount).map(({ method }) => method)).toEqual([
+      "v4/attachment/begin",
+      "v4/attachment/chunk",
+      "v4/conversation/unsubscribe",
+      "v4/attachment/abort",
+    ]);
     await connection.close();
-    expect(removed).toEqual(["/staged/image-1.png"]);
   });
 
-  it("removes staged images of unfinished turns when the ZCode process exits", async () => {
-    const { fake, connection, removed } = await openImageSession();
+  it("aborts an image upload when the prompt is interrupted", async () => {
+    const { fake, connection } = await openImageSession();
+    const chunk = Promise.withResolvers<void>();
+    fake.setBeforeAttachmentChunk(() => chunk.promise);
+    const callCount = fake.calls.length;
+    const events: ProviderEvent[] = [];
+    connection.onEvent((event) => events.push(event));
 
     await connection.send(IMAGE_PROMPT);
     await flushMicrotasks();
-    fake.emitClose(new Error("exited"));
+    await connection.send({ type: "session.interrupt", sessionId: "paseo-1", requestId: "stop" });
+    await flushMicrotasks();
+    chunk.resolve();
+    await flushMicrotasks();
 
-    expect(removed).toEqual(["/staged/image-1.png"]);
+    expect(fake.calls.slice(callCount).map(({ method }) => method)).toEqual([
+      "v4/attachment/begin",
+      "v4/attachment/chunk",
+      "v4/command",
+      "v4/attachment/abort",
+    ]);
+    expect(fake.calls[callCount + 2]?.params).toMatchObject({ type: "stop" });
+    expect(events).toEqual([
+      { type: "request.completed", requestId: "stop" },
+      {
+        type: "session.prompt_result",
+        sessionId: "paseo-1",
+        clientMessageId: "img-1",
+        result: { type: "failed", error: { message: "ZCode prompt was interrupted" } },
+      },
+    ]);
     await connection.close();
   });
 

@@ -19,4 +19,4 @@
 - [Structured output schemas are unsupported](prompt-output-schemas-unsupported.md)
 - [`/compact` instructions are ignored](compact-ignores-custom-instructions.md)
 - [`/goal clear` is unsupported](goal-clear-unsupported.md)
-- [Temporary image files can remain after an abrupt shutdown](image-files-after-abrupt-shutdown.md)
+- ZCode can retain a committed inline image in its session storage if the process is killed before the message is sent. An upload interrupted before commit must start again.

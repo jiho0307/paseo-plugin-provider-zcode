@@ -16,7 +16,7 @@ import { readSessionsIndex } from "../v4/sessions-index";
 import { unsubscribeV4 } from "../v4/subscription";
 import { configureSession, syncZCodeConfig } from "./configuration";
 import { openSession } from "./open";
-import { sendPrompt, type ImageStaging } from "./prompt";
+import { sendPrompt } from "./prompt";
 import type { QueuedInputsFactory } from "./queued-inputs";
 import type { ActiveSession, SessionFrame } from "./state";
 import {
@@ -58,7 +58,6 @@ export function createConnection(
   capabilities: readonly string[],
   getCatalog: () => ProviderCatalog,
   loadMcpConfig: (cwd: string) => ZCodeMcpConfig,
-  imageStaging: ImageStaging,
   queuedInputs?: QueuedInputsFactory,
 ): ProviderConnection {
   const connectionId = `paseo-conn-${randomUUID()}`;
@@ -68,10 +67,6 @@ export function createConnection(
   const sessionsByTopic = new Map<string, ActiveSession>();
   const openingFrames = new Map<string, SessionFrame[]>();
   const openingSubsessions = new Set<string>();
-  // ZCode reads a staged image once, when the turn builds its first model request, and keeps the
-  // bytes in its own session store; a queued prompt may run long after sendText is acknowledged.
-  // ZCode discards queued inputs when a session resumes, so files are useless once the process ends.
-  const stagedImagesByTurn = new Map<string, string[]>();
   let closed = false;
 
   const subsessionContext: SubsessionContext = {
@@ -85,30 +80,6 @@ export function createConnection(
     isClosed: () => closed,
     emit,
   };
-
-  async function stageImage(turnId: string, data: string, mimeType: string): Promise<string> {
-    const path = await imageStaging.stage(data, mimeType);
-    // Register each file so a failure staging a later image still releases earlier ones.
-    stagedImagesByTurn.set(turnId, [...(stagedImagesByTurn.get(turnId) ?? []), path]);
-    return path;
-  }
-
-  function releaseStagedImages(turnId: string): void {
-    const paths = stagedImagesByTurn.get(turnId);
-    if (!paths) {
-      return;
-    }
-    stagedImagesByTurn.delete(turnId);
-    for (const path of paths) {
-      void imageStaging.remove(path).catch(() => {});
-    }
-  }
-
-  function releaseAllStagedImages(): void {
-    for (const turnId of Array.from(stagedImagesByTurn.keys())) {
-      releaseStagedImages(turnId);
-    }
-  }
 
   async function applyPendingTitle(session: ActiveSession, title: string): Promise<void> {
     try {
@@ -139,11 +110,6 @@ export function createConnection(
   }
 
   function emit(event: ProviderEvent): void {
-    if (event.type === "session.turn" && event.state !== "started") {
-      releaseStagedImages(event.turnId);
-    } else if (event.type === "session.prompt_result" && event.result.type === "failed") {
-      releaseStagedImages(event.clientMessageId);
-    }
     if (closed) {
       return;
     }
@@ -236,7 +202,6 @@ export function createConnection(
     sessionsByTopic.clear();
     openingFrames.clear();
     openingSubsessions.clear();
-    releaseAllStagedImages();
   });
 
   async function handleSessions(
@@ -321,6 +286,10 @@ export function createConnection(
       return;
     }
 
+    session.pendingPromptAbort?.abort(
+      new DOMException("ZCode prompt was interrupted", "AbortError"),
+    );
+    delete session.pendingPromptAbort;
     try {
       await transport.request(
         "v4/command",
@@ -481,14 +450,28 @@ export function createConnection(
           emit,
         });
         return;
-      case "session.prompt":
-        void sendPrompt(input, sessions.get(input.sessionId), {
+      case "session.prompt": {
+        const session = sessions.get(input.sessionId);
+        const pendingPromptAbort = session
+          ? (session.pendingPromptAbort ??= new AbortController())
+          : undefined;
+        void sendPrompt(input, session, {
           transport,
           clientId,
+          connectionId,
           emit,
-          stageImage,
+          ensurePromptActive() {
+            if (closed) {
+              throw new ProviderConnectionClosedError();
+            }
+            if (sessions.get(input.sessionId) !== session) {
+              throw new SessionNotFoundError(input.sessionId);
+            }
+            pendingPromptAbort?.signal.throwIfAborted();
+          },
         });
         return;
+      }
       case "session.interrupt":
         void handleSessionInterrupt(input);
         return;
@@ -566,7 +549,6 @@ export function createConnection(
       openingSubsessions.clear();
       listeners.clear();
       await transport.close();
-      releaseAllStagedImages();
     },
   };
 }
