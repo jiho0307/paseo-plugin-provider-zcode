@@ -148,6 +148,7 @@ export function createV4SessionProjection(
   const rows = new Map<number, V4Row>();
   const compactionState = new Map<number, "loading" | "completed">();
   const emittedNotifications = new Map<number, string>();
+  const emittedBackgroundResults = new Set<number>();
   const pendingPermissions = new Map<string, ProviderPermissionRequest>();
   const subagents = new Map<string, V4SubagentDescriptor>();
   const ignoredHistoricalSubagentIds = new Set<string>();
@@ -223,7 +224,17 @@ export function createV4SessionProjection(
     return undefined;
   }
 
+  function projectBackgroundResult(row: V4TurnHeaderRow): ProviderTimelineItem | null {
+    if (emittedBackgroundResults.has(row.rowId)) return null;
+    const item = rowToTimelineItem(row);
+    if (item) emittedBackgroundResults.add(row.rowId);
+    return item;
+  }
+
   function projectRow(row: V4Row): ProviderTimelineItem | null {
+    // ZCode appends the header before it reports the running phase. Paseo needs
+    // the turn-start event first so it can attach the result card to that turn.
+    if (isTurnHeader(row)) return null;
     const id = `zcode-row-${row.rowId}`;
 
     if (row.kind === "subagent" && "subagentType" in row) {
@@ -542,6 +553,7 @@ export function createV4SessionProjection(
       }
       if (snapshot.logEpoch !== logEpoch) {
         backgroundTurnId = null;
+        emittedBackgroundResults.clear();
       }
       logEpoch = snapshot.logEpoch;
       seq = snapshot.seq;
@@ -567,6 +579,9 @@ export function createV4SessionProjection(
           emittedNotifications.delete(rowId);
         }
       }
+      for (const rowId of emittedBackgroundResults) {
+        if (!rows.has(rowId)) emittedBackgroundResults.delete(rowId);
+      }
       hasAppliedSnapshot = true;
 
       const hadActiveTurn = activeTurnId !== null;
@@ -575,6 +590,9 @@ export function createV4SessionProjection(
       const skipEndedSubagents = !shouldReplay;
       for (const row of snapshot.rows.window) {
         recordSubagentRow(row, skipEndedSubagents);
+        if (!shouldReplay && isTurnHeader(row) && row.origin === "backgroundResult") {
+          emittedBackgroundResults.add(row.rowId);
+        }
       }
       if (snapshot.subagents) {
         recordSubagentState(snapshot.subagents, skipEndedSubagents);
@@ -585,10 +603,10 @@ export function createV4SessionProjection(
         for (const row of snapshot.rows.window) {
           // Paseo merges timeline items only within a turn, so a row it already has as it
           // is must not be sent again.
-          if (isDeepStrictEqual(previousRows.get(row.rowId), row)) {
+          if (!isTurnHeader(row) && isDeepStrictEqual(previousRows.get(row.rowId), row)) {
             continue;
           }
-          const item = projectRow(row);
+          const item = isTurnHeader(row) ? projectBackgroundResult(row) : projectRow(row);
           if (item) {
             events.push({ type: "timeline.item", sessionId: paseoSessionId, item });
           }
@@ -642,6 +660,7 @@ export function createV4SessionProjection(
             rows.delete(rowId);
             compactionState.delete(rowId);
             emittedNotifications.delete(rowId);
+            emittedBackgroundResults.delete(rowId);
           }
         }
         continue;
@@ -712,7 +731,13 @@ export function createV4SessionProjection(
           recordSubagentState(delta.patch.subagents, false);
         }
         if (delta.patch.control !== undefined) {
+          const openingTurn = opensTurn(delta.patch.control);
           emitPhaseTransition(delta.patch.control, events);
+          if (openingTurn && activeTurnHeaderId !== undefined) {
+            const header = rows.get(activeTurnHeaderId);
+            const item = isTurnHeader(header) ? projectBackgroundResult(header) : null;
+            if (item) events.push({ type: "timeline.item", sessionId: paseoSessionId, item });
+          }
         }
       }
     }

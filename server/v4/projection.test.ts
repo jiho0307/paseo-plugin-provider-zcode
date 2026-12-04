@@ -1989,6 +1989,98 @@ describe("createV4SessionProjection", () => {
     });
   });
 
+  it("emits a background result once, after starting its turn", () => {
+    const projection = createV4SessionProjection("paseo-sess");
+    const header = {
+      rowId: 2,
+      kind: "turnHeader",
+      origin: "backgroundResult",
+      sourceCommandId: "background-turn",
+      originMeta: { backgroundSource: "bash", workId: "exec_1", title: "Sleep" },
+      state: "running",
+    };
+    const completed = { ...header, state: "completedSuccess" };
+    const result = {
+      type: "timeline.item",
+      sessionId: "paseo-sess",
+      item: {
+        id: "zcode-row-2",
+        type: "tool_call",
+        callId: "zcode-background-result-2",
+        name: "background_result",
+        status: "completed",
+        error: null,
+        detail: { type: "plain_text", label: "Sleep", icon: "wrench" },
+        metadata: { backgroundSource: "bash", workId: "exec_1" },
+      },
+    };
+
+    projection.applyWireFrame(
+      completeFrame("sub-1", 0, 1, { kind: "snapshot", snapshot: snapshot(1, []) }),
+    );
+    expect(
+      projection.applyWireFrame(
+        completeFrame("sub-1", 1, 2, {
+          kind: "deltas",
+          deltas: [{ op: "row.appended", row: header }],
+        }),
+      ),
+    ).toEqual([]);
+    expect(
+      projection.applyWireFrame(
+        completeFrame("sub-1", 2, 3, {
+          kind: "deltas",
+          deltas: [{ op: "state.updated", patch: { control: { phase: "running" } } }],
+        }),
+      ),
+    ).toEqual([
+      {
+        type: "session.turn",
+        sessionId: "paseo-sess",
+        turnId: "background-turn",
+        state: "started",
+      },
+      result,
+    ]);
+    expect(
+      projection.applyWireFrame(
+        completeFrame("sub-1", 3, 4, {
+          kind: "deltas",
+          deltas: [{ op: "row.upserted", row: completed }],
+        }),
+      ),
+    ).toEqual([]);
+    expect(
+      projection.applyWireFrame(
+        completeFrame(
+          "sub-1",
+          0,
+          5,
+          {
+            kind: "snapshot",
+            snapshot: snapshot(5, [{ ...completed, endedAt: 1000 }]),
+          },
+          "recovery",
+        ),
+      ),
+    ).toEqual([
+      {
+        type: "session.turn",
+        sessionId: "paseo-sess",
+        turnId: "background-turn",
+        state: "completed",
+      },
+    ]);
+    expect(
+      createV4SessionProjection("paseo-sess").applyWireFrame(
+        completeFrame("sub-1", 0, 5, {
+          kind: "snapshot",
+          snapshot: snapshot(5, [completed]),
+        }),
+      ),
+    ).toEqual([result]);
+  });
+
   it("projects timeline markers, system user inputs, artifacts, and failed hooks into notification items with deduplication", () => {
     const projection = createV4SessionProjection("paseo-sess-8");
     expect(
