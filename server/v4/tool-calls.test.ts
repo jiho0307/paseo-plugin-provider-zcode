@@ -48,3 +48,126 @@ it("preserves Edit hunk ranges from the V4 tool output", () => {
     metadata: { zcodeStatus: "success" },
   });
 });
+
+function detailOf(toolName: string, input: unknown, output: unknown) {
+  const item = mapToolCallRow(
+    {
+      rowId: 1,
+      kind: "toolCall",
+      toolCallId: "call-1",
+      toolName,
+      status: "success",
+      input,
+      output,
+    },
+    "zcode-row-1",
+  );
+  return item?.type === "tool_call" ? item.detail : null;
+}
+
+it("shows Skill calls as plain text named by the skill", () => {
+  expect(detailOf("Skill", { skill: "pdf", args: "x.pdf" }, { text: "Loaded skill" })).toEqual({
+    type: "plain_text",
+    label: "pdf",
+    text: "Loaded skill",
+    icon: "sparkles",
+  });
+});
+
+it("shows AskUserQuestion calls as the questions followed by ZCode's answer summary", () => {
+  expect(
+    detailOf(
+      "AskUserQuestion",
+      {
+        questions: [
+          { question: "Which color?", header: "Color", options: [] },
+          { question: "Which size?", header: "Size", options: [] },
+        ],
+      },
+      { text: 'User answered: "Which color?"="Blue"' },
+    ),
+  ).toEqual({
+    type: "plain_text",
+    label: "Color, Size",
+    text: 'Which color?\nWhich size?\n\nUser answered: "Which color?"="Blue"',
+    icon: "brain",
+  });
+});
+
+it("shows TaskOutput calls with the task status and output from the display", () => {
+  expect(
+    detailOf(
+      "TaskOutput",
+      { task_id: "bg-1", block: true, timeout: 1000 },
+      {
+        text: "<status>completed</status>",
+        display: {
+          kind: "task_output",
+          retrievalStatus: "success",
+          taskStatus: "completed",
+          output: "done",
+        },
+      },
+    ),
+  ).toEqual({
+    type: "plain_text",
+    label: "bg-1 (completed)",
+    text: "done",
+    icon: "square_terminal",
+  });
+  expect(
+    detailOf(
+      "TaskOutput",
+      { task_id: "bg-2" },
+      { text: "Not ready", display: { kind: "task_output", retrievalStatus: "not_ready" } },
+    ),
+  ).toEqual({
+    type: "plain_text",
+    label: "bg-2 (not_ready)",
+    text: "Not ready",
+    icon: "square_terminal",
+  });
+});
+
+it("shows TaskStop calls with the stop message and command", () => {
+  expect(
+    detailOf(
+      "TaskStop",
+      { task_id: "bg-1" },
+      {
+        text: "Stopped",
+        display: {
+          kind: "task_stop",
+          taskId: "bg-1",
+          taskType: "shell",
+          command: "npm run dev",
+          message: "Task stopped",
+        },
+      },
+    ),
+  ).toEqual({
+    type: "plain_text",
+    label: "bg-1",
+    text: "Task stopped\nnpm run dev",
+    icon: "square_terminal",
+  });
+  expect(detailOf("TaskStop", { task_id: "bg-9" }, { text: "No such task" })).toEqual({
+    type: "plain_text",
+    label: "bg-9",
+    text: "No such task",
+    icon: "square_terminal",
+  });
+});
+
+it("shows webReader calls as fetches", () => {
+  expect(
+    detailOf(
+      "webReader",
+      { url: "https://example.com", return_format: "markdown" },
+      {
+        text: "# Example",
+        display: { kind: "mcp_tool", serverName: "server", toolName: "webReader" },
+      },
+    ),
+  ).toEqual({ type: "fetch", url: "https://example.com", result: "# Example" });
+});

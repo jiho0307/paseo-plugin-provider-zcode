@@ -55,6 +55,24 @@ const fileDiffDisplaySchema = z.object({
     .min(1),
 });
 
+const taskOutputDisplaySchema = z.object({
+  kind: z.literal("task_output"),
+  retrievalStatus: z.string(),
+  taskStatus: z.string().optional(),
+  output: z.string().optional(),
+});
+
+const taskStopDisplaySchema = z.object({
+  kind: z.literal("task_stop"),
+  taskId: z.string(),
+  command: z.string().optional(),
+  message: z.string(),
+});
+
+const askUserQuestionInputSchema = z.object({
+  questions: z.array(z.object({ question: z.string(), header: z.string() })),
+});
+
 interface StrippedReadContent {
   content: string;
   startLine: number | undefined;
@@ -229,7 +247,63 @@ function mapToolDetail(row: V4ToolCallRow, pairedSubagent?: V4SubagentRow): Prov
     };
   }
 
-  if (tool === "webfetch" || tool === "fetch") {
+  if (tool === "skill") {
+    const skill = extractStringField(inputRecord, "skill");
+    return {
+      type: "plain_text",
+      ...(skill !== undefined ? { label: skill } : {}),
+      ...(outputText !== undefined ? { text: outputText } : {}),
+      icon: "sparkles",
+    };
+  }
+
+  if (tool === "askuserquestion") {
+    const { data } = askUserQuestionInputSchema.safeParse(inputRecord);
+    const questions = data?.questions ?? [];
+    // ZCode records the answers only in its summary text, not in the tool input.
+    const text = [questions.map(({ question }) => question).join("\n"), outputText]
+      .filter((part) => part !== undefined && part.length > 0)
+      .join("\n\n");
+    return {
+      type: "plain_text",
+      ...(questions.length > 0 ? { label: questions.map(({ header }) => header).join(", ") } : {}),
+      ...(text.length > 0 ? { text } : {}),
+      icon: "brain",
+    };
+  }
+
+  // ZCode tells models TaskOutput is deprecated in favor of task notifications, but the tool is
+  // still registered and older sessions replay TaskOutput rows from history.
+  if (tool === "taskoutput") {
+    const { data: display } = taskOutputDisplaySchema.safeParse(outputRecord?.display);
+    const taskId = extractStringField(inputRecord, "task_id");
+    const status = display?.taskStatus ?? display?.retrievalStatus;
+    const label = taskId !== undefined && status !== undefined ? `${taskId} (${status})` : taskId;
+    const text = display?.output ?? outputText;
+    return {
+      type: "plain_text",
+      ...(label !== undefined ? { label } : {}),
+      ...(text !== undefined ? { text } : {}),
+      icon: "square_terminal",
+    };
+  }
+
+  if (tool === "taskstop") {
+    const { data: display } = taskStopDisplaySchema.safeParse(outputRecord?.display);
+    const label = display?.taskId ?? extractStringField(inputRecord, "task_id");
+    const text = display
+      ? [display.message, display.command].filter((part) => part !== undefined).join("\n")
+      : outputText;
+    return {
+      type: "plain_text",
+      ...(label !== undefined ? { label } : {}),
+      ...(text !== undefined ? { text } : {}),
+      icon: "square_terminal",
+    };
+  }
+
+  // webReader is a GLM server-side tool that ZCode records as an MCP tool card.
+  if (tool === "webfetch" || tool === "fetch" || tool === "webreader") {
     const url = extractStringField(inputRecord, "url") ?? "";
     const prompt = extractStringField(inputRecord, "prompt");
     return {
