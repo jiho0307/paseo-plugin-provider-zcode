@@ -74,7 +74,7 @@ Paseo와 지원 여부를 협의한 뒤 해당 기능을 사용할 수 있습니
 | `session.unarchive`           | 선택      | ❌   | [CLI에서 ZCode 보관 상태를 변경할 수 없음](docs/known-limitations/zcode-session-archive-unsupported.md)                                                                                                                                   |
 | `permission`                  | 선택      | ✅   |                                                                                                                                                                                                                                           |
 | `permission.tool_policy`      | 선택      | ✅   |                                                                                                                                                                                                                                           |
-| `request.cancel`              | 선택      | ❌   | 미구현                                                                                                                                                                                                                                    |
+| `request.cancel`              | 선택      | ❌   | 카탈로그 조회와 런타임 종료 가능 여부 확인은 동기적으로 처리하므로 실행 중에 취소할 수 없습니다.                                                                                                                                          |
 | `timeline.plugin`             | 선택      | ❌   | 미구현                                                                                                                                                                                                                                    |
 
 현재 제한 사항은 [docs/known-limitations](docs/known-limitations)를 참고하세요.
