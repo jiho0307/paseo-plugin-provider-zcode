@@ -269,6 +269,7 @@ export async function sendPrompt(
                 ...(attachments.length > 0 ? { attachments } : {}),
                 ...(steering ? { requestedDelivery: "guide" } : {}),
                 // ZCode's Cron tools require a host that handles automation RPCs.
+                // See docs/decisions/0007-hide-the-zcode-cron-tools.md.
                 toolDisallowlist: ["CronCreate", "CronUpdate", "CronDelete", "CronList"],
               }
             : { text: goalObjective, displayText: text }),

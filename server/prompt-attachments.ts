@@ -136,6 +136,7 @@ function padLineNumber(lineNumber: number | null): string {
 /**
  * Mirrors Paseo's internal `renderPromptAttachmentAsText` for text-based prompt attachments,
  * which `@getpaseo/plugin` does not export to external providers.
+ * See docs/decisions/0009-replicate-paseo-formatters.md.
  */
 export function renderPromptAttachmentAsText(content: TextRenderableProviderContent): string {
   switch (content.type) {

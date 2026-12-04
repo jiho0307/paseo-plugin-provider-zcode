@@ -164,6 +164,8 @@ export function contributeBackgroundWork(client: PluginClientContext) {
     if (agents.get(agentId)?.workspaceId === workspaceId) return;
     remove(agentId);
 
+    // The plugin SDK cannot fill Paseo's Background work panel, so this pill stands in
+    // until it can. See docs/decisions/0008-background-work-pill.md.
     const pill = client.addComposerPill({
       id: "background-work",
       agentId,

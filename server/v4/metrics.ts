@@ -3,6 +3,7 @@ import type { ProviderMetric } from "@getpaseo/plugin/server/provider";
 /**
  * Metric rows shaped like those of Paseo's built-in providers. Paseo keeps its
  * formatters inside its server package, so their rules are repeated here.
+ * See docs/decisions/0009-replicate-paseo-formatters.md.
  */
 
 export type TimeInterval = readonly [start: number, end: number];
