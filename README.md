@@ -23,6 +23,14 @@ plugin launches `/usr/lib/zcode/glm/zcode.cjs app-server --stdio`.
 
 ## Install
 
+Install directly from GitHub. Paseo runs `npm ci` on the daemon host to install the runtime dependencies.
+
+```bash
+paseo plugin install git:jiho0307/paseo-plugin-provider-zcode
+```
+
+For local development, clone the repository and install from the checkout.
+
 ```bash
 git clone https://github.com/jiho0307/paseo-plugin-provider-zcode.git paseo-plugin-provider-zcode
 cd paseo-plugin-provider-zcode

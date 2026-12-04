@@ -23,6 +23,14 @@ Paseo 데몬과 같은 호스트에 ZCode Desktop이 설치되어 있고 로그�
 
 ## 설치
 
+GitHub에서 직접 설치할 수 있습니다. Paseo는 데몬 호스트에서 `npm ci`를 실행해 런타임 의존성을 설치합니다.
+
+```bash
+paseo plugin install git:jiho0307/paseo-plugin-provider-zcode
+```
+
+로컬에서 개발하려면 저장소를 클론한 뒤 해당 경로에서 설치합니다.
+
 ```bash
 git clone https://github.com/jiho0307/paseo-plugin-provider-zcode.git paseo-plugin-provider-zcode
 cd paseo-plugin-provider-zcode
