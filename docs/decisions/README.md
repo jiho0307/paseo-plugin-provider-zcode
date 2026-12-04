@@ -1,0 +1,54 @@
+# Design decisions
+
+The decisions that hold across many changes to this plugin: what external fact or constraint forced
+each one, what was rejected instead, and what would make it worth revisiting. The reason for one
+change belongs in its commit message, and the reason for one line belongs in a code comment.
+
+Add a record only when breaking the decision without knowing it would break something, and when it
+spans more than one change. Record a workaround together with the condition that removes it. A new
+record is an event, not a step: most commits need none.
+
+## Records
+
+- [1. One app-server process per provider connection](0001-one-app-server-process-per-provider-connection.md)
+- [2. Resynchronize on frame gaps](0002-resynchronize-on-frame-gaps.md)
+- [3. Reverse RPC and invalid lines](0003-reverse-rpc-and-invalid-lines.md)
+- [4. Queue drain nudges](0004-queue-drain-nudges.md)
+- [5. Rebuild the ZCode MCP config](0005-rebuild-the-zcode-mcp-config.md)
+- [6. Select and pin the built-in provider config](0006-select-and-pin-the-builtin-provider-config.md)
+- [7. Hide the ZCode Cron tools](0007-hide-the-zcode-cron-tools.md)
+- [8. Background work pill](0008-background-work-pill.md)
+- [9. Replicate Paseo formatters](0009-replicate-paseo-formatters.md)
+
+## Writing a record
+
+- One file per record, named `NNNN-<kebab-case-title>.md`. Numbers are never skipped or reused.
+- English only. The first line is `# N. Title`. Refer to a record by its number and title, and
+  link to its file path from other documents and code comments.
+- Edit a record in place. When a later record replaces it, do not delete it; change its status line
+  to `Superseded by [NNNN](...)`, linking the newer record's file.
+- Keep measurement tables, test counts, and the line numbers of other repositories out. Name the
+  versions and the date a record was verified against instead.
+- Keep a record within 40 lines.
+
+```markdown
+# N. Title
+
+In force since <commit> (<date>). Verified against <versions>.
+
+## Context
+
+<The external fact or constraint that forces the decision.>
+
+## Decision
+
+<What the plugin does.>
+
+## Alternatives considered
+
+- <Alternative>: <why it was rejected.>
+
+## Revisit when
+
+<The condition, or `Nothing scheduled`.>
+```
