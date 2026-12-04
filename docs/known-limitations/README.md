@@ -1,0 +1,22 @@
+# Known limitations
+
+## Sessions
+
+- [ZCode session import is scoped to one directory](session-import-limited-to-one-directory.md)
+- [ZCode may index only 200 stored sessions per directory](session-import-cold-index-limited-to-200-sessions.md)
+- [Paseo cannot change ZCode Desktop's archive state](zcode-session-archive-unsupported.md)
+- [Background work status is only partially visible](background-work-status-partially-visible.md)
+
+## MCP servers
+
+- [Resumed sessions do not get Paseo's MCP servers](paseo-mcp-servers-missing-after-resume.md)
+- [MCP disabled in ZCode also drops Paseo's servers](zcode-mcp-disabled-also-blocks-paseo-servers.md)
+- [MCP config edits during a session do not apply](mcp-config-edits-ignored-in-running-sessions.md)
+
+## Prompts and commands
+
+- [Paseo system prompts are not applied](paseo-system-prompts-unsupported.md)
+- [Structured output schemas are unsupported](prompt-output-schemas-unsupported.md)
+- [`/compact` instructions are ignored](compact-ignores-custom-instructions.md)
+- [`/goal clear` is unsupported](goal-clear-unsupported.md)
+- [Temporary image files can remain after an abrupt shutdown](image-files-after-abrupt-shutdown.md)
