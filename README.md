@@ -75,7 +75,7 @@ and enable specific features when negotiated with Paseo.
 | `permission`                  | Optional    | ✅     |                                                                                                                                                                                                                                                  |
 | `permission.tool_policy`      | Optional    | ✅     |                                                                                                                                                                                                                                                  |
 | `request.cancel`              | Optional    | ❌     | Catalog lookup and runtime stop checks run synchronously, so they cannot be canceled while running.                                                                                                                                              |
-| `timeline.plugin`             | Optional    | ❌     | Not implemented                                                                                                                                                                                                                                  |
+| `timeline.plugin`             | Optional    | ❌     | Paseo’s built-in tool UI already shows shell commands and output. A PDF creation test produced no ZCode V4 `artifact` rows to render.                                                                                                            |
 
 See [docs/known-limitations](docs/known-limitations) for current limitations.
 

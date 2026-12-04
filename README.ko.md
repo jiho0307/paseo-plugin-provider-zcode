@@ -75,7 +75,7 @@ Paseo와 지원 여부를 협의한 뒤 해당 기능을 사용할 수 있습니
 | `permission`                  | 선택      | ✅   |                                                                                                                                                                                                                                           |
 | `permission.tool_policy`      | 선택      | ✅   |                                                                                                                                                                                                                                           |
 | `request.cancel`              | 선택      | ❌   | 카탈로그 조회와 런타임 종료 가능 여부 확인은 동기적으로 처리하므로 실행 중에 취소할 수 없습니다.                                                                                                                                          |
-| `timeline.plugin`             | 선택      | ❌   | 미구현                                                                                                                                                                                                                                    |
+| `timeline.plugin`             | 선택      | ❌   | Paseo 기본 도구 UI에서 셸 명령과 출력을 볼 수 있습니다. PDF 생성 테스트에서는 렌더링할 ZCode V4 `artifact` 행이 들어오지 않았습니다.                                                                                                      |
 
 현재 제한 사항은 [docs/known-limitations](docs/known-limitations)를 참고하세요.
 
