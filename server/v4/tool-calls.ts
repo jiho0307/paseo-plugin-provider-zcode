@@ -39,6 +39,22 @@ export function extractSubagentDescription(
 
 const READ_GUTTER_LINE = /^\s*(\d+)\t(.*)$/;
 
+const fileDiffDisplaySchema = z.object({
+  kind: z.literal("file_diff"),
+  filePath: z.string().min(1),
+  structuredPatch: z
+    .array(
+      z.object({
+        oldStart: z.int().nonnegative(),
+        oldLines: z.int().nonnegative(),
+        newStart: z.int().nonnegative(),
+        newLines: z.int().nonnegative(),
+        lines: z.array(z.string()).min(1),
+      }),
+    )
+    .min(1),
+});
+
 interface StrippedReadContent {
   content: string;
   startLine: number | undefined;
@@ -162,18 +178,27 @@ function mapToolDetail(row: V4ToolCallRow, pairedSubagent?: V4SubagentRow): Prov
   }
 
   if (tool === "edit" || tool === "edit_file") {
+    const { data: fileDiff } = fileDiffDisplaySchema.safeParse(outputRecord?.display);
     const filePath =
       extractStringField(inputRecord, "file_path") ??
       extractStringField(inputRecord, "filePath") ??
       extractStringField(inputRecord, "path") ??
+      fileDiff?.filePath ??
       "";
     const oldString = extractStringField(inputRecord, "old_string");
     const newString = extractStringField(inputRecord, "new_string");
+    const unifiedDiff = fileDiff?.structuredPatch
+      .flatMap(({ oldStart, oldLines, newStart, newLines, lines }) => [
+        `@@ -${oldStart},${oldLines} +${newStart},${newLines} @@`,
+        ...lines,
+      ])
+      .join("\n");
     return {
       type: "edit",
       filePath,
       ...(oldString !== undefined ? { oldString } : {}),
       ...(newString !== undefined ? { newString } : {}),
+      ...(unifiedDiff !== undefined ? { unifiedDiff } : {}),
     };
   }
 
