@@ -20,7 +20,7 @@ const PLAN_MODE_CONTROL: ProviderOptionControl = {
   key: PLAN_MODE_OPTION_KEY,
   label: "Plan mode",
   description: "Plan before editing.",
-  icon: "lightbulb",
+  icon: "ListTodo",
   defaultValue: false,
 };
 

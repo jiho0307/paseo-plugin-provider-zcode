@@ -143,7 +143,7 @@ const PLAN_MODE_CONTROL = {
   key: "plan_mode",
   label: "Plan mode",
   description: "Plan before editing.",
-  icon: "lightbulb",
+  icon: "ListTodo",
   defaultValue: false,
 };
 
