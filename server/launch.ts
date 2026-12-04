@@ -13,11 +13,8 @@ import { buildAccountProviderConfig, readBuiltinProviderConfigFile } from "./aut
 import { attachHostReverseRpcResponders } from "./auth/runtime-headers";
 import { resolveBuiltinConfig } from "./builtin-config";
 import { forwardStderrLines } from "./transport/stderr";
-import {
-  createStdioTransport,
-  spawnZCodeProcessChannel,
-  type ZCodeTransport,
-} from "./transport/stdio";
+import { spawnZCodeProcessChannel } from "./transport/process-channel";
+import { createStdioTransport, type ZCodeTransport } from "./transport/stdio";
 
 export { DEFAULT_ZCODE_COMMAND } from "./builtin-config";
 

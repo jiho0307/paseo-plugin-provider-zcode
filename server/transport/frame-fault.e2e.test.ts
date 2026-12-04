@@ -12,7 +12,8 @@ import { attachHostReverseRpcResponders } from "../auth/runtime-headers";
 import { buildAccountProviderConfig, readBuiltinProviderConfigFile } from "../auth/provider-config";
 import { DEFAULT_ZCODE_COMMAND } from "../launch";
 import { createZCodeProvider } from "../provider";
-import { createStdioTransport, spawnZCodeProcessChannel, type ProcessChannel } from "./stdio";
+import { spawnZCodeProcessChannel, type ProcessChannel } from "./process-channel";
+import { createStdioTransport } from "./stdio";
 
 const DEFAULT_BUILTIN_PROVIDER_CONFIG_FILE = "/usr/lib/zcode/config/provider/zcode-builtin.json";
 // Long enough for one row to overflow ZCode's 1 MiB subscriber buffer, which makes ZCode send

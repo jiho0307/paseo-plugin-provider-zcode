@@ -1,9 +1,5 @@
 import { isDeepStrictEqual } from "node:util";
-import type {
-  ProviderEvent,
-  ProviderPermissionRequest,
-  ProviderTimelineItem,
-} from "@getpaseo/plugin/server/provider";
+import type { ProviderEvent, ProviderPermissionRequest } from "@getpaseo/plugin/server/provider";
 import type { z } from "zod";
 import {
   logicalConversationFrameSchema,
@@ -34,15 +30,14 @@ import {
   type TimeInterval,
 } from "./metrics";
 import { mapPermissionInteraction } from "./permissions";
-import type { V4Row, V4SubagentRow, V4ToolCallRow, V4TurnHeaderRow } from "./rows";
+import { createProjectionRows, isTurnHeader } from "./projection-rows";
+import type { V4Row, V4ToolCallRow, V4TurnHeaderRow } from "./rows";
 import {
   descriptorFromSubagentRow,
   descriptorFromSubagentSummary,
   mergeSubagentDescriptor,
   type V4SubagentDescriptor,
 } from "./subagents";
-import { extractCompactMarker, mapCompactMarker, rowToTimelineItem } from "./timeline";
-import { isSubagentToolName, mapSubagentRow, mapToolCallRow } from "./tool-calls";
 
 export interface V4SessionProjectionState {
   logEpoch: string | null;
@@ -97,10 +92,6 @@ function isRunningPhase(phase: V4SessionPhase | null): boolean {
   return phase === "running" || phase === "prewarming";
 }
 
-function isTurnHeader(row: V4Row | undefined): row is V4TurnHeaderRow {
-  return row?.kind === "turnHeader" && "state" in row;
-}
-
 function elapsedMs(header: V4TurnHeaderRow): number | null {
   const { startedAt, endedAt } = header;
   return startedAt !== undefined && endedAt !== undefined && endedAt >= startedAt
@@ -147,10 +138,8 @@ export function createV4SessionProjection(
     };
   }
 
-  const rows = new Map<number, V4Row>();
-  const compactionState = new Map<number, "loading" | "completed">();
-  const emittedNotifications = new Map<number, string>();
-  const emittedBackgroundResults = new Set<number>();
+  const rowProjection = createProjectionRows(isSubsession);
+  const { rows } = rowProjection;
   const pendingPermissions = new Map<string, ProviderPermissionRequest>();
   const subagents = new Map<string, V4SubagentDescriptor>();
   const ignoredHistoricalSubagentIds = new Set<string>();
@@ -180,7 +169,7 @@ export function createV4SessionProjection(
       return;
     }
     const pairedToolCall = row.parentToolCallId
-      ? findPairedToolCall(row.parentToolCallId)
+      ? rowProjection.findPairedToolCall(row.parentToolCallId)
       : undefined;
     const descriptor = descriptorFromSubagentRow(row, pairedToolCall);
     if (descriptor) {
@@ -198,94 +187,6 @@ export function createV4SessionProjection(
     for (const summary of state.running) {
       recordSubagent(descriptorFromSubagentSummary(summary, "running"), skipEnded);
     }
-  }
-
-  function findPairedToolCall(parentToolCallId: string): V4ToolCallRow | undefined {
-    for (const candidate of rows.values()) {
-      if (
-        candidate.kind === "toolCall" &&
-        "toolCallId" in candidate &&
-        candidate.toolCallId === parentToolCallId
-      ) {
-        return candidate;
-      }
-    }
-    return undefined;
-  }
-
-  function findPairedSubagent(toolCallId: string): V4SubagentRow | undefined {
-    for (const candidate of rows.values()) {
-      if (
-        candidate.kind === "subagent" &&
-        "subagentType" in candidate &&
-        candidate.parentToolCallId === toolCallId
-      ) {
-        return candidate;
-      }
-    }
-    return undefined;
-  }
-
-  function projectBackgroundResult(row: V4TurnHeaderRow): ProviderTimelineItem | null {
-    if (emittedBackgroundResults.has(row.rowId)) return null;
-    const item = rowToTimelineItem(row);
-    if (item) emittedBackgroundResults.add(row.rowId);
-    return item;
-  }
-
-  function projectRow(row: V4Row): ProviderTimelineItem | null {
-    // ZCode appends the header before it reports the running phase. Paseo needs
-    // the turn-start event first so it can attach the result card to that turn.
-    if (isTurnHeader(row)) return null;
-    const id = `zcode-row-${row.rowId}`;
-
-    if (row.kind === "subagent" && "subagentType" in row) {
-      const pairedToolCall = row.parentToolCallId
-        ? findPairedToolCall(row.parentToolCallId)
-        : undefined;
-      return mapSubagentRow(row, id, pairedToolCall);
-    }
-
-    if (row.kind === "toolCall" && "toolCallId" in row && isSubagentToolName(row.toolName)) {
-      return mapToolCallRow(row, id, findPairedSubagent(row.toolCallId));
-    }
-
-    const compactMarker = extractCompactMarker(row);
-    if (!compactMarker) {
-      const item = rowToTimelineItem(row, { isSubsession });
-      if (item?.type === "notification") {
-        // Paseo appends every notification item it receives, so suppress identical re-upserts.
-        const signature = `${item.level}\0${item.message}`;
-        if (emittedNotifications.get(row.rowId) === signature) {
-          return null;
-        }
-        emittedNotifications.set(row.rowId, signature);
-      }
-      return item;
-    }
-
-    const prev = compactionState.get(row.rowId);
-    if (compactMarker.status === "running") {
-      if (prev === "loading") {
-        return null;
-      }
-      compactionState.set(row.rowId, "loading");
-      return mapCompactMarker(compactMarker, id, "loading");
-    }
-    if (compactMarker.status === "success") {
-      if (prev === "completed") {
-        return null;
-      }
-      compactionState.set(row.rowId, "completed");
-      return mapCompactMarker(compactMarker, id, "completed");
-    }
-    // Paseo compaction items only have loading/completed, so clear an active spinner on terminal
-    // failed/noop/cancelled markers without fabricating completed markers for historical ones.
-    if (prev === "loading") {
-      compactionState.set(row.rowId, "completed");
-      return mapCompactMarker(compactMarker, id, "completed");
-    }
-    return null;
   }
 
   function emitUsage(
@@ -536,12 +437,12 @@ export function createV4SessionProjection(
 
     if (frame.payload.kind === "snapshot") {
       const snapshot = frame.payload.snapshot;
-      const previousRows = new Map(rows);
       const previousHeader =
         activeTurnHeaderId === undefined ? undefined : rows.get(activeTurnHeaderId);
       const snapshotHeader = snapshot.rows.window.find((row) => row.rowId === activeTurnHeaderId);
+      const epochChanged = snapshot.logEpoch !== logEpoch;
       const sameTurn =
-        snapshot.logEpoch === logEpoch &&
+        !epochChanged &&
         isTurnHeader(previousHeader) &&
         isTurnHeader(snapshotHeader) &&
         snapshotHeader.startedAt === previousHeader.startedAt &&
@@ -553,9 +454,8 @@ export function createV4SessionProjection(
       if (!sameTurn) {
         turnStartUsage = null;
       }
-      if (snapshot.logEpoch !== logEpoch) {
+      if (epochChanged) {
         backgroundTurnId = null;
-        emittedBackgroundResults.clear();
       }
       logEpoch = snapshot.logEpoch;
       seq = snapshot.seq;
@@ -565,25 +465,7 @@ export function createV4SessionProjection(
       runningBackgroundWork = runningWorks(snapshot.backgroundWorks ?? []);
       queue = snapshot.queue;
       pendingCommandCount = snapshot.pendingCommands?.length ?? 0;
-      rows.clear();
-      for (const row of snapshot.rows.window) {
-        rows.set(row.rowId, row);
-      }
-      // Rows that left the window take their emission state along. The rest keeps theirs, so a
-      // row the snapshot carries unchanged is neither emitted again nor forgotten.
-      for (const rowId of compactionState.keys()) {
-        if (!rows.has(rowId)) {
-          compactionState.delete(rowId);
-        }
-      }
-      for (const rowId of emittedNotifications.keys()) {
-        if (!rows.has(rowId)) {
-          emittedNotifications.delete(rowId);
-        }
-      }
-      for (const rowId of emittedBackgroundResults) {
-        if (!rows.has(rowId)) emittedBackgroundResults.delete(rowId);
-      }
+      const previousRows = rowProjection.replace(snapshot.rows.window, epochChanged);
       hasAppliedSnapshot = true;
 
       const hadActiveTurn = activeTurnId !== null;
@@ -593,7 +475,7 @@ export function createV4SessionProjection(
       for (const row of snapshot.rows.window) {
         recordSubagentRow(row, skipEndedSubagents);
         if (!shouldReplay && isTurnHeader(row) && row.origin === "backgroundResult") {
-          emittedBackgroundResults.add(row.rowId);
+          rowProjection.skipBackgroundResult(row.rowId);
         }
       }
       if (snapshot.subagents) {
@@ -608,7 +490,9 @@ export function createV4SessionProjection(
           if (!isTurnHeader(row) && isDeepStrictEqual(previousRows.get(row.rowId), row)) {
             continue;
           }
-          const item = isTurnHeader(row) ? projectBackgroundResult(row) : projectRow(row);
+          const item = isTurnHeader(row)
+            ? rowProjection.projectBackgroundResult(row)
+            : rowProjection.projectRow(row);
           if (item) {
             events.push({ type: "timeline.item", sessionId: paseoSessionId, item });
           }
@@ -630,26 +514,12 @@ export function createV4SessionProjection(
       return events;
     }
 
-    // Drop duplicate or out-of-order delta frames.
-    if (frame.toSeq <= seq) {
-      return events;
-    }
     seq = frame.toSeq;
     for (const delta of frame.payload.deltas) {
-      if (delta.op === "row.appended" && "row" in delta) {
-        rows.set(delta.row.rowId, delta.row);
+      if ((delta.op === "row.appended" || delta.op === "row.upserted") && "row" in delta) {
+        rowProjection.set(delta.row);
         recordSubagentRow(delta.row, false);
-        const item = projectRow(delta.row);
-        if (item) {
-          events.push({ type: "timeline.item", sessionId: paseoSessionId, item });
-        }
-        continue;
-      }
-
-      if (delta.op === "row.upserted" && "row" in delta) {
-        rows.set(delta.row.rowId, delta.row);
-        recordSubagentRow(delta.row, false);
-        const item = projectRow(delta.row);
+        const item = rowProjection.projectRow(delta.row);
         if (item) {
           events.push({ type: "timeline.item", sessionId: paseoSessionId, item });
         }
@@ -657,43 +527,14 @@ export function createV4SessionProjection(
       }
 
       if (delta.op === "row.removed" && "fromRowId" in delta) {
-        for (const rowId of Array.from(rows.keys())) {
-          if (rowId >= delta.fromRowId) {
-            rows.delete(rowId);
-            compactionState.delete(rowId);
-            emittedNotifications.delete(rowId);
-            emittedBackgroundResults.delete(rowId);
-          }
-        }
+        rowProjection.removeFrom(delta.fromRowId);
         continue;
       }
 
       if (delta.op === "row.delta" && "rowId" in delta && "path" in delta && "append" in delta) {
-        const existing = rows.get(delta.rowId);
-        if (!existing) {
-          continue;
-        }
-        if (
-          delta.path === "text" &&
-          (existing.kind === "assistantText" || existing.kind === "reasoning") &&
-          "text" in existing
-        ) {
-          const updated: V4Row = { ...existing, text: existing.text + delta.append };
-          rows.set(delta.rowId, updated);
-          const item = rowToTimelineItem(updated);
-          if (item) {
-            events.push({ type: "timeline.item", sessionId: paseoSessionId, item });
-          }
-        } else if (
-          delta.path === "inputText" &&
-          existing.kind === "toolCall" &&
-          "toolCallId" in existing
-        ) {
-          const updated: V4Row = {
-            ...existing,
-            inputText: (existing.inputText ?? "") + delta.append,
-          };
-          rows.set(delta.rowId, updated);
+        const item = rowProjection.append(delta.rowId, delta.path, delta.append);
+        if (item) {
+          events.push({ type: "timeline.item", sessionId: paseoSessionId, item });
         }
         continue;
       }
@@ -737,7 +578,9 @@ export function createV4SessionProjection(
           emitPhaseTransition(delta.patch.control, events);
           if (openingTurn && activeTurnHeaderId !== undefined) {
             const header = rows.get(activeTurnHeaderId);
-            const item = isTurnHeader(header) ? projectBackgroundResult(header) : null;
+            const item = isTurnHeader(header)
+              ? rowProjection.projectBackgroundResult(header)
+              : null;
             if (item) events.push({ type: "timeline.item", sessionId: paseoSessionId, item });
           }
         }

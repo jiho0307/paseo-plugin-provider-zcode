@@ -1,0 +1,260 @@
+import type { ProviderSessionConfig } from "@getpaseo/plugin/server/provider";
+import { z } from "zod";
+import { DEFAULT_ZCODE_COMMAND } from "./launch";
+import { createZCodeProvider } from "./provider";
+import type { ZCodeNotification, ZCodeServerRequest } from "./transport/protocol";
+import type { ZCodeTransport } from "./transport/stdio";
+
+interface RecordedRpc {
+  method: string;
+  params: unknown;
+}
+
+export function createFakeZCodeTransport(initialFrame?: ZCodeNotification) {
+  const calls: RecordedRpc[] = [];
+  const notificationListeners: Array<(notification: ZCodeNotification) => void> = [];
+  const closeListeners: Array<(error?: Error) => void> = [];
+  let closed = false;
+  let nextInitialFrame = initialFrame;
+  let recoveryFrame: ZCodeNotification | undefined;
+  let permissionAck: unknown = { status: "accepted" };
+  let cancelAck: unknown = { status: "accepted" };
+  let promptAck: unknown = { status: "accepted", commandId: "cmd-next" };
+  let commandQuery: unknown = { results: [] };
+  let beforeAttachmentChunk: (() => Promise<void>) | undefined;
+
+  const transport: ZCodeTransport = {
+    async request(
+      method: string,
+      params?: unknown,
+      options?: { resultSchema?: { parse: (v: unknown) => unknown } },
+    ) {
+      calls.push({ method, params });
+      let result: unknown = {};
+      if (method === "v4/command") {
+        const type =
+          typeof params === "object" && params !== null && "type" in params
+            ? (params as { type?: unknown }).type
+            : undefined;
+        if (type === "createSession") {
+          result = {
+            status: "accepted",
+            commandId: "cmd-1",
+            result: { type: "createSession", sessionId: "zcode-sess-1" },
+          };
+        } else if (type === "sendText" || type === "sendGoalCommand") {
+          result = promptAck;
+        } else if (type === "cancelBackgroundWork") {
+          result = cancelAck;
+        } else if (type === "resolveInteraction") {
+          result = permissionAck;
+        } else {
+          result = { status: "accepted", commandId: "cmd-next" };
+        }
+      } else if (method === "v4/attachment/begin") {
+        const { uploadId } = z.object({ uploadId: z.string() }).parse(params);
+        result = { uploadId, state: "staging", nextChunkIndex: 0 };
+      } else if (method === "v4/attachment/chunk") {
+        const { uploadId, chunkIndex } = z
+          .object({ uploadId: z.string(), chunkIndex: z.number() })
+          .parse(params);
+        await beforeAttachmentChunk?.();
+        result = { uploadId, nextChunkIndex: chunkIndex + 1 };
+      } else if (method === "v4/attachment/commit") {
+        result = { ref: "zcode-artifact://attachment/image-1" };
+      } else if (method === "v4/commands/query") {
+        result = commandQuery;
+      } else if (method === "v4/conversation/rowsRange") {
+        result = {
+          rows: [{ kind: "userInput", rowId: 1, text: "Older message" }],
+          atRevision: 1,
+          atLogEpoch: "epoch-1",
+          hasMore: false,
+        };
+      } else if (method === "workspace/readPresentation") {
+        result = {
+          slashCommands: [
+            { name: "compact", description: "Compact context", inputHint: "/compact" },
+            { name: "init", description: "Initialize workspace", inputHint: "/init [notes]" },
+          ],
+        };
+      } else if (method === "skills/referenceCatalog") {
+        result = {
+          skills: [
+            {
+              name: "review",
+              description: "User review",
+              path: "/user/SKILL.md",
+              scope: "user",
+              enabled: true,
+            },
+            {
+              name: "review",
+              description: "Review changes",
+              path: "/workspace/review (local)/SKILL.md",
+              scope: "workspace",
+              enabled: true,
+            },
+          ],
+        };
+      } else if (method === "v4/conversation/subscribe") {
+        if (nextInitialFrame) {
+          emitNotification(nextInitialFrame);
+        }
+        result = {
+          ack: {
+            subscriptionId: "sub-1",
+            mode: "snapshot",
+            logEpoch: "epoch-1",
+          },
+        };
+      } else if (method === "v4/conversation/resync") {
+        if (recoveryFrame) {
+          emitNotification(recoveryFrame);
+        }
+        const { subscriptionId } = z.object({ subscriptionId: z.string() }).parse(params);
+        result = { ack: { subscriptionId, mode: "snapshot", logEpoch: "epoch-1" } };
+      }
+      return options?.resultSchema ? options.resultSchema.parse(result) : result;
+    },
+    notify() {},
+    respond() {},
+    respondError() {},
+    onNotification(listener) {
+      notificationListeners.push(listener);
+      return () => {
+        const idx = notificationListeners.indexOf(listener);
+        if (idx >= 0) {
+          notificationListeners.splice(idx, 1);
+        }
+      };
+    },
+    onServerRequest(_listener: (request: ZCodeServerRequest) => void) {
+      return () => {};
+    },
+    onStderr() {
+      return () => {};
+    },
+    onClose(listener) {
+      closeListeners.push(listener);
+      return () => {};
+    },
+    async close() {
+      closed = true;
+    },
+  };
+
+  function emitNotification(notification: ZCodeNotification): void {
+    for (const listener of Array.from(notificationListeners)) {
+      listener(notification);
+    }
+  }
+
+  return {
+    transport,
+    calls,
+    emitNotification,
+    setInitialFrame(frame: ZCodeNotification | undefined) {
+      nextInitialFrame = frame;
+    },
+    setRecoveryFrame(frame: ZCodeNotification) {
+      recoveryFrame = frame;
+    },
+    setBeforeAttachmentChunk(hook: () => Promise<void>) {
+      beforeAttachmentChunk = hook;
+    },
+    setPromptAck(ack: unknown) {
+      promptAck = ack;
+    },
+    setCommandQuery(result: unknown) {
+      commandQuery = result;
+    },
+    setCancelAck(ack: unknown) {
+      cancelAck = ack;
+    },
+    setPermissionAck(ack: unknown) {
+      permissionAck = ack;
+    },
+    isClosed: () => closed,
+    emitClose(error?: Error) {
+      for (const listener of Array.from(closeListeners)) {
+        listener(error);
+      }
+    },
+  };
+}
+
+export const DEFAULT_SESSION_CONFIG: ProviderSessionConfig = {
+  cwd: "/tmp/workspace",
+  env: {},
+  mcpServers: {},
+  settings: {},
+  persist: true,
+};
+
+// setImmediate runs after every pending promise continuation, however deep the await chain is.
+export async function flushMicrotasks(): Promise<void> {
+  await new Promise<void>((resolve) => setImmediate(resolve));
+}
+
+export function snapshotFrame(seq: number, phase: string, turnState: string, commandId = "img-1") {
+  return {
+    method: "v4/conversation/frame",
+    params: {
+      wireVersion: 3,
+      kind: "complete",
+      deliveryKind: "initial",
+      logicalFrameId: `f-${seq}`,
+      logicalFrameOrdinal: seq,
+      topic: "conversation/zcode-sess-1",
+      subscriptionId: "sub-1",
+      frame: {
+        topic: "conversation/zcode-sess-1",
+        subscriptionId: "sub-1",
+        fromSeq: seq - 1,
+        toSeq: seq,
+        sentAt: 1_700_000_000_000,
+        payload: {
+          kind: "snapshot",
+          snapshot: {
+            protocolVersion: 1,
+            sessionId: "zcode-sess-1",
+            logEpoch: "epoch-1",
+            seq,
+            revision: seq,
+            control: { phase },
+            pendingInteractions: [],
+            rows: {
+              window: [
+                { rowId: 0, kind: "turnHeader", sourceCommandId: commandId, state: turnState },
+              ],
+            },
+          },
+        },
+      },
+    },
+  };
+}
+
+export async function openImageSession() {
+  const fake = createFakeZCodeTransport();
+  const provider = createZCodeProvider({
+    createTransport: () => fake.transport,
+    prepareTransport: async () => {},
+    resolveCatalog: () => ({ models: [], modes: [] }),
+  });
+  const connection = await provider.connect({
+    versions: [1],
+    capabilities: ["prompt.message", "prompt.image", "prompt.steer"],
+    launch: { command: DEFAULT_ZCODE_COMMAND[0], args: [], env: {} },
+  });
+  await connection.send({
+    type: "session.open",
+    requestId: "open",
+    sessionId: "paseo-1",
+    config: DEFAULT_SESSION_CONFIG,
+    history: "replay",
+  });
+  await flushMicrotasks();
+  return { fake, connection };
+}

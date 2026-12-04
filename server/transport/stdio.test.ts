@@ -1,9 +1,9 @@
 import { EventEmitter } from "node:events";
 import { describe, expect, it } from "vitest";
 import { z } from "zod";
+import type { ProcessChannel } from "./process-channel";
 import {
   createStdioTransport,
-  type ProcessChannel,
   ZCodeProtocolFrameError,
   ZCodeRpcError,
   ZCodeTransportClosedError,
