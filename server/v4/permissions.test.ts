@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { mapPermissionResponseToV4Answer } from "./permissions";
+import { mapPermissionResponseToV4Answer, QuestionAnswersMissingError } from "./permissions";
 
 describe("mapPermissionResponseToV4Answer", () => {
   it("maps Paseo permission responses to ZCode V4 resolveInteraction answers", () => {
@@ -61,5 +61,52 @@ describe("mapPermissionResponseToV4Answer", () => {
         selectedActionId: "dismiss",
       }),
     ).toEqual({ interactionId: "int-plan", answer: { action: "decline" } });
+  });
+
+  it("answers AskUserQuestion with answers keyed by full question text", () => {
+    const request = {
+      id: "int-ask",
+      name: "AskUserQuestion",
+      kind: "question" as const,
+      input: {
+        questions: [
+          { question: "Which color do you prefer?", header: "Color", options: [] },
+          { question: "Which sizes?", header: "Size", options: [] },
+          { question: "Anything else?", header: "Extra", options: [] },
+        ],
+      },
+    };
+
+    expect(
+      mapPermissionResponseToV4Answer("int-ask", request, {
+        behavior: "allow",
+        updatedInput: { ...request.input, answers: { Color: "Blue", "Which sizes?": "S, L" } },
+      }),
+    ).toEqual({
+      interactionId: "int-ask",
+      answer: {
+        action: "accept",
+        content: { answers: { "Which color do you prefer?": "Blue", "Which sizes?": "S, L" } },
+      },
+    });
+    expect(
+      mapPermissionResponseToV4Answer("int-ask", request, {
+        behavior: "deny",
+        message: "Dismissed by user",
+      }),
+    ).toEqual({ interactionId: "int-ask", answer: { action: "decline" } });
+  });
+
+  it("rejects an AskUserQuestion approval without answers", () => {
+    const request = {
+      id: "int-ask",
+      name: "AskUserQuestion",
+      kind: "question" as const,
+      input: { questions: [{ question: "Which color?", header: "Color", options: [] }] },
+    };
+
+    expect(() =>
+      mapPermissionResponseToV4Answer("int-ask", request, { behavior: "allow" }),
+    ).toThrow(QuestionAnswersMissingError);
   });
 });

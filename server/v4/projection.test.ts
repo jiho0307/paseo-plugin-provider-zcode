@@ -1117,6 +1117,92 @@ describe("createV4SessionProjection", () => {
     ]);
   });
 
+  it("maps ZCode AskUserQuestion requests to Paseo question permissions", () => {
+    const projection = createV4SessionProjection("paseo-sess-q");
+    const events = projection.applyWireFrame(
+      completeFrame("sub-1", 0, 1, {
+        kind: "snapshot",
+        snapshot: {
+          protocolVersion: 1,
+          sessionId: "z-sess-q",
+          logEpoch: "epoch-1",
+          seq: 1,
+          revision: 1,
+          control: { phase: "completedSuccess" },
+          pendingInteractions: [
+            {
+              interactionId: "int-ask",
+              kind: "userInput",
+              payload: {
+                kind: "userInput",
+                prompt: "AskUserQuestion pauses execution to collect answers from the user",
+                freeText: true,
+                toolName: "AskUserQuestion",
+                toolCallId: "tc-ask",
+                schema: { toolName: "AskUserQuestion" },
+                questions: [
+                  {
+                    question: "Which color do you prefer?",
+                    header: "Color",
+                    options: [
+                      { value: "Red", label: "Red", description: "Warm" },
+                      { value: "Blue", label: "Blue", description: "Cool", preview: "#00f" },
+                    ],
+                  },
+                  {
+                    question: "Which sizes?",
+                    header: "Size",
+                    options: [
+                      { value: "S", label: "S" },
+                      { value: "L", label: "L" },
+                    ],
+                    multiSelect: true,
+                  },
+                ],
+              },
+            },
+          ],
+          rows: { window: [] },
+        },
+      }),
+    );
+
+    expect(events).toEqual([
+      {
+        type: "session.permission",
+        sessionId: "paseo-sess-q",
+        request: {
+          id: "int-ask",
+          name: "AskUserQuestion",
+          kind: "question",
+          title: "Question",
+          input: {
+            questions: [
+              {
+                question: "Which color do you prefer?",
+                header: "Color",
+                options: [
+                  { label: "Red", description: "Warm" },
+                  { label: "Blue", description: "Cool", preview: "#00f" },
+                ],
+                multiSelect: false,
+                allowOther: true,
+              },
+              {
+                question: "Which sizes?",
+                header: "Size",
+                options: [{ label: "S" }, { label: "L" }],
+                multiSelect: true,
+                allowOther: true,
+              },
+            ],
+          },
+          metadata: { toolCallId: "tc-ask" },
+        },
+      },
+    ]);
+  });
+
   it("reports the ZCode session mode and plan state from snapshots and config deltas", () => {
     const projection = createV4SessionProjection("paseo-sess-4");
     const config = { mode: "guarded", planEnabled: false };

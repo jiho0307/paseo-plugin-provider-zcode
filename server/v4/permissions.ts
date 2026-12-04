@@ -29,6 +29,39 @@ const planApprovalPayloadSchema = z.object({
   schema: z.object({ interaction: z.literal("plan_approval") }),
 });
 
+const askUserQuestionPayloadSchema = z.object({
+  kind: z.literal("userInput"),
+  toolName: z.literal("AskUserQuestion"),
+  toolCallId: z.string().optional(),
+  questions: z
+    .array(
+      z.object({
+        question: z.string(),
+        header: z.string(),
+        options: z.array(
+          z.object({
+            label: z.string(),
+            description: z.string().optional(),
+            preview: z.string().optional(),
+          }),
+        ),
+        multiSelect: z.boolean().optional(),
+      }),
+    )
+    .min(1),
+});
+
+const questionRequestInputSchema = z.object({
+  questions: z.array(z.object({ question: z.string(), header: z.string() })),
+});
+
+export class QuestionAnswersMissingError extends Error {
+  constructor(interactionId: string) {
+    super(`Question response for interaction ${interactionId} has no answers record`);
+    this.name = "QuestionAnswersMissingError";
+  }
+}
+
 function isRejectOption(option: { optionId: string; kind?: string }): boolean {
   const kind = option.kind?.toLowerCase() ?? "";
   const id = option.optionId.toLowerCase();
@@ -66,12 +99,43 @@ function mapPlanApprovalInteraction(
   };
 }
 
+function mapQuestionInteraction(
+  interaction: z.infer<typeof pendingInteractionSchema>,
+): ProviderPermissionRequest | null {
+  const parsed = askUserQuestionPayloadSchema.safeParse(interaction.payload);
+  if (!parsed.success) {
+    return null;
+  }
+
+  return {
+    id: interaction.interactionId,
+    name: parsed.data.toolName,
+    kind: "question",
+    title: "Question",
+    input: {
+      questions: parsed.data.questions.map((question) => ({
+        question: question.question,
+        header: question.header,
+        options: question.options.map((option) => ({
+          label: option.label,
+          ...(option.description !== undefined ? { description: option.description } : {}),
+          ...(option.preview !== undefined ? { preview: option.preview } : {}),
+        })),
+        multiSelect: question.multiSelect ?? false,
+        // ZCode always lets the user type a custom answer instead of picking an option.
+        allowOther: true,
+      })),
+    },
+    ...(parsed.data.toolCallId ? { metadata: { toolCallId: parsed.data.toolCallId } } : {}),
+  };
+}
+
 export function mapPermissionInteraction(
   interaction: z.infer<typeof pendingInteractionSchema>,
 ): ProviderPermissionRequest | null {
   const parsed = permissionPayloadSchema.safeParse(interaction.payload);
   if (!parsed.success) {
-    return mapPlanApprovalInteraction(interaction);
+    return mapQuestionInteraction(interaction) ?? mapPlanApprovalInteraction(interaction);
   }
 
   const actions: ProviderPermissionAction[] = parsed.data.options.map((option) => {
@@ -102,8 +166,31 @@ export interface V4ResolveInteractionPayload {
     optionId?: string;
     freeText?: string;
     action: "accept" | "decline" | "cancel";
-    content?: { answer: string };
+    content?: { answer: string } | { answers: Record<string, string> };
   };
+}
+
+// Paseo's question card keys answers by header, while ZCode matches them to the full question text.
+function mapQuestionAnswers(
+  interactionId: string,
+  request: ProviderPermissionRequest,
+  response: Extract<ProviderPermissionResponse, { behavior: "allow" }>,
+): Record<string, string> {
+  const answers = toJsonRecord(response.updatedInput?.answers);
+  if (!answers) {
+    throw new QuestionAnswersMissingError(interactionId);
+  }
+
+  const { questions } = questionRequestInputSchema.parse(request.input);
+  const mapped: Record<string, string> = {};
+  for (const { question, header } of questions) {
+    const answer = answers[question] ?? answers[header];
+    if (typeof answer === "string") {
+      mapped[question] = answer;
+    }
+  }
+
+  return mapped;
 }
 
 // ZCode reads a plan approval from `content.answer`: "approve" approves, and any other text is
@@ -127,6 +214,19 @@ export function mapPermissionResponseToV4Answer(
       answer: response.message
         ? { action: "accept", content: { answer: response.message } }
         : { action: "decline" },
+    };
+  }
+
+  if (request?.kind === "question") {
+    return {
+      interactionId,
+      answer:
+        response.behavior === "allow"
+          ? {
+              action: "accept",
+              content: { answers: mapQuestionAnswers(interactionId, request, response) },
+            }
+          : { action: "decline" },
     };
   }
 
