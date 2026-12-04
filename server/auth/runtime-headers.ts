@@ -99,6 +99,14 @@ export function attachHostReverseRpcResponders(
       return;
     }
 
+    if (
+      request.method === "interaction/requestPermission" ||
+      request.method === "interaction/requestUserInput"
+    ) {
+      // ZCode cancels the mirrored RPC on a V4 answer. An error here would end the interaction first.
+      return;
+    }
+
     transport.respondError(request.id, -32601, `Method not found: ${request.method}`);
   });
 }

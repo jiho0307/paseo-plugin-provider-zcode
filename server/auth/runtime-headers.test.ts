@@ -50,6 +50,22 @@ function createFakeTransport() {
 }
 
 describe("runtime-headers", () => {
+  it("leaves mirrored permission and user input requests for V4 resolution", () => {
+    const { transport, responses, errors, emitServerRequest } = createFakeTransport();
+    attachHostReverseRpcResponders(transport, {
+      resolveAccountAuth: () => null,
+      resolveProjectToken: async () => {
+        throw new Error("Unexpected project token request");
+      },
+    });
+
+    emitServerRequest({ id: 1, method: "interaction/requestPermission" });
+    emitServerRequest({ id: 2, method: "interaction/requestUserInput" });
+
+    expect(errors).toEqual([]);
+    expect(responses).toEqual([]);
+  });
+
   it.each([
     { id: 1, method: "automation/checkTaskBinding" },
     { id: 2, method: "automation/list" },
