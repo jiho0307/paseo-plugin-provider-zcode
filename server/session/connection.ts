@@ -177,7 +177,7 @@ export function createConnection(
     if (!session || session.subscriptionId !== subscriptionId) {
       return;
     }
-    const wasInterruptedQueue = session.projection.getState().hasInterruptedQueue;
+    const previous = session.projection.getState();
     const events = applySessionFrame(session, notification.params, frameRecovery);
     for (const event of events) {
       if (session.parentSessionId && !isSubsessionEvent(event)) {
@@ -187,8 +187,13 @@ export function createConnection(
     }
     if (!session.parentSessionId) {
       syncZCodeConfig(session, getCatalog, emit);
-      if (!wasInterruptedQueue && session.projection.getState().hasInterruptedQueue) {
-        void resumeInterruptedQueue(session);
+      const { hasInterruptedQueue, backgroundQueueTurnId } = session.projection.getState();
+      // Stop can acknowledge before pausing the queue, and background turns skip ZCode's drain hook.
+      if (
+        (!previous.hasInterruptedQueue && hasInterruptedQueue) ||
+        (backgroundQueueTurnId !== null && backgroundQueueTurnId !== previous.backgroundQueueTurnId)
+      ) {
+        void resumeQueue(session);
       }
     }
     syncLiveSubsessions(session, subsessionContext);
@@ -256,10 +261,9 @@ export function createConnection(
     }
   }
 
-  async function resumeInterruptedQueue(session: ActiveSession): Promise<void> {
+  async function resumeQueue(session: ActiveSession): Promise<void> {
     const { revision, logEpoch } = session.projection.getState();
     try {
-      // The stop acknowledgment can precede the cancellation that disables auto-drain.
       await transport.request(
         "v4/command",
         {

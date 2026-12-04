@@ -55,6 +55,7 @@ export interface V4SessionProjectionState {
   // ZCode keeps running this work without a subscriber, so releasing the runtime would orphan it.
   hasPendingWork: boolean;
   hasInterruptedQueue: boolean;
+  backgroundQueueTurnId: string | null;
 }
 
 export interface V4SessionConfig {
@@ -119,6 +120,7 @@ export function createV4SessionProjection(
   let phase: V4SessionPhase | null = null;
   let activeTurnId: string | null = null;
   let activeTurnHeaderId: number | undefined;
+  let backgroundTurnId: string | null = null;
   let turnCounter = 0;
   let lastErrorMessage: string | null = null;
   let lastEmittedErrorMessage: string | null = null;
@@ -401,6 +403,8 @@ export function createV4SessionProjection(
         header && "sourceCommandId" in header && header.sourceCommandId
           ? header.sourceCommandId
           : `zcode-turn-${++turnCounter}`;
+      backgroundTurnId =
+        isTurnHeader(header) && header.origin === "backgroundResult" ? activeTurnId : null;
       events.push({
         type: "session.turn",
         sessionId: paseoSessionId,
@@ -535,6 +539,9 @@ export function createV4SessionProjection(
       runtime = sameTurn ? (snapshot.usage?.cumulative ?? null) : null;
       if (!sameTurn) {
         turnStartUsage = null;
+      }
+      if (snapshot.logEpoch !== logEpoch) {
+        backgroundTurnId = null;
       }
       logEpoch = snapshot.logEpoch;
       seq = snapshot.seq;
@@ -775,6 +782,10 @@ export function createV4SessionProjection(
           queue.items.length > 0 &&
           queue.autoDrain === false &&
           queue.pauseReason === "stopped",
+        backgroundQueueTurnId:
+          phase === "completedSuccess" && queue?.autoDrain === true && queue.items.length > 0
+            ? backgroundTurnId
+            : null,
         hasPendingWork:
           activeWorkCount > 0 ||
           runningBackgroundWorkCount > 0 ||

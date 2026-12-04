@@ -1012,6 +1012,77 @@ describe("createZCodeProvider", () => {
     ]);
   });
 
+  it.each([
+    { origin: "backgroundResult", items: [{ inputId: "queued-1" }], autoDrain: true, resume: true },
+    { origin: "backgroundResult", items: [], autoDrain: true, resume: false },
+    {
+      origin: "backgroundResult",
+      items: [{ inputId: "queued-1" }],
+      autoDrain: false,
+      resume: false,
+    },
+    { origin: "userInput", items: [{ inputId: "queued-1" }], autoDrain: true, resume: false },
+  ])(
+    "reevaluates automatic queue draining after $origin (resume=$resume)",
+    async ({ origin, items, autoDrain, resume }) => {
+      const { fake, connection } = await openConfiguredSession(DEFAULT_SESSION_CONFIG);
+      const callCount = fake.calls.length;
+      const queue = { items, autoDrain };
+      const running = { phase: "running" };
+      const finished = { phase: "completedSuccess" };
+      const first = { rowId: 1, kind: "turnHeader", origin };
+      const second = {
+        rowId: 2,
+        kind: "turnHeader",
+        origin,
+        originMeta: { backgroundSource: "bash", workId: "work-2", title: "Second · Third" },
+      };
+      fake.emitNotification(
+        settingsFrame(
+          2,
+          { op: "row.appended", row: { ...first, state: "running" } },
+          { op: "state.updated", patch: { control: running, revision: 2 } },
+        ),
+      );
+      fake.emitNotification(
+        settingsFrame(
+          3,
+          { op: "row.upserted", row: { ...first, state: "completedSuccess" } },
+          { op: "state.updated", patch: { control: finished, queue, revision: 3 } },
+          { op: "row.appended", row: { ...second, state: "running" } },
+          { op: "state.updated", patch: { control: running, revision: 4 } },
+        ),
+      );
+      expect(fake.calls.slice(callCount)).toEqual([]);
+
+      const completion = settingsFrame(
+        4,
+        { op: "row.upserted", row: { ...second, state: "completedSuccess" } },
+        { op: "state.updated", patch: { control: finished, revision: 5 } },
+      );
+      fake.emitNotification(completion);
+      fake.emitNotification(completion);
+      fake.emitNotification(
+        settingsFrame(5, { op: "state.updated", patch: { queue, revision: 6 } }),
+      );
+      await flushMicrotasks();
+
+      expect(fake.calls.slice(callCount).map(({ params }) => params)).toMatchObject(
+        resume
+          ? [
+              {
+                type: "setAutoDrain",
+                baseRevision: 5,
+                baseLogEpoch: "epoch-1",
+                payload: { autoDrain: true },
+              },
+            ]
+          : [],
+      );
+      await connection.close();
+    },
+  );
+
   it.each([false, true])(
     "applies an initial title once and preserves resumed titles (resume=%s)",
     async (resume) => {
