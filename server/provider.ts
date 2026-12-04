@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import { constants } from "node:fs";
 import { access } from "node:fs/promises";
 import { execCommand } from "@getpaseo/plugin/server";
@@ -80,6 +81,14 @@ export function createZCodeNativeProvider(
     icon: "icon.svg",
     docsUrl: "https://github.com/jiho0307/paseo-plugin-provider-zcode#requirements",
     command: DEFAULT_ZCODE_COMMAND,
+    // The catalogue ignores cwd, so every target with the same launch can share one discovery.
+    async getCatalogCacheKey({ launch }) {
+      if (!launch) return undefined;
+      const env = Object.entries(launch.env).sort(([a], [b]) => a.localeCompare(b));
+      return createHash("sha256")
+        .update(JSON.stringify(["zcode-catalog/1", launch.command, launch.args, env]))
+        .digest("hex");
+    },
     async status({ launch }) {
       if (!launch) {
         return { available: false, diagnostic: "No ZCode launch command is configured" };

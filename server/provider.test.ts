@@ -230,6 +230,42 @@ describe("createZCodeNativeProvider", () => {
     ).resolves.toEqual({ status: "not_installed" });
   });
 
+  it("shares one catalogue key across targets for the same launch", async () => {
+    const provider = createZCodeNativeProvider();
+    const launch = {
+      command: "/custom/node",
+      args: ["/custom/zcode.cjs", "app-server", "--stdio"],
+      env: { PATH: "/custom/bin", ZCODE_CREDENTIAL_SECRET: "secret-a" },
+    };
+    const reorderedLaunch = {
+      ...launch,
+      env: { ZCODE_CREDENTIAL_SECRET: "secret-a", PATH: "/custom/bin" },
+    };
+
+    const globalKey = await provider.getCatalogCacheKey?.({ scope: "global", launch });
+    const workspaceKey = await provider.getCatalogCacheKey?.({
+      scope: "workspace",
+      cwd: "/repo",
+      force: true,
+      launch: reorderedLaunch,
+    });
+    const otherSecretKey = await provider.getCatalogCacheKey?.({
+      scope: "global",
+      launch: { ...launch, env: { ...launch.env, ZCODE_CREDENTIAL_SECRET: "secret-b" } },
+    });
+
+    expect(globalKey).toMatch(/^[0-9a-f]{64}$/);
+    expect(workspaceKey).toBe(globalKey);
+    expect(otherSecretKey).not.toBe(globalKey);
+    expect(globalKey).not.toContain("secret-a");
+  });
+
+  it("keeps target-specific catalogue caching without a launch", async () => {
+    const provider = createZCodeNativeProvider();
+
+    await expect(provider.getCatalogCacheKey?.({ scope: "global" })).resolves.toBeUndefined();
+  });
+
   it("rejects connect when protocol version 1 is not offered", async () => {
     const provider = createZCodeNativeProvider();
 
