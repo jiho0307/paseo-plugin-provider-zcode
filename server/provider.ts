@@ -18,6 +18,7 @@ import {
   withBuiltinProviderConfigEnv,
 } from "./launch";
 import { loadLocalZCodeMcpConfig, type ZCodeMcpConfig } from "./mcp-servers";
+import type { createBackgroundWork } from "./session/background-work";
 import { createConnection } from "./session/connection";
 import type { QueuedInputsFactory } from "./session/queued-inputs";
 import type { ZCodeTransport } from "./transport/stdio";
@@ -62,6 +63,7 @@ export interface ZCodeProviderDependencies {
   resolveCatalog?(launch: ProviderLaunch): ProviderCatalog;
   loadMcpConfig?(cwd: string, launch: ProviderLaunch): ZCodeMcpConfig;
   queuedInputs?: QueuedInputsFactory;
+  backgroundWork?: ReturnType<typeof createBackgroundWork>;
 }
 
 export function createZCodeProvider(deps: ZCodeProviderDependencies = {}): ProviderRegistration {
@@ -148,6 +150,7 @@ export function createZCodeProvider(deps: ZCodeProviderDependencies = {}): Provi
             resolveCatalog(withBuiltinProviderConfigEnv(launch, selectBuiltinConfig(launch).path)),
           (cwd) => loadMcpConfig(cwd, launch),
           deps.queuedInputs,
+          deps.backgroundWork,
         );
         let closing: Promise<void> | undefined;
         return {

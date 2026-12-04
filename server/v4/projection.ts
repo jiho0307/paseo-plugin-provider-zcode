@@ -10,6 +10,7 @@ import {
   type LogicalConversationFrame,
   type V4SessionPhase,
   type V4GoalState,
+  type V4BackgroundWork,
   type pendingInteractionSchema,
   type queueStateSchema,
   type sessionConfigSchema,
@@ -86,6 +87,7 @@ export interface V4SessionProjection {
   /** `readWireFrame` followed by `applyLogicalFrame`, for callers that apply frames in order. */
   applyWireFrame(rawFrame: unknown): ProviderEvent[];
   getState(): V4SessionProjectionState;
+  getRunningBackgroundWork(): readonly V4BackgroundWork[];
   getSubagents(): V4SubagentDescriptor[];
   getPermissionRequest(permissionId: string): ProviderPermissionRequest | undefined;
   getMcpPermissionTool(request: ProviderPermissionRequest): V4ToolCallRow["display"];
@@ -127,7 +129,7 @@ export function createV4SessionProjection(
   let config: V4SessionConfig | null = null;
   let goal: V4GoalState | null = null;
   let activeWorkCount = 0;
-  let runningBackgroundWorkCount = 0;
+  let runningBackgroundWork: readonly V4BackgroundWork[] = [];
   let queue: z.infer<typeof queueStateSchema> | undefined;
   let pendingCommandCount = 0;
   // ZCode's totals for its current process; null until it reports them.
@@ -560,7 +562,7 @@ export function createV4SessionProjection(
       revision = snapshot.revision;
       goal = snapshot.goal ?? null;
       activeWorkCount = snapshot.control.activeWorks.length;
-      runningBackgroundWorkCount = countRunning(snapshot.backgroundWorks ?? []);
+      runningBackgroundWork = runningWorks(snapshot.backgroundWorks ?? []);
       queue = snapshot.queue;
       pendingCommandCount = snapshot.pendingCommands?.length ?? 0;
       rows.clear();
@@ -713,7 +715,7 @@ export function createV4SessionProjection(
           activeWorkCount = delta.patch.control.activeWorks.length;
         }
         if (delta.patch.backgroundWorks !== undefined) {
-          runningBackgroundWorkCount = countRunning(delta.patch.backgroundWorks);
+          runningBackgroundWork = runningWorks(delta.patch.backgroundWorks);
         }
         if (delta.patch.queue !== undefined) {
           queue = delta.patch.queue;
@@ -813,12 +815,16 @@ export function createV4SessionProjection(
             : null,
         hasPendingWork:
           activeWorkCount > 0 ||
-          runningBackgroundWorkCount > 0 ||
+          runningBackgroundWork.length > 0 ||
           (queue?.items.length ?? 0) > 0 ||
           pendingCommandCount > 0 ||
           goal?.status === "active" ||
           goal?.status === "verifying",
       };
+    },
+
+    getRunningBackgroundWork() {
+      return runningBackgroundWork;
     },
 
     getSubagents() {
@@ -850,6 +856,6 @@ export function createV4SessionProjection(
 }
 
 // Results stay "resultPending" after ZCode delivers them, so only running work counts.
-function countRunning(works: ReadonlyArray<{ status: string }>): number {
-  return works.filter((work) => work.status === "running").length;
+function runningWorks(works: V4BackgroundWork[]): V4BackgroundWork[] {
+  return works.filter((work) => work.status === "running");
 }

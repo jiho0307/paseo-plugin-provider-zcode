@@ -1,16 +1,40 @@
 import type { PluginHookContext, PluginServerContext } from "@getpaseo/plugin/server";
 import { createZCodeProvider } from "./server/provider";
+import { createBackgroundWork } from "./server/session/background-work";
 import { publishQueueDiscard } from "./server/session/queue-discard-notice";
 import { createQueuedInputs } from "./server/session/queued-inputs";
 import { zaiUsageSource } from "./server/usage";
+import { cancelBackgroundWork, watchBackgroundWork } from "./shared/background-work";
 
 export default function contribute(server: PluginServerContext) {
   let paseo: PluginHookContext["paseo"] | undefined;
   const removeHook = server.addHook("agent.open.before", async ({ request }, context) => {
     if (request.provider === "zcode") paseo = context.paseo;
   });
+  const backgroundWork = createBackgroundWork();
+  server.handle(watchBackgroundWork, ({ agentId }, { push, signal }) => {
+    const stop = backgroundWork.watch(agentId, (items) => {
+      void push(
+        items.map(({ workId, title, kind, startedAt, cancellable }) => ({
+          workId,
+          title,
+          kind,
+          startedAt,
+          cancellable,
+        })),
+      ).catch((error) => {
+        if (!signal.aborted) console.warn("Could not publish ZCode background work", error);
+      });
+    });
+    signal.addEventListener("abort", stop, { once: true });
+  });
+  server.handle(cancelBackgroundWork, async ({ agentId, workId }) => {
+    await backgroundWork.cancel(agentId, workId);
+    return {};
+  });
   server.registerProvider(
     createZCodeProvider({
+      backgroundWork,
       queuedInputs: (agentId, sessionId) =>
         createQueuedInputs(agentId, sessionId, async (commandId) => {
           if (!paseo) throw new Error("Paseo agent timeline is unavailable");

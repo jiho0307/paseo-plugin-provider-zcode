@@ -14,6 +14,7 @@ import type { ZCodeTransport } from "../transport/stdio";
 import { mapPermissionResponseToV4Answer } from "../v4/permissions";
 import { readSessionsIndex } from "../v4/sessions-index";
 import { unsubscribeV4 } from "../v4/subscription";
+import type { createBackgroundWork } from "./background-work";
 import { configureSession, syncZCodeConfig } from "./configuration";
 import { openSession } from "./open";
 import { sendPrompt } from "./prompt";
@@ -33,10 +34,13 @@ const frameTopicSchema = z.object({
 });
 
 const acceptedCommandSchema = z
-  .object({ status: z.string(), message: z.string().optional() })
-  .superRefine(({ status, message }, context) => {
+  .object({ status: z.string(), message: z.string().optional(), reasonCode: z.string().optional() })
+  .superRefine(({ status, message, reasonCode }, context) => {
     if (status !== "accepted") {
-      context.addIssue({ code: "custom", message: message ?? `ZCode command returned ${status}` });
+      context.addIssue({
+        code: "custom",
+        message: message ?? reasonCode ?? `ZCode command returned ${status}`,
+      });
     }
   });
 
@@ -61,10 +65,15 @@ export function createConnection(
   discoverCatalog: () => ProviderCatalog,
   loadMcpConfig: (cwd: string) => ZCodeMcpConfig,
   queuedInputs?: QueuedInputsFactory,
+  backgroundWork?: ReturnType<typeof createBackgroundWork>,
 ): ProviderConnection {
   const connectionId = `paseo-conn-${randomUUID()}`;
   const clientId = `paseo-client-${randomUUID()}`;
   const listeners = new Set<(event: ProviderEvent) => void>();
+  const trackedWork = new Map<
+    ActiveSession,
+    ReturnType<ReturnType<typeof createBackgroundWork>["track"]>
+  >();
   const sessions = new Map<string, ActiveSession>();
   const sessionsByTopic = new Map<string, ActiveSession>();
   const openingFrames = new Map<string, SessionFrame[]>();
@@ -178,6 +187,7 @@ export function createConnection(
       return;
     }
     const previous = session.projection.getState();
+    const previousWork = session.projection.getRunningBackgroundWork();
     const events = applySessionFrame(session, notification.params, frameRecovery);
     for (const event of events) {
       if (session.parentSessionId && !isSubsessionEvent(event)) {
@@ -185,6 +195,8 @@ export function createConnection(
       }
       emit(event);
     }
+    const currentWork = session.projection.getRunningBackgroundWork();
+    if (currentWork !== previousWork) trackedWork.get(session)?.update(currentWork);
     if (!session.parentSessionId) {
       syncZCodeConfig(session, getCatalog, emit);
       const { hasInterruptedQueue, backgroundQueueTurnId } = session.projection.getState();
@@ -209,6 +221,11 @@ export function createConnection(
     return depth;
   }
 
+  function clearTrackedWork() {
+    for (const work of trackedWork.values()) work.close();
+    trackedWork.clear();
+  }
+
   const offClose = transport.onClose((error) => {
     const ordered = Array.from(sessions.values()).sort((a, b) => sessionDepth(b) - sessionDepth(a));
     for (const session of ordered) {
@@ -218,6 +235,7 @@ export function createConnection(
         ...(error ? { error: { message: error.message } } : {}),
       });
     }
+    clearTrackedWork();
     sessions.clear();
     sessionsByTopic.clear();
     openingFrames.clear();
@@ -416,6 +434,8 @@ export function createConnection(
   ): Promise<void> {
     const session = sessions.get(input.sessionId);
     if (session) {
+      trackedWork.get(session)?.close();
+      trackedWork.delete(session);
       sessions.delete(input.sessionId);
       sessionsByTopic.delete(session.topic);
       await closeDescendants(session, subsessionContext);
@@ -458,6 +478,31 @@ export function createConnection(
           openingFrames,
           subsessionContext,
           queuedInputs,
+          onReady(agentId, session) {
+            if (!backgroundWork || closed || sessions.get(session.paseoSessionId) !== session)
+              return;
+            trackedWork.set(
+              session,
+              backgroundWork.track(
+                agentId,
+                session.projection.getRunningBackgroundWork(),
+                async (workId) => {
+                  await transport.request(
+                    "v4/command",
+                    {
+                      commandId: randomUUID(),
+                      clientId,
+                      sessionId: session.zcodeSessionId,
+                      type: "cancelBackgroundWork",
+                      payload: { workId },
+                      issuedAt: Date.now(),
+                    },
+                    { resultSchema: acceptedCommandSchema, timeoutMs: 10_000 },
+                  );
+                },
+              ),
+            );
+          },
           emit,
         });
         return;
@@ -563,6 +608,7 @@ export function createConnection(
       closed = true;
       offNotifications();
       offClose();
+      clearTrackedWork();
       sessions.clear();
       sessionsByTopic.clear();
       openingFrames.clear();

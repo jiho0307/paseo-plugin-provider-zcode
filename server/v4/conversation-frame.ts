@@ -67,8 +67,17 @@ const goalStateSchema = z.object({
 export type V4GoalState = z.infer<typeof goalStateSchema>;
 
 const backgroundWorkSchema = z.object({
+  workId: z.string(),
+  kind: z.enum(["bash", "subagent", "workflow"]),
+  title: z.string(),
+  startedAt: z.number(),
+  endedAt: z.number().optional(),
+  cancellable: z.boolean().optional(),
+  childSessionId: z.string().optional(),
   status: z.enum(["running", "resultPending", "failed", "cancelled"]),
 });
+
+export type V4BackgroundWork = z.infer<typeof backgroundWorkSchema>;
 
 export const queueStateSchema = z.object({
   items: z.array(z.unknown()),

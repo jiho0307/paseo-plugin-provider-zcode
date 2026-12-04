@@ -17,8 +17,8 @@ Paseo shows no `Background result` card, and the tool card keeps its
 `Command running in background ...` output. The model still receives the
 result and may mention it in its reply.
 
-ZCode sends nothing over V4 for these mid-turn results, so the plugin cannot
-show them.
+ZCode sends no V4 timeline row for these mid-turn results. The composer pill
+still updates the running task count from ZCode’s background work state.
 
 Reference: `persistBackgroundTaskNotificationBatch` in ZCode's
 `apps/zcode-cli/packages/core/src/runtime/methods/background-notifications.ts`.
@@ -28,5 +28,5 @@ Reference: `persistBackgroundTaskNotificationBatch` in ZCode's
 Paseo lists an agent's running shells and monitors in its Background work
 panel and lets the user stop them there. Built-in providers fill the panel with
 `background_work` events, but the Paseo plugin SDK has no such event, so this
-plugin cannot list ZCode's background work there. Running background work
-appears only as tool cards in the timeline.
+plugin shows running ZCode tasks in a separate Background work pill above the
+composer. Open the pill to see the task titles and stop cancellable tasks.

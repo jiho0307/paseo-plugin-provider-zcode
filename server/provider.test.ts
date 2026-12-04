@@ -9,6 +9,7 @@ import { z } from "zod";
 import { DEFAULT_ZCODE_MODES } from "./catalog";
 import { DEFAULT_ZCODE_COMMAND } from "./launch";
 import { createZCodeProvider, UnsupportedProviderProtocolError } from "./provider";
+import { createBackgroundWork } from "./session/background-work";
 import { ProviderConnectionClosedError } from "./session/connection";
 import type { ZCodeNotification, ZCodeServerRequest } from "./transport/protocol";
 import type { ZCodeTransport } from "./transport/stdio";
@@ -26,6 +27,7 @@ function createFakeZCodeTransport(initialFrame?: ZCodeNotification) {
   let nextInitialFrame = initialFrame;
   let recoveryFrame: ZCodeNotification | undefined;
   let permissionAck: unknown = { status: "accepted" };
+  let cancelAck: unknown = { status: "accepted" };
   let promptAck: unknown = { status: "accepted", commandId: "cmd-next" };
   let commandQuery: unknown = { results: [] };
   let beforeAttachmentChunk: (() => Promise<void>) | undefined;
@@ -51,6 +53,8 @@ function createFakeZCodeTransport(initialFrame?: ZCodeNotification) {
           };
         } else if (type === "sendText" || type === "sendGoalCommand") {
           result = promptAck;
+        } else if (type === "cancelBackgroundWork") {
+          result = cancelAck;
         } else if (type === "resolveInteraction") {
           result = permissionAck;
         } else {
@@ -173,6 +177,9 @@ function createFakeZCodeTransport(initialFrame?: ZCodeNotification) {
     },
     setCommandQuery(result: unknown) {
       commandQuery = result;
+    },
+    setCancelAck(ack: unknown) {
+      cancelAck = ack;
     },
     setPermissionAck(ack: unknown) {
       permissionAck = ack;
@@ -657,6 +664,63 @@ describe("createZCodeProvider", () => {
     });
   });
 
+  it("streams running background work and cancels it in its owning session", async () => {
+    const { fake, connection, backgroundWork } = await openConfiguredSession({
+      ...DEFAULT_SESSION_CONFIG,
+      env: { PASEO_AGENT_ID: "agent-1" },
+    });
+    const snapshots: unknown[] = [];
+    const stop = backgroundWork.watch("agent-1", (items) => snapshots.push(items));
+    const work = {
+      workId: "work-1",
+      kind: "bash",
+      title: "Wait for output",
+      startedAt: 1000,
+      cancellable: true,
+    };
+    fake.emitNotification(
+      settingsFrame(2, {
+        op: "state.updated",
+        patch: { backgroundWorks: [{ ...work, status: "running" }] },
+      }),
+    );
+    expect(snapshots).toEqual([[], [{ ...work, status: "running" }]]);
+    fake.setCancelAck({
+      status: "failed",
+      reasonCode: "fault.command.backgroundWorkCancelRejected.not_running",
+    });
+    await expect(backgroundWork.cancel("agent-1", work.workId)).rejects.toThrow(
+      "fault.command.backgroundWorkCancelRejected.not_running",
+    );
+    fake.setCancelAck({ status: "accepted" });
+    await backgroundWork.cancel("agent-1", work.workId);
+    expect(fake.calls.at(-1)).toMatchObject({
+      method: "v4/command",
+      params: {
+        sessionId: "zcode-sess-1",
+        type: "cancelBackgroundWork",
+        payload: { workId: "work-1" },
+      },
+    });
+    fake.emitNotification(
+      settingsFrame(3, {
+        op: "state.updated",
+        patch: { backgroundWorks: [{ ...work, status: "resultPending" }] },
+      }),
+    );
+    expect(snapshots.at(-1)).toEqual([]);
+    await expect(backgroundWork.cancel("agent-1", work.workId)).rejects.toThrow("running");
+    fake.emitNotification(
+      settingsFrame(4, {
+        op: "state.updated",
+        patch: { backgroundWorks: [{ ...work, status: "running" }] },
+      }),
+    );
+    await connection.close();
+    expect(snapshots.at(-1)).toEqual([]);
+    stop();
+  });
+
   it.each([
     { work: "nothing", patch: {}, canStop: true },
     {
@@ -666,12 +730,20 @@ describe("createZCodeProvider", () => {
     },
     {
       work: "a running background command",
-      patch: { backgroundWorks: [{ workId: "w-1", kind: "bash", status: "running" }] },
+      patch: {
+        backgroundWorks: [
+          { workId: "w-1", kind: "bash", title: "Wait", startedAt: 1000, status: "running" },
+        ],
+      },
       canStop: false,
     },
     {
       work: "a delivered background result",
-      patch: { backgroundWorks: [{ workId: "w-1", kind: "bash", status: "resultPending" }] },
+      patch: {
+        backgroundWorks: [
+          { workId: "w-1", kind: "bash", title: "Wait", startedAt: 1000, status: "resultPending" },
+        ],
+      },
       canStop: true,
     },
     {
@@ -916,7 +988,9 @@ describe("createZCodeProvider", () => {
 
   async function openConfiguredSession(config: ProviderSessionConfig, resume = false) {
     const fake = createFakeZCodeTransport(snapshotFrame(1, "draft", "running"));
+    const backgroundWork = createBackgroundWork();
     const provider = createZCodeProvider({
+      backgroundWork,
       createTransport: () => fake.transport,
       prepareTransport: async () => {},
       resolveCatalog: () => ({ models: [], modes: [] }),
@@ -944,7 +1018,7 @@ describe("createZCodeProvider", () => {
       history: "replay",
     });
     await flushMicrotasks();
-    return { fake, connection, events };
+    return { fake, connection, events, backgroundWork };
   }
 
   it("resumes a ZCode queue once after the interrupted turn ends", async () => {

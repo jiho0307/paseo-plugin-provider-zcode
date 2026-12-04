@@ -85,6 +85,7 @@ interface OpenSessionContext {
   openingFrames: Map<string, SessionFrame[]>;
   subsessionContext: SubsessionContext;
   queuedInputs?: QueuedInputsFactory;
+  onReady(agentId: string, session: ActiveSession): void;
   emit: (event: ProviderEvent) => void;
 }
 
@@ -102,6 +103,7 @@ export async function openSession(
     openingFrames,
     subsessionContext,
     queuedInputs,
+    onReady,
     emit,
   }: OpenSessionContext,
 ): Promise<void> {
@@ -296,6 +298,7 @@ export async function openSession(
     if (capabilities.includes("prompt.command")) {
       await publishCommands(transport, session, emit);
     }
+    if (agentId) onReady(agentId, session);
     emit({
       type: "session.ready",
       requestId: input.requestId,
