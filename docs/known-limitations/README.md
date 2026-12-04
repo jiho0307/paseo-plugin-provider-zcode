@@ -5,6 +5,7 @@
 - [ZCode session import is scoped to one directory](session-import-limited-to-one-directory.md)
 - [ZCode may index only 200 stored sessions per directory](session-import-cold-index-limited-to-200-sessions.md)
 - [Paseo cannot change ZCode Desktop's archive state](zcode-session-archive-unsupported.md)
+- [Session revert is unsupported](session-revert-unsupported.md)
 - [Background work status is only partially visible](background-work-status-partially-visible.md)
 
 ## MCP servers
@@ -12,6 +13,7 @@
 - [Resumed sessions do not get Paseo's MCP servers](paseo-mcp-servers-missing-after-resume.md)
 - [MCP disabled in ZCode also drops Paseo's servers](zcode-mcp-disabled-also-blocks-paseo-servers.md)
 - [MCP config edits during a session do not apply](mcp-config-edits-ignored-in-running-sessions.md)
+- [MCP elicitation prompts have limits](mcp-elicitation-prompts-have-limits.md)
 
 ## Prompts and commands
 

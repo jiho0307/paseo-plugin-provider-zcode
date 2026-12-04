@@ -9,3 +9,5 @@ Use `/goal pause` to suspend an active goal while keeping it available for
 
 Reference: ZCode's V4 command definitions in
 `packages/shared/src/zcode-protocol-v4/command.ts`.
+
+Revisit when V4 gains a command for deleting a goal.

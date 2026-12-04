@@ -12,3 +12,5 @@ retries invalid ones up to twice, but it still requires the capability for the
 initial request. Direct SDK calls would need their own response validation.
 Retries can add latency and model usage, and the response can still fail
 validation. This workaround has not been implemented.
+
+Revisit when ZCode V4's `sendText` accepts an output schema for a turn.

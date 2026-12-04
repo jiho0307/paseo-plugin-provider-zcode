@@ -30,3 +30,6 @@ panel and lets the user stop them there. Built-in providers fill the panel with
 `background_work` events, but the Paseo plugin SDK has no such event, so this
 plugin shows running ZCode tasks in a separate Background work pill above the
 composer. Open the pill to see the task titles and stop cancellable tasks.
+
+Revisit when the plugin SDK lets a provider list and stop its background work.
+See [8. Background work pill](../decisions/0008-background-work-pill.md).

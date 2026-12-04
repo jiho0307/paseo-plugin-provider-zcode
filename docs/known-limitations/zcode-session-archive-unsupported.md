@@ -11,3 +11,6 @@ ZCode CLI 0.18.3 has no standalone archive or unarchive command. Its V4
 `app-server --stdio` exposes neither a method nor a V4 command for changing
 archive state. The plugin therefore does not advertise `session.archive` or
 `session.unarchive`.
+
+Revisit when `app-server --stdio` exposes a command or a method for changing the
+archive state.

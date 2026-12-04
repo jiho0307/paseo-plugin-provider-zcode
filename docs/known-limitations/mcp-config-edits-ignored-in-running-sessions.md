@@ -15,3 +15,6 @@ without Paseo servers logged `mcp.server.connect.started` for the new server
 about five seconds later. The session with Paseo servers never connected it.
 
 Workaround: start a new agent after changing the ZCode MCP config.
+
+Revisit when ZCode applies MCP config edits to a session that was created with
+an explicit `mcpServers` list.
