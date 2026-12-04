@@ -43,7 +43,7 @@ function createFakeZCodeTransport(initialFrame?: ZCodeNotification) {
             commandId: "cmd-1",
             result: { type: "createSession", sessionId: "zcode-sess-1" },
           };
-        } else if (type === "sendText") {
+        } else if (type === "sendText" || type === "sendGoalCommand") {
           result = promptAck;
         } else if (type === "resolveInteraction") {
           result = permissionAck;
@@ -378,6 +378,92 @@ describe("createZCodeProvider", () => {
     ]);
 
     await connection.close();
+  });
+
+  it.each([
+    {
+      args: "  ship the feature  ",
+      objective: "ship the feature",
+      ack: { status: "accepted" },
+      result: { type: "turn", turnId: "goal-1" },
+    },
+    {
+      args: "replace ship the fix",
+      objective: "ship the fix",
+      ack: { status: "accepted", result: { type: "inputAccepted", delivery: "queue" } },
+      result: { type: "turn", turnId: "goal-1" },
+    },
+    {
+      args: "ship the fix",
+      objective: "ship the fix",
+      ack: {
+        status: "rejected",
+        reasonCode: "guard.planGoalMutuallyExclusive",
+        message: "Plan is active",
+      },
+      result: {
+        type: "failed",
+        error: { code: "guard.planGoalMutuallyExclusive", message: "Plan is active" },
+      },
+    },
+    ...["", "replace", "resume", "pause", "clear", "show"].map((args) => ({
+      args,
+      objective: "",
+      ack: { status: "accepted" },
+      result: { type: "failed", error: { message: "Usage: /goal [replace] <objective>" } },
+    })),
+  ])("routes /goal [$args]", async ({ args, objective, ack, result }) => {
+    const fake = createFakeZCodeTransport();
+    fake.setPromptAck(ack);
+    const provider = createZCodeProvider({
+      createTransport: () => fake.transport,
+      prepareTransport: async () => {},
+      resolveCatalog: () => ({ models: [], modes: [] }),
+    });
+    const connection = await provider.connect({
+      versions: [1],
+      capabilities: ["prompt.message", "prompt.command"],
+      launch: { command: DEFAULT_ZCODE_COMMAND[0], args: [], env: {} },
+    });
+    const events: ProviderEvent[] = [];
+    connection.onEvent((event) => events.push(event));
+    await connection.send({
+      type: "session.open",
+      requestId: "open",
+      sessionId: "paseo-1",
+      config: DEFAULT_SESSION_CONFIG,
+      history: "replay",
+    });
+    await flushMicrotasks();
+
+    const callsBeforePrompt = fake.calls.length;
+    await connection.send({
+      type: "session.prompt",
+      sessionId: "paseo-1",
+      prompt: {
+        clientMessageId: "goal-1",
+        delivery: "auto",
+        input: { type: "command", name: "goal", arguments: args },
+      },
+    });
+    await flushMicrotasks();
+
+    expect(fake.calls.slice(callsBeforePrompt)).toMatchObject(
+      [objective].filter(Boolean).map((text) => ({
+        method: "v4/command",
+        params: {
+          commandId: "goal-1",
+          type: "sendGoalCommand",
+          payload: { text, displayText: `/goal ${args.trim()}`, planEnabled: false },
+        },
+      })),
+    );
+    expect(events.at(-1)).toEqual({
+      type: "session.prompt_result",
+      sessionId: "paseo-1",
+      clientMessageId: "goal-1",
+      result,
+    });
   });
 
   it("publishes ZCode commands and skills and sends native skill mentions", async () => {

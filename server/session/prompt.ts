@@ -178,6 +178,25 @@ export async function sendPrompt(
       return;
     }
 
+    const goalArgs =
+      input.prompt.input.type === "command" && input.prompt.input.name === "goal"
+        ? input.prompt.input.arguments.trim()
+        : undefined;
+    let goalObjective: string | undefined;
+    if (goalArgs !== undefined) {
+      goalObjective = goalArgs.replace(/^replace(?:\s+|$)/i, "");
+      const unsupportedAction = /^(?:resume|pause|clear|show)(?:\s|$)/i.test(goalArgs);
+      if (!goalObjective || unsupportedAction) {
+        emit({
+          type: "session.prompt_result",
+          sessionId: input.sessionId,
+          clientMessageId: input.prompt.clientMessageId,
+          result: { type: "failed", error: { message: "Usage: /goal [replace] <objective>" } },
+        });
+        return;
+      }
+    }
+
     const turnId = input.prompt.clientMessageId;
     const { text, attachments } = await buildPromptInput(input.prompt, (data, mimeType) =>
       stageImage(turnId, data, mimeType),
@@ -190,14 +209,18 @@ export async function sendPrompt(
         sessionId: session.zcodeSessionId,
         ...(state.revision > 0 ? { baseRevision: state.revision } : {}),
         ...(state.logEpoch ? { baseLogEpoch: state.logEpoch } : {}),
-        type: "sendText",
+        type: goalObjective === undefined ? "sendText" : "sendGoalCommand",
         payload: {
-          text: text.replace(/(^|\s)\/(skill:[^\s]+)(?=\s|$)/g, (match, prefix, name) => {
-            const mention = session.slashMentions?.get(name);
-            return mention ? prefix + mention : match;
-          }),
-          ...(attachments.length > 0 ? { attachments } : {}),
-          ...(steering ? { requestedDelivery: "guide" } : {}),
+          ...(goalObjective === undefined
+            ? {
+                text: text.replace(/(^|\s)\/(skill:[^\s]+)(?=\s|$)/g, (match, prefix, name) => {
+                  const mention = session.slashMentions?.get(name);
+                  return mention ? prefix + mention : match;
+                }),
+                ...(attachments.length > 0 ? { attachments } : {}),
+                ...(steering ? { requestedDelivery: "guide" } : {}),
+              }
+            : { text: goalObjective, displayText: text }),
           ...(modelSelection ? { modelSelection } : {}),
           ...(VALID_ZCODE_MODES.has(session.mode) ? { mode: session.mode } : {}),
           planEnabled: session.planEnabled,
@@ -234,7 +257,7 @@ export async function sendPrompt(
       sessionId: input.sessionId,
       clientMessageId: input.prompt.clientMessageId,
       result: accepted
-        ? steeredTurnId
+        ? steeredTurnId && goalObjective === undefined
           ? { type: "steer", turnId: steeredTurnId }
           : { type: "turn", turnId }
         : {
