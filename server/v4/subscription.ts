@@ -31,11 +31,19 @@ export async function subscribeToSnapshot<T>(
   let subscriptionId: string | undefined;
 
   function acceptFrame(params: unknown): void {
-    const logical = readFrame(params);
-    if (logical === undefined) {
+    let frame: unknown;
+    try {
+      const read = readFrame(params);
+      if (read.status === "pending") {
+        return;
+      }
+      frame = read.frame;
+    } catch (error) {
+      // Also called from a stdout listener, where a throw would take the process down.
+      snapshot.reject(error);
       return;
     }
-    const parsed = schema.safeParse(logical);
+    const parsed = schema.safeParse(frame);
     if (!parsed.success) {
       snapshot.reject(parsed.error);
     } else {

@@ -22,6 +22,7 @@ import {
   UnavailableZCodeModelError,
 } from "./configuration";
 import type { ActiveSession, SessionFrame } from "./state";
+import { createFrameRecovery } from "./recovery";
 import { reconcileQueuedInputs, type QueuedInputsFactory } from "./queued-inputs";
 import {
   hydrateSubsessions,
@@ -106,6 +107,7 @@ export async function openSession(
 ): Promise<void> {
   let openingTopic: string | undefined;
   let openingSubscriptionId: string | undefined;
+  let registeredSession: ActiveSession | undefined;
   try {
     const catalog = getCatalog();
     const requestedModelId = input.config.model ?? catalog.defaultModel;
@@ -215,6 +217,7 @@ export async function openSession(
         input.history === "replay",
         capabilities.includes("session.metrics"),
       ),
+      frameRecovery: createFrameRecovery(),
       childSessionIds: new Set(),
       settledSubagentIds: new Set(),
       failedSubagentIds: new Set(),
@@ -232,6 +235,7 @@ export async function openSession(
     };
     sessions.set(input.sessionId, session);
     sessionsByTopic.set(topic, session);
+    registeredSession = session;
 
     const persistence: ProviderPersistence = {
       version: 1,
@@ -308,6 +312,11 @@ export async function openSession(
       });
     }
   } catch (error) {
+    if (registeredSession) {
+      // The subscription is released below; a session kept registered could never receive a frame.
+      sessions.delete(registeredSession.paseoSessionId);
+      sessionsByTopic.delete(registeredSession.topic);
+    }
     emit({
       type: "request.failed",
       requestId: input.requestId,

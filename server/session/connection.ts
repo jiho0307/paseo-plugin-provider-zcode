@@ -18,6 +18,7 @@ import { configureSession, syncZCodeConfig } from "./configuration";
 import { openSession } from "./open";
 import { sendPrompt } from "./prompt";
 import type { QueuedInputsFactory } from "./queued-inputs";
+import { applySessionFrame, type FrameRecoveryContext } from "./recovery";
 import type { ActiveSession, SessionFrame } from "./state";
 import {
   closeDescendants,
@@ -79,6 +80,15 @@ export function createConnection(
     openingSubsessions,
     isClosed: () => closed,
     emit,
+  };
+
+  const frameRecovery: FrameRecoveryContext = {
+    transport,
+    connectionId,
+    sessions,
+    isLive: (session) => !closed && sessionsByTopic.get(session.topic) === session,
+    emit,
+    warn: (message) => console.warn(message),
   };
 
   async function applyPendingTitle(session: ActiveSession, title: string): Promise<void> {
@@ -163,7 +173,7 @@ export function createConnection(
       return;
     }
     const wasInterruptedQueue = session.projection.getState().hasInterruptedQueue;
-    const events = session.projection.applyWireFrame(notification.params);
+    const events = applySessionFrame(session, notification.params, frameRecovery);
     for (const event of events) {
       if (session.parentSessionId && !isSubsessionEvent(event)) {
         continue;

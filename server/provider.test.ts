@@ -23,6 +23,8 @@ function createFakeZCodeTransport(initialFrame?: ZCodeNotification) {
   const notificationListeners: Array<(notification: ZCodeNotification) => void> = [];
   const closeListeners: Array<(error?: Error) => void> = [];
   let closed = false;
+  let nextInitialFrame = initialFrame;
+  let recoveryFrame: ZCodeNotification | undefined;
   let permissionAck: unknown = { status: "accepted" };
   let promptAck: unknown = { status: "accepted", commandId: "cmd-next" };
   let commandQuery: unknown = { results: [] };
@@ -101,8 +103,8 @@ function createFakeZCodeTransport(initialFrame?: ZCodeNotification) {
           ],
         };
       } else if (method === "v4/conversation/subscribe") {
-        if (initialFrame) {
-          emitNotification(initialFrame);
+        if (nextInitialFrame) {
+          emitNotification(nextInitialFrame);
         }
         result = {
           ack: {
@@ -111,6 +113,12 @@ function createFakeZCodeTransport(initialFrame?: ZCodeNotification) {
             logEpoch: "epoch-1",
           },
         };
+      } else if (method === "v4/conversation/resync") {
+        if (recoveryFrame) {
+          emitNotification(recoveryFrame);
+        }
+        const { subscriptionId } = z.object({ subscriptionId: z.string() }).parse(params);
+        result = { ack: { subscriptionId, mode: "snapshot", logEpoch: "epoch-1" } };
       }
       return options?.resultSchema ? options.resultSchema.parse(result) : result;
     },
@@ -151,6 +159,12 @@ function createFakeZCodeTransport(initialFrame?: ZCodeNotification) {
     transport,
     calls,
     emitNotification,
+    setInitialFrame(frame: ZCodeNotification | undefined) {
+      nextInitialFrame = frame;
+    },
+    setRecoveryFrame(frame: ZCodeNotification) {
+      recoveryFrame = frame;
+    },
     setBeforeAttachmentChunk(hook: () => Promise<void>) {
       beforeAttachmentChunk = hook;
     },
@@ -1849,6 +1863,248 @@ describe("createZCodeProvider", () => {
     ).rejects.toThrow(ProviderConnectionClosedError);
   });
 
+  it("fails the open when a frame buffered while opening is corrupt, and leaves the conversation free to open again", async () => {
+    const topic = "conversation/zcode-sess-1";
+    const frameNotification = (payload: Record<string, unknown>): ZCodeNotification => ({
+      method: "v4/conversation/frame",
+      params: {
+        wireVersion: 3,
+        kind: "complete",
+        deliveryKind: "initial",
+        logicalFrameId: "frame-1",
+        logicalFrameOrdinal: 1,
+        topic,
+        subscriptionId: "sub-1",
+        frame: {
+          topic,
+          subscriptionId: "sub-1",
+          fromSeq: 0,
+          toSeq: 1,
+          sentAt: 1_700_000_000_000,
+          payload,
+        },
+      },
+    });
+    const fake = createFakeZCodeTransport(frameNotification({ kind: "deltbs", deltas: [] }));
+    const provider = createZCodeProvider({
+      createTransport: () => fake.transport,
+      prepareTransport: async () => {},
+      resolveCatalog: () => ({ models: [], modes: DEFAULT_ZCODE_MODES }),
+    });
+    const connection = await provider.connect({
+      versions: [1],
+      capabilities: ["prompt.message"],
+      launch: { command: DEFAULT_ZCODE_COMMAND[0], args: [], env: {} },
+    });
+    const events: ProviderEvent[] = [];
+    connection.onEvent((event) => events.push(event));
+
+    await connection.send({
+      type: "session.open",
+      requestId: "open-1",
+      sessionId: "paseo-1",
+      config: DEFAULT_SESSION_CONFIG,
+      history: "replay",
+    });
+    await flushMicrotasks();
+
+    expect(events.map((event) => event.type)).toEqual([
+      "session.opened",
+      "session.config",
+      "request.failed",
+    ]);
+    expect(events[2]).toEqual({
+      type: "request.failed",
+      requestId: "open-1",
+      error: {
+        message:
+          "ZCode conversation frame frame-1 (ordinal 1, initial) does not match the V4 " +
+          "conversation frame schema: " +
+          "{\"payload\":[\"Invalid discriminator value. Expected 'snapshot' | 'deltas'\"]}",
+      },
+    });
+    expect(fake.calls.map(({ method }) => method)).toEqual([
+      "v4/command",
+      "v4/conversation/subscribe",
+      "v4/conversation/unsubscribe",
+    ]);
+
+    fake.setInitialFrame(
+      frameNotification({
+        kind: "snapshot",
+        snapshot: {
+          protocolVersion: 1,
+          sessionId: "zcode-sess-1",
+          logEpoch: "epoch-1",
+          seq: 1,
+          revision: 1,
+          control: { phase: "draft" },
+          rows: { window: [] },
+        },
+      }),
+    );
+    events.length = 0;
+    await connection.send({
+      type: "session.open",
+      requestId: "open-2",
+      sessionId: "paseo-2",
+      config: DEFAULT_SESSION_CONFIG,
+      history: "replay",
+    });
+    await flushMicrotasks();
+
+    expect(events.map((event) => event.type)).toEqual([
+      "session.opened",
+      "session.config",
+      "session.ready",
+      "request.completed",
+    ]);
+    await connection.close();
+  });
+
+  it("resynchronizes after a lost frame and continues without replaying rows Paseo already has", async () => {
+    const topic = "conversation/zcode-sess-1";
+    function frame(
+      deliveryKind: "initial" | "online" | "recovery",
+      ordinal: number,
+      fromSeq: number,
+      toSeq: number,
+      payload: Record<string, unknown>,
+    ): ZCodeNotification {
+      return {
+        method: "v4/conversation/frame",
+        params: {
+          wireVersion: 3,
+          kind: "complete",
+          deliveryKind,
+          logicalFrameId: `f-${ordinal}`,
+          logicalFrameOrdinal: ordinal,
+          topic,
+          subscriptionId: "sub-1",
+          frame: {
+            topic,
+            subscriptionId: "sub-1",
+            fromSeq,
+            toSeq,
+            sentAt: 1_700_000_000_000,
+            payload,
+          },
+        },
+      };
+    }
+    function snapshot(
+      seq: number,
+      window: Array<Record<string, unknown>>,
+    ): Record<string, unknown> {
+      return {
+        protocolVersion: 1,
+        sessionId: "zcode-sess-1",
+        logEpoch: "epoch-1",
+        seq,
+        revision: seq,
+        control: { phase: "completedSuccess" },
+        rows: { window },
+      };
+    }
+    const user = { rowId: 1, kind: "userInput", text: "Hello", origin: "realUser" };
+    const notice = {
+      rowId: 2,
+      kind: "timelineMarker",
+      marker: { type: "modelChange", toProvider: "zai", toModel: "GLM-5.3-Flash" },
+    };
+    const fake = createFakeZCodeTransport(
+      frame("initial", 1, 0, 1, { kind: "snapshot", snapshot: snapshot(1, [user]) }),
+    );
+    const provider = createZCodeProvider({
+      createTransport: () => fake.transport,
+      prepareTransport: async () => {},
+      resolveCatalog: () => ({ models: [], modes: DEFAULT_ZCODE_MODES }),
+    });
+    const connection = await provider.connect({
+      versions: [1],
+      capabilities: ["prompt.message"],
+      launch: { command: DEFAULT_ZCODE_COMMAND[0], args: [], env: {} },
+    });
+    const events: ProviderEvent[] = [];
+    connection.onEvent((event) => events.push(event));
+    await connection.send({
+      type: "session.open",
+      requestId: "open",
+      sessionId: "paseo-1",
+      config: DEFAULT_SESSION_CONFIG,
+      history: "replay",
+    });
+    await flushMicrotasks();
+    events.length = 0;
+
+    fake.emitNotification(
+      frame("online", 2, 1, 2, {
+        kind: "deltas",
+        deltas: [{ op: "row.appended", row: notice }],
+      }),
+    );
+    expect(events).toEqual([
+      {
+        type: "timeline.item",
+        sessionId: "paseo-1",
+        item: {
+          id: "zcode-row-2",
+          type: "notification",
+          level: "info",
+          message: "Using zai/GLM-5.3-Flash",
+        },
+      },
+    ]);
+    events.length = 0;
+
+    // Frame 3 never arrives, so the next frame does not continue the applied state.
+    fake.setRecoveryFrame(
+      frame("recovery", 5, 0, 5, {
+        kind: "snapshot",
+        snapshot: snapshot(5, [user, notice, { rowId: 3, kind: "assistantText", text: "Done" }]),
+      }),
+    );
+    fake.emitNotification(
+      frame("online", 4, 4, 5, {
+        kind: "deltas",
+        deltas: [{ op: "row.appended", row: { rowId: 3, kind: "assistantText", text: "Done" } }],
+      }),
+    );
+    expect(events).toEqual([
+      {
+        type: "timeline.item",
+        sessionId: "paseo-1",
+        item: { id: "zcode-row-3", type: "assistant_message", text: "Done" },
+      },
+    ]);
+    expect(fake.calls.at(-1)).toEqual({
+      method: "v4/conversation/resync",
+      params: {
+        topic,
+        connectionId: expect.stringMatching(/^paseo-conn-[0-9a-f-]{36}$/),
+        subscriptionId: "sub-1",
+        base: null,
+        forceSnapshot: true,
+      },
+    });
+    events.length = 0;
+
+    fake.emitNotification(
+      frame("online", 6, 5, 6, {
+        kind: "deltas",
+        deltas: [{ op: "row.delta", rowId: 3, path: "text", append: "!" }],
+      }),
+    );
+    expect(events).toEqual([
+      {
+        type: "timeline.item",
+        sessionId: "paseo-1",
+        item: { id: "zcode-row-3", type: "assistant_message", text: "Done!" },
+      },
+    ]);
+    await connection.close();
+  });
+
   it("resumes an existing ZCode session from persistence without calling createSession", async () => {
     const fake = createFakeZCodeTransport({
       method: "v4/conversation/frame",
@@ -2398,8 +2654,42 @@ describe("createZCodeProvider", () => {
       });
     }
 
-    emitConfigFrame(1, { mode: "guarded", planEnabled: false });
-    emitConfigFrame(2, {
+    // ZCode delivers the initial snapshot before any deltas; deltas without it are a gap.
+    fake.emitNotification({
+      method: "v4/conversation/frame",
+      params: {
+        wireVersion: 3,
+        kind: "complete",
+        deliveryKind: "initial",
+        logicalFrameId: "f-1",
+        logicalFrameOrdinal: 1,
+        topic: "conversation/zcode-sess-1",
+        subscriptionId: "sub-1",
+        frame: {
+          topic: "conversation/zcode-sess-1",
+          subscriptionId: "sub-1",
+          fromSeq: 0,
+          toSeq: 1,
+          sentAt: 1_700_000_000_000,
+          payload: {
+            kind: "snapshot",
+            snapshot: {
+              protocolVersion: 1,
+              sessionId: "zcode-sess-1",
+              logEpoch: "epoch-1",
+              seq: 1,
+              revision: 1,
+              control: { phase: "draft" },
+              rows: { window: [] },
+            },
+          },
+        },
+      },
+    });
+    expect(events).toEqual([]);
+
+    emitConfigFrame(2, { mode: "guarded", planEnabled: false });
+    emitConfigFrame(3, {
       mode: "guarded",
       planEnabled: true,
       planTransition: { toolCallId: "tc-enter", planEnabled: true },

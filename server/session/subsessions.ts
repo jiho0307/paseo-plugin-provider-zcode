@@ -9,7 +9,8 @@ import {
   type V4SubagentStatus,
 } from "../v4/subagents";
 import { subscribeToSnapshot, unsubscribeV4 } from "../v4/subscription";
-import type { ActiveSession, SessionFrame } from "./state";
+import { createFrameRecovery } from "./recovery";
+import { findRootSessionId, type ActiveSession, type SessionFrame } from "./state";
 
 export interface SubsessionContext {
   transport: ZCodeTransport;
@@ -82,21 +83,6 @@ function terminalTurnEvent(
   return null;
 }
 
-function findRootSessionId(
-  session: ActiveSession,
-  sessions: ReadonlyMap<string, ActiveSession>,
-): string {
-  let current = session;
-  while (current.parentSessionId) {
-    const parent = sessions.get(current.parentSessionId);
-    if (!parent) {
-      break;
-    }
-    current = parent;
-  }
-  return current.paseoSessionId;
-}
-
 function shouldOpenSubagent(
   parent: ActiveSession,
   descriptor: V4SubagentDescriptor,
@@ -132,6 +118,7 @@ async function openSubsession(
   const pendingFrames: SessionFrame[] = [];
   context.openingFrames.set(topic, pendingFrames);
   let subscriptionId: string | undefined;
+  let registered: ActiveSession | undefined;
   let keepSubscription = false;
 
   try {
@@ -162,6 +149,7 @@ async function openSubsession(
       topic,
       subscriptionId,
       projection: childProjection,
+      frameRecovery: createFrameRecovery(),
       childSessionIds: new Set(),
       settledSubagentIds: new Set(),
       failedSubagentIds: new Set(),
@@ -170,6 +158,7 @@ async function openSubsession(
       planEnabled: false,
       zcodeConfig: null,
     };
+    registered = childSession;
 
     context.sessions.set(childId, childSession);
     context.sessionsByTopic.set(topic, childSession);
@@ -255,6 +244,12 @@ async function openSubsession(
 
     keepSubscription = true;
   } catch (error) {
+    if (registered && context.sessions.get(childId) === registered) {
+      // The subscription is released below; a session kept registered could never receive a frame.
+      context.sessions.delete(childId);
+      context.sessionsByTopic.delete(topic);
+      parent.childSessionIds.delete(childId);
+    }
     if (!context.isClosed() && context.sessions.get(parent.paseoSessionId) === parent) {
       parent.failedSubagentIds.add(childId);
       context.emit({

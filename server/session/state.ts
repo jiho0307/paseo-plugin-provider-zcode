@@ -1,5 +1,6 @@
 import type { ProviderToolPolicy } from "@getpaseo/plugin/server/provider";
 import type { V4SessionConfig, V4SessionProjection } from "../v4/projection";
+import type { FrameRecovery } from "./recovery";
 import type { QueuedInputs } from "./queued-inputs";
 
 export interface ActiveSession {
@@ -13,6 +14,8 @@ export interface ActiveSession {
   topic: string;
   subscriptionId: string;
   projection: V4SessionProjection;
+  /** Resyncs under way for the conversation frames this subscription lost. */
+  frameRecovery: FrameRecovery;
   childSessionIds: Set<string>;
   settledSubagentIds: Set<string>;
   failedSubagentIds: Set<string>;
@@ -31,4 +34,20 @@ export interface ActiveSession {
 export interface SessionFrame {
   subscriptionId: string;
   params: unknown;
+}
+
+/** The Paseo session a problem of `session` belongs to: subsessions report to their root. */
+export function findRootSessionId(
+  session: ActiveSession,
+  sessions: ReadonlyMap<string, ActiveSession>,
+): string {
+  let current = session;
+  while (current.parentSessionId) {
+    const parent = sessions.get(current.parentSessionId);
+    if (!parent) {
+      break;
+    }
+    current = parent;
+  }
+  return current.paseoSessionId;
 }

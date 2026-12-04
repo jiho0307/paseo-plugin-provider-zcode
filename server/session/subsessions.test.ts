@@ -54,6 +54,7 @@ interface TopicFixture {
   initialSnapshot?: Record<string, unknown>;
   subscribeError?: Error;
   deferSubscribe?: Promise<void>;
+  deferOlderHistory?: Promise<void>;
   olderPages?: Record<
     number,
     { rows: unknown[]; atRevision: number; atLogEpoch: string; hasMore: boolean }
@@ -119,6 +120,9 @@ function createSubsessionFakeTransport(topics: Record<string, TopicFixture>) {
       } else if (method === "v4/conversation/rowsRange") {
         const { sessionId, beforeRowId } = rowsRangeParamsSchema.parse(params);
         const fixture = topics[`conversation/${sessionId}`];
+        if (fixture?.deferOlderHistory) {
+          await fixture.deferOlderHistory;
+        }
         const page = fixture?.olderPages?.[beforeRowId];
         if (!page) {
           throw new Error(`Unexpected rowsRange ${sessionId} before ${beforeRowId}`);
@@ -956,6 +960,166 @@ describe("session.subsession support", () => {
         subscriptionId: "sub-child-slow",
       }),
     );
+
+    await connection.close();
+  });
+
+  it("unregisters a subagent session when a frame buffered during its open is corrupt", async () => {
+    const olderHistory = Promise.withResolvers<void>();
+    const fake = createSubsessionFakeTransport({
+      "conversation/zcode-parent": {
+        subscriptionId: "sub-parent",
+        initialSnapshot: {
+          protocolVersion: 1,
+          sessionId: "zcode-parent",
+          logEpoch: "epoch-1",
+          seq: 1,
+          revision: 1,
+          control: { phase: "draft" },
+          rows: { firstRowId: null, window: [] },
+        },
+      },
+      "conversation/z-child-corrupt": {
+        subscriptionId: "sub-child-corrupt",
+        deferOlderHistory: olderHistory.promise,
+        initialSnapshot: {
+          protocolVersion: 1,
+          sessionId: "z-child-corrupt",
+          logEpoch: "epoch-1",
+          seq: 4,
+          revision: 1,
+          control: { phase: "completedSuccess" },
+          rows: {
+            firstRowId: 1,
+            window: [{ rowId: 3, kind: "assistantText", text: "Child tail" }],
+          },
+        },
+        olderPages: {
+          3: {
+            rows: [{ rowId: 1, kind: "userInput", text: "Child older prompt" }],
+            atRevision: 1,
+            atLogEpoch: "epoch-1",
+            hasMore: false,
+          },
+        },
+      },
+    });
+
+    const provider = createZCodeProvider({
+      createTransport: () => fake.transport,
+      prepareTransport: async () => {},
+      resolveCatalog: () => ({ models: [], modes: DEFAULT_ZCODE_MODES }),
+    });
+    const connection = await provider.connect({
+      versions: [1],
+      capabilities: ["prompt.message", "session.subsession"],
+      launch: { command: DEFAULT_ZCODE_COMMAND[0], args: [], env: {} },
+    });
+    const events: ProviderEvent[] = [];
+    connection.onEvent((event) => events.push(event));
+
+    await connection.send({
+      type: "session.open",
+      requestId: "open-1",
+      sessionId: "paseo-parent",
+      config: DEFAULT_SESSION_CONFIG,
+      history: "replay",
+    });
+    await flushAsync();
+    events.length = 0;
+
+    fake.emitNotification(
+      completeFrame("conversation/zcode-parent", "sub-parent", "online", 1, 2, {
+        kind: "deltas",
+        deltas: [
+          {
+            op: "state.updated",
+            patch: {
+              subagents: {
+                revision: 1,
+                childSessionIds: ["z-child-corrupt"],
+                running: [
+                  {
+                    childSessionId: "z-child-corrupt",
+                    toolCallId: "tc-corrupt",
+                    subagentType: "Explore",
+                    title: "Corrupt child",
+                    status: "running",
+                  },
+                ],
+                ended: [],
+              },
+            },
+          },
+        ],
+      }),
+    );
+    await flushAsync();
+
+    // The child subscribed and is loading its older history; ZCode's next frame is corrupt.
+    fake.emitNotification(
+      completeFrame("conversation/z-child-corrupt", "sub-child-corrupt", "online", 4, 5, {
+        kind: "deltbs",
+        deltas: [],
+      }),
+    );
+    olderHistory.resolve();
+    await flushAsync();
+
+    expect(events).toEqual([
+      {
+        type: "session.opened",
+        sessionId: "z-child-corrupt",
+        parentSessionId: "paseo-parent",
+        toolCallId: "tc-corrupt",
+        title: "Explore",
+        description: "Corrupt child",
+        capabilities: ["session.subsession"],
+        restoration: "parent",
+        cwd: "/tmp/workspace",
+      },
+      {
+        type: "timeline.item",
+        sessionId: "z-child-corrupt",
+        item: { id: "zcode-row-1", type: "user_message", text: "Child older prompt" },
+      },
+      {
+        type: "timeline.item",
+        sessionId: "z-child-corrupt",
+        item: { id: "zcode-row-3", type: "assistant_message", text: "Child tail" },
+      },
+      {
+        type: "session.notice",
+        sessionId: "paseo-parent",
+        notice: {
+          id: "zcode-subsession-z-child-corrupt",
+          severity: "warning",
+          title: "Could not load ZCode subagent session",
+          description:
+            "ZCode conversation frame conversation/z-child-corrupt-5 (ordinal 5, online) does " +
+            "not match the V4 conversation frame schema: " +
+            "{\"payload\":[\"Invalid discriminator value. Expected 'snapshot' | 'deltas'\"]}",
+        },
+      },
+    ]);
+    const childUnsubscribes = () =>
+      fake.calls.filter(
+        (call) =>
+          call.method === "v4/conversation/unsubscribe" &&
+          JSON.stringify(call.params).includes("z-child-corrupt"),
+      ).length;
+    expect(childUnsubscribes()).toBe(1);
+
+    // Paseo closing the failed child finds nothing left to release.
+    events.length = 0;
+    await connection.send({
+      type: "session.close",
+      requestId: "close-child",
+      sessionId: "z-child-corrupt",
+    });
+    await flushAsync();
+    expect(events.map((event) => event.type)).toEqual(["session.closed", "request.completed"]);
+    expect(childUnsubscribes()).toBe(1);
 
     await connection.close();
   });

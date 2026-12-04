@@ -1,3 +1,4 @@
+import { isDeepStrictEqual } from "node:util";
 import type {
   ProviderEvent,
   ProviderPermissionRequest,
@@ -16,7 +17,13 @@ import {
   type sessionUsageSchema,
   type subagentProjectionStateSchema,
 } from "./conversation-frame";
-import { createV4FrameReader } from "./frame";
+import {
+  createV4FrameReader,
+  formatFrameIssues,
+  ZCodeFrameError,
+  ZCodeFrameGapError,
+  type V4FrameReadResult,
+} from "./frame";
 import {
   sessionMetrics,
   turnMetrics,
@@ -57,7 +64,25 @@ export interface V4SessionConfig {
   planTransitionId: string | null;
 }
 
+/** A wire frame of the subscription after it passed assembly and the logical frame schema. */
+export type V4ProjectionFrame =
+  | (Extract<V4FrameReadResult, { status: "frame" }> & {
+      frame: LogicalConversationFrame;
+    })
+  | { status: "pending" };
+
 export interface V4SessionProjection {
+  /**
+   * Reads one wire frame. Throws `ZCodeFrameError` when the frame is corrupt, and returns
+   * `pending` while its fragments are still arriving.
+   */
+  readWireFrame(rawFrame: unknown): V4ProjectionFrame;
+  /**
+   * Applies a frame that `readWireFrame` returned. Throws `ZCodeFrameGapError` when deltas
+   * do not continue the applied state; the frame is not applied then.
+   */
+  applyLogicalFrame(read: Extract<V4ProjectionFrame, { status: "frame" }>): ProviderEvent[];
+  /** `readWireFrame` followed by `applyLogicalFrame`, for callers that apply frames in order. */
   applyWireFrame(rawFrame: unknown): ProviderEvent[];
   getState(): V4SessionProjectionState;
   getSubagents(): V4SubagentDescriptor[];
@@ -87,6 +112,7 @@ export function createV4SessionProjection(
   isSubsession = false,
 ): V4SessionProjection {
   let isInitialSnapshot = true;
+  let hasAppliedSnapshot = false;
   let logEpoch: string | null = null;
   let seq = 0;
   let revision = 0;
@@ -488,11 +514,12 @@ export function createV4SessionProjection(
     }
   }
 
-  function applyLogicalFrame(frame: LogicalConversationFrame): ProviderEvent[] {
+  function applyFrame(frame: LogicalConversationFrame): ProviderEvent[] {
     const events: ProviderEvent[] = [];
 
     if (frame.payload.kind === "snapshot") {
       const snapshot = frame.payload.snapshot;
+      const previousRows = new Map(rows);
       const previousHeader =
         activeTurnHeaderId === undefined ? undefined : rows.get(activeTurnHeaderId);
       const snapshotHeader = snapshot.rows.window.find((row) => row.rowId === activeTurnHeaderId);
@@ -518,12 +545,23 @@ export function createV4SessionProjection(
       queue = snapshot.queue;
       pendingCommandCount = snapshot.pendingCommands?.length ?? 0;
       rows.clear();
-      compactionState.clear();
-      emittedNotifications.clear();
-
       for (const row of snapshot.rows.window) {
         rows.set(row.rowId, row);
       }
+      // Rows that left the window take their emission state along. The rest keeps theirs, so a
+      // row the snapshot carries unchanged is neither emitted again nor forgotten.
+      for (const rowId of compactionState.keys()) {
+        if (!rows.has(rowId)) {
+          compactionState.delete(rowId);
+        }
+      }
+      for (const rowId of emittedNotifications.keys()) {
+        if (!rows.has(rowId)) {
+          emittedNotifications.delete(rowId);
+        }
+      }
+      hasAppliedSnapshot = true;
+
       const hadActiveTurn = activeTurnId !== null;
       const prevErrorMessage = lastEmittedErrorMessage;
       const shouldReplay = replayInitialSnapshot || !isInitialSnapshot;
@@ -538,6 +576,11 @@ export function createV4SessionProjection(
 
       if (shouldReplay) {
         for (const row of snapshot.rows.window) {
+          // Paseo merges timeline items only within a turn, so a row it already has as it
+          // is must not be sent again.
+          if (isDeepStrictEqual(previousRows.get(row.rowId), row)) {
+            continue;
+          }
           const item = projectRow(row);
           if (item) {
             events.push({ type: "timeline.item", sessionId: paseoSessionId, item });
@@ -565,7 +608,6 @@ export function createV4SessionProjection(
       return events;
     }
     seq = frame.toSeq;
-
     for (const delta of frame.payload.deltas) {
       if (delta.op === "row.appended" && "row" in delta) {
         rows.set(delta.row.rowId, delta.row);
@@ -671,14 +713,51 @@ export function createV4SessionProjection(
     return events;
   }
 
-  return {
-    applyWireFrame(rawFrame) {
-      const logical = logicalConversationFrameSchema.safeParse(readFrame(rawFrame));
-      if (!logical.success) {
+  function readWireFrame(rawFrame: unknown): V4ProjectionFrame {
+    const read = readFrame(rawFrame);
+    if (read.status === "pending") {
+      return read;
+    }
+    const logical = logicalConversationFrameSchema.safeParse(read.frame);
+    if (!logical.success) {
+      throw new ZCodeFrameError(
+        "invalidPayload",
+        {
+          deliveryKind: read.deliveryKind,
+          logicalFrameId: read.logicalFrameId,
+          logicalFrameOrdinal: read.logicalFrameOrdinal,
+        },
+        formatFrameIssues(logical.error),
+      );
+    }
+    return { ...read, frame: logical.data };
+  }
+
+  function applyLogicalFrame(read: Extract<V4ProjectionFrame, { status: "frame" }>) {
+    const { frame } = read;
+    if (frame.payload.kind === "deltas") {
+      // Drop duplicate or out-of-order delta frames.
+      if (frame.toSeq <= seq) {
         return [];
       }
-      return applyLogicalFrame(logical.data);
-    },
+      // Deltas describe only what changed since the last frame. Across a hole they would
+      // update rows with content missing, so the state waits for a snapshot instead.
+      if (!hasAppliedSnapshot || frame.fromSeq !== seq) {
+        throw new ZCodeFrameGapError(read, frame.fromSeq, hasAppliedSnapshot ? seq : null);
+      }
+    }
+    return applyFrame(frame);
+  }
+
+  function applyWireFrame(rawFrame: unknown): ProviderEvent[] {
+    const read = readWireFrame(rawFrame);
+    return read.status === "pending" ? [] : applyLogicalFrame(read);
+  }
+
+  return {
+    readWireFrame,
+    applyLogicalFrame,
+    applyWireFrame,
 
     getState() {
       return {
