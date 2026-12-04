@@ -16,11 +16,8 @@ import {
   readPersonalProviderConfigFile,
   resolveBuiltinModelCatalog,
 } from "./auth/provider-config";
-import {
-  builtinProviderConfigPath,
-  personalProviderConfigFilePath,
-  withBuiltinProviderConfigEnv,
-} from "./launch";
+import { resolveBuiltinConfig } from "./builtin-config";
+import { personalProviderConfigFilePath } from "./launch";
 
 // Mirrors the permission modes and labels the ZCode desktop app exposes; it hides "edit".
 export const DEFAULT_ZCODE_MODES: readonly ProviderMode[] = [
@@ -69,13 +66,12 @@ function buildThinkingOptions(
 }
 
 export function defaultResolveCatalog(launch: ProviderLaunch): ProviderCatalog {
-  const effectiveLaunch = withBuiltinProviderConfigEnv(launch);
-  const builtinPath = builtinProviderConfigPath(launch);
+  const builtinPath = resolveBuiltinConfig(launch).path;
   const builtinRaw = readBuiltinProviderConfigFile(builtinPath);
-  const credentialsPath = defaultCredentialsFilePath(effectiveLaunch.env);
+  const credentialsPath = defaultCredentialsFilePath(launch.env);
   const store = readCredentialStore(
     credentialsPath,
-    createDefaultCredentialStoreDependencies(effectiveLaunch.env),
+    createDefaultCredentialStoreDependencies(launch.env),
   );
   const entitled = detectEntitledCodingPlanFamilies(store);
   const builtinModels = resolveBuiltinModelCatalog(

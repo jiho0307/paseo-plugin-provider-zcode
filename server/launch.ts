@@ -1,4 +1,5 @@
-import { homedir } from "node:os";
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { homedir, tmpdir } from "node:os";
 import { join } from "node:path";
 import type { ProviderLaunch } from "@getpaseo/plugin/server/provider";
 import { resolveAccountProviderAuth, detectEntitledCodingPlanFamilies } from "./auth/account";
@@ -10,6 +11,7 @@ import {
 import { createDefaultFetchJson, createProjectTokenResolver } from "./auth/project-token";
 import { buildAccountProviderConfig, readBuiltinProviderConfigFile } from "./auth/provider-config";
 import { attachHostReverseRpcResponders } from "./auth/runtime-headers";
+import { resolveBuiltinConfig } from "./builtin-config";
 import { forwardStderrLines } from "./transport/stderr";
 import {
   createStdioTransport,
@@ -17,13 +19,7 @@ import {
   type ZCodeTransport,
 } from "./transport/stdio";
 
-export const DEFAULT_ZCODE_COMMAND = [
-  "/usr/lib/zcode/glm/zcode.cjs",
-  "app-server",
-  "--stdio",
-] as const;
-
-const DEFAULT_BUILTIN_PROVIDER_CONFIG_FILE = "/usr/lib/zcode/config/provider/zcode-builtin.json";
+export { DEFAULT_ZCODE_COMMAND } from "./builtin-config";
 
 export function personalProviderConfigFilePath(
   env: Readonly<Record<string, string | undefined>>,
@@ -34,27 +30,41 @@ export function personalProviderConfigFilePath(
   );
 }
 
-export function withBuiltinProviderConfigEnv(launch: ProviderLaunch): ProviderLaunch {
+export function withBuiltinProviderConfigEnv(launch: ProviderLaunch, path: string): ProviderLaunch {
   return {
     ...launch,
     env: {
       ...launch.env,
       // ZCode uses the supplied builtin path for its revision only when both paths are explicit.
-      ZCODE_BUILTIN_PROVIDER_CONFIG_FILE: builtinProviderConfigPath(launch),
+      ZCODE_BUILTIN_PROVIDER_CONFIG_FILE: path,
       ZCODE_PERSONAL_PROVIDER_CONFIG_FILE: personalProviderConfigFilePath(launch.env),
     },
   };
 }
 
-export function builtinProviderConfigPath(launch: ProviderLaunch): string {
-  return (
-    launch.env.ZCODE_BUILTIN_PROVIDER_CONFIG_FILE?.trim() || DEFAULT_BUILTIN_PROVIDER_CONFIG_FILE
-  );
+export function pinBuiltinConfig(
+  launch: ProviderLaunch,
+  config: ReturnType<typeof resolveBuiltinConfig>,
+) {
+  if (config.cachedContent === undefined) {
+    return { launch: withBuiltinProviderConfigEnv(launch, config.path), dispose() {} };
+  }
+
+  // app-server locks and watches this path. Keep Desktop's cache read-only and pin this revision.
+  const directory = mkdtempSync(join(tmpdir(), "paseo-zcode-config-"));
+  const dispose = () => rmSync(directory, { recursive: true, force: true });
+  const path = join(directory, "zcode-builtin.json");
+  try {
+    writeFileSync(path, config.cachedContent, { mode: 0o600 });
+    return { launch: withBuiltinProviderConfigEnv(launch, path), dispose };
+  } catch (error) {
+    dispose();
+    throw error;
+  }
 }
 
 export function defaultCreateTransport(launch: ProviderLaunch): ZCodeTransport {
-  const effectiveLaunch = withBuiltinProviderConfigEnv(launch);
-  const transport = createStdioTransport(spawnZCodeProcessChannel(effectiveLaunch), {
+  const transport = createStdioTransport(spawnZCodeProcessChannel(launch), {
     warn: (message) => console.warn(`[zcode] ${message}`),
   });
   forwardStderrLines(transport, (line) => {
@@ -67,9 +77,8 @@ export async function defaultPrepareTransport(
   transport: ZCodeTransport,
   launch: ProviderLaunch,
 ): Promise<void> {
-  const effectiveLaunch = withBuiltinProviderConfigEnv(launch);
-  const credentialsPath = defaultCredentialsFilePath(effectiveLaunch.env);
-  const storeDeps = createDefaultCredentialStoreDependencies(effectiveLaunch.env);
+  const credentialsPath = defaultCredentialsFilePath(launch.env);
+  const storeDeps = createDefaultCredentialStoreDependencies(launch.env);
   const readStore = () => readCredentialStore(credentialsPath, storeDeps);
 
   const tokenResolver = createProjectTokenResolver({
@@ -82,7 +91,7 @@ export async function defaultPrepareTransport(
     resolveProjectToken: (family, options) => tokenResolver.resolve(family, options),
   });
 
-  const builtinPath = builtinProviderConfigPath(launch);
+  const builtinPath = resolveBuiltinConfig(launch).path;
   const builtinRaw = readBuiltinProviderConfigFile(builtinPath);
   const entitledFamilies = detectEntitledCodingPlanFamilies(readStore());
   const accountConfig = buildAccountProviderConfig(builtinRaw, builtinPath, entitledFamilies);

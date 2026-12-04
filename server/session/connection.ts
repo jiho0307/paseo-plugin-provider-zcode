@@ -58,6 +58,7 @@ export function createConnection(
   transport: ZCodeTransport,
   capabilities: readonly string[],
   getCatalog: () => ProviderCatalog,
+  discoverCatalog: () => ProviderCatalog,
   loadMcpConfig: (cwd: string) => ZCodeMcpConfig,
   queuedInputs?: QueuedInputsFactory,
 ): ProviderConnection {
@@ -430,7 +431,7 @@ export function createConnection(
         emit({
           type: "catalog",
           requestId: input.requestId,
-          catalog: getCatalog(),
+          catalog: discoverCatalog(),
         });
         emit({
           type: "request.completed",

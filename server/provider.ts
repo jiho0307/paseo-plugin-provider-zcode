@@ -8,12 +8,13 @@ import {
   type ProviderLaunch,
   type ProviderRegistration,
 } from "@getpaseo/plugin/server/provider";
+import { resolveBuiltinConfig } from "./builtin-config";
 import { defaultResolveCatalog } from "./catalog";
 import {
   DEFAULT_ZCODE_COMMAND,
-  builtinProviderConfigPath,
   defaultCreateTransport,
   defaultPrepareTransport,
+  pinBuiltinConfig,
   withBuiltinProviderConfigEnv,
 } from "./launch";
 import { loadLocalZCodeMcpConfig, type ZCodeMcpConfig } from "./mcp-servers";
@@ -53,6 +54,7 @@ export class MissingProviderLaunchError extends Error {
 }
 
 export interface ZCodeProviderDependencies {
+  selectBuiltinConfig?: typeof resolveBuiltinConfig;
   accessBuiltinConfig?(path: string, mode: number): Promise<void>;
   runVersionCommand?: typeof execCommand;
   createTransport?(launch: ProviderLaunch): ZCodeTransport;
@@ -63,6 +65,7 @@ export interface ZCodeProviderDependencies {
 }
 
 export function createZCodeProvider(deps: ZCodeProviderDependencies = {}): ProviderRegistration {
+  const selectBuiltinConfig = deps.selectBuiltinConfig ?? resolveBuiltinConfig;
   const accessBuiltinConfig = deps.accessBuiltinConfig ?? access;
   const runVersionCommand = deps.runVersionCommand ?? execCommand;
   const createTransport = deps.createTransport ?? defaultCreateTransport;
@@ -83,15 +86,18 @@ export function createZCodeProvider(deps: ZCodeProviderDependencies = {}): Provi
     async getCatalogCacheKey({ launch }) {
       if (!launch) return undefined;
       const env = Object.entries(launch.env).sort(([a], [b]) => a.localeCompare(b));
+      const { path, revision } = selectBuiltinConfig(launch);
       return createHash("sha256")
-        .update(JSON.stringify(["zcode-catalog/1", launch.command, launch.args, env]))
+        .update(
+          JSON.stringify(["zcode-catalog/2", launch.command, launch.args, env, path, revision]),
+        )
         .digest("hex");
     },
     async status({ launch }) {
       if (!launch) {
         return { available: false, diagnostic: "No ZCode launch command is configured" };
       }
-      const path = builtinProviderConfigPath(launch);
+      const { path } = selectBuiltinConfig(launch);
       try {
         await accessBuiltinConfig(path, constants.R_OK);
       } catch {
@@ -110,7 +116,7 @@ export function createZCodeProvider(deps: ZCodeProviderDependencies = {}): Provi
         const appServerIndex = launch.args.indexOf("app-server");
         const args = appServerIndex < 0 ? launch.args : launch.args.slice(0, appServerIndex);
         const { stdout } = await runVersionCommand(launch.command, [...args, "--version"], {
-          env: withBuiltinProviderConfigEnv(launch).env,
+          env: withBuiltinProviderConfigEnv(launch, selectBuiltinConfig(launch).path).env,
           signal,
           timeout: 10_000,
         });
@@ -129,15 +135,35 @@ export function createZCodeProvider(deps: ZCodeProviderDependencies = {}): Provi
         request.capabilities,
         SUPPORTED_CAPABILITIES,
       );
-      const transport = createTransport(launch);
-      await prepareTransport(transport, launch);
-      return createConnection(
-        transport,
-        capabilities,
-        () => resolveCatalog(launch),
-        (cwd) => loadMcpConfig(cwd, launch),
-        deps.queuedInputs,
-      );
+      const pinned = pinBuiltinConfig(launch, selectBuiltinConfig(launch));
+      let transport: ZCodeTransport | undefined;
+      try {
+        transport = createTransport(pinned.launch);
+        await prepareTransport(transport, pinned.launch);
+        const connection = createConnection(
+          transport,
+          capabilities,
+          () => resolveCatalog(pinned.launch),
+          () =>
+            resolveCatalog(withBuiltinProviderConfigEnv(launch, selectBuiltinConfig(launch).path)),
+          (cwd) => loadMcpConfig(cwd, launch),
+          deps.queuedInputs,
+        );
+        let closing: Promise<void> | undefined;
+        return {
+          ...connection,
+          close() {
+            return (closing ??= connection.close().finally(pinned.dispose));
+          },
+        };
+      } catch (error) {
+        try {
+          await transport?.close();
+        } finally {
+          pinned.dispose();
+        }
+        throw error;
+      }
     },
   };
 }

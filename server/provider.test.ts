@@ -367,6 +367,49 @@ describe("createZCodeProvider", () => {
     await expect(provider.getCatalogCacheKey?.({ scope: "global" })).resolves.toBeUndefined();
   });
 
+  it("uses the current revision for discovery on a connection with an older runtime", async () => {
+    const { transport } = createFakeZCodeTransport();
+    const launch = { command: "/fixture/zcode", args: [], env: {} };
+    const oldPath = "/fixture/bundled.json";
+    const newPath = "/fixture/cache.json";
+    let selection = { path: oldPath, revision: 47 };
+    const provider = createZCodeProvider({
+      selectBuiltinConfig: () => selection,
+      createTransport(runtimeLaunch) {
+        expect(runtimeLaunch.env.ZCODE_BUILTIN_PROVIDER_CONFIG_FILE).toBe(oldPath);
+        return transport;
+      },
+      async prepareTransport(_transport, runtimeLaunch) {
+        expect(runtimeLaunch.env.ZCODE_BUILTIN_PROVIDER_CONFIG_FILE).toBe(oldPath);
+      },
+      resolveCatalog(catalogLaunch) {
+        expect(catalogLaunch.env.ZCODE_BUILTIN_PROVIDER_CONFIG_FILE).toBe(newPath);
+        return { models: [], modes: [] };
+      },
+    });
+    const oldKey = await provider.getCatalogCacheKey?.({ scope: "global", launch });
+    const connection = await provider.connect({ versions: [1], capabilities: [], launch });
+    try {
+      selection = { path: oldPath, revision: 50 };
+      const newRevisionKey = await provider.getCatalogCacheKey?.({ scope: "global", launch });
+      expect(newRevisionKey).not.toBe(oldKey);
+      selection = { path: newPath, revision: 50 };
+      expect(await provider.getCatalogCacheKey?.({ scope: "global", launch })).not.toBe(
+        newRevisionKey,
+      );
+      const events: ProviderEvent[] = [];
+      connection.onEvent((event) => events.push(event));
+      await connection.send({ type: "catalog", requestId: "refreshed" });
+      await flushMicrotasks();
+      expect(events).toEqual([
+        { type: "catalog", requestId: "refreshed", catalog: { models: [], modes: [] } },
+        { type: "request.completed", requestId: "refreshed" },
+      ]);
+    } finally {
+      await connection.close();
+    }
+  });
+
   it("rejects connect when protocol version 1 is not offered", async () => {
     const provider = createZCodeProvider();
 

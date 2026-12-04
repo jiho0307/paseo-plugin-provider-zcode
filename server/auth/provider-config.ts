@@ -4,7 +4,7 @@ import path from "node:path";
 import { z } from "zod";
 import { familyForProviderId, type CodingPlanFamily } from "./account";
 
-const builtinProviderConfigSchema = z.object({
+export const builtinProviderConfigSchema = z.object({
   revision: z.union([z.string().min(1), z.number()]).optional(),
   config: z
     .object({
