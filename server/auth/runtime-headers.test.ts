@@ -5,6 +5,7 @@ import type { ZCodeTransport } from "../transport/stdio";
 
 function createFakeTransport() {
   const responses: Array<{ id: ZCodeRequestId; result: unknown }> = [];
+  const errors: Array<{ id: ZCodeRequestId; code: number; message: string }> = [];
   const serverRequestListeners: Array<(req: ZCodeServerRequest) => void> = [];
 
   const transport: ZCodeTransport = {
@@ -15,7 +16,9 @@ function createFakeTransport() {
     respond(id, result) {
       responses.push({ id, result });
     },
-    respondError() {},
+    respondError(id, code, message) {
+      errors.push({ id, code, message });
+    },
     onNotification(_listener: (notification: ZCodeNotification) => void) {
       return () => {};
     },
@@ -43,12 +46,36 @@ function createFakeTransport() {
     }
   }
 
-  return { transport, responses, emitServerRequest };
+  return { transport, responses, errors, emitServerRequest };
 }
 
 describe("runtime-headers", () => {
+  it.each([
+    { id: 1, method: "automation/checkTaskBinding" },
+    { id: 2, method: "automation/list" },
+    { id: 3, method: "automation/create" },
+    { id: "official-auth", method: "interaction/requestOfficialMcpAuthHeaders" },
+  ])("rejects $method immediately with the original request ID", (request) => {
+    const { transport, responses, errors, emitServerRequest } = createFakeTransport();
+    attachHostReverseRpcResponders(transport, {
+      resolveAccountAuth: () => {
+        throw new Error("Unexpected account auth request");
+      },
+      resolveProjectToken: async () => {
+        throw new Error("Unexpected project token request");
+      },
+    });
+
+    emitServerRequest(request);
+
+    expect(errors).toEqual([
+      { id: request.id, code: -32601, message: `Method not found: ${request.method}` },
+    ]);
+    expect(responses).toEqual([]);
+  });
+
   it("answers runtime preferences, reply language, and provider runtime headers reverse RPCs", async () => {
-    const { transport, responses, emitServerRequest } = createFakeTransport();
+    const { transport, responses, errors, emitServerRequest } = createFakeTransport();
 
     attachHostReverseRpcResponders(transport, {
       resolveAccountAuth: () => ({ type: "oauth", family: "zai" }),
@@ -73,6 +100,7 @@ describe("runtime-headers", () => {
     await Promise.resolve();
     await Promise.resolve();
 
+    expect(errors).toEqual([]);
     expect(responses).toEqual([
       {
         id: 10,

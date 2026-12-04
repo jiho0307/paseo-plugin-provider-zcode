@@ -96,6 +96,9 @@ export function attachHostReverseRpcResponders(
           });
         },
       );
+      return;
     }
+
+    transport.respondError(request.id, -32601, `Method not found: ${request.method}`);
   });
 }
