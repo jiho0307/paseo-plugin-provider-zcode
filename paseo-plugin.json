@@ -1,5 +1,6 @@
 {
   "id": "paseo-plugin-provider-zcode",
+  "description": "Run ZCode agents in Paseo using your ZCode Desktop sign-in.",
   "media": ["assets/screenshot.png"],
   "build": [["npm", "ci", "--omit=dev", "--ignore-scripts"]],
   "requirements": {
