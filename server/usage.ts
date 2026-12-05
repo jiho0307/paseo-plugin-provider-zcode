@@ -14,6 +14,7 @@ import {
   createDefaultCredentialStoreDependencies,
   defaultCredentialsFilePath,
   readCredentialStore,
+  type CredentialStoreDependencies,
 } from "./auth/credential-store";
 import { createDefaultFetchJson, createProjectTokenResolver } from "./auth/project-token";
 import { installationForLaunch, type ZCodeInstallation } from "./install";
@@ -152,19 +153,28 @@ export function pickZaiUsageSource(
   return logins.personal?.providerId === modelProviderId ? "personal" : null;
 }
 
-function zaiLogins(
+// One reader per data directory, so that a keychain request which was refused is not repeated by
+// every poll of the usage.
+const usageReaders = new Map<string, CredentialStoreDependencies>();
+
+/** The logins a usage report can be read with, from the data directory they live in. */
+async function zaiLogins(
   baseDir: string,
   personalConfigFile: string,
   installation: ZCodeInstallation | undefined,
 ) {
   const env = { ZCODE_DATA_BASE_DIR: baseDir };
   const credentialsPath = defaultCredentialsFilePath(env);
-  const deps = createDefaultCredentialStoreDependencies(env, installation);
+  let deps = usageReaders.get(baseDir);
+  if (deps === undefined) {
+    deps = createDefaultCredentialStoreDependencies(env, installation);
+    usageReaders.set(baseDir, deps);
+  }
   const readStore = () => readCredentialStore(credentialsPath, deps);
   return {
     credentialsPath,
     readStore,
-    accountAuth: resolveAccountProviderAuth(ZAI_ACCOUNT_PROVIDER_ID, readStore()),
+    accountAuth: resolveAccountProviderAuth(ZAI_ACCOUNT_PROVIDER_ID, await readStore()),
     personal: findPersonalCodingPlanApiKey(
       readPersonalProviderConfigFile(personalConfigFile),
       "zai-api",
@@ -188,7 +198,12 @@ export const zaiUsageSource: UsageSourceRegistration = {
       ...env,
       ZCODE_DATA_BASE_DIR: baseDir,
     });
-    const logins = zaiLogins(baseDir, personalConfigFile, installationForLaunch(scope.launch));
+    // Reading the logins first loads the key that the catalog of the models is read with below.
+    const logins = await zaiLogins(
+      baseDir,
+      personalConfigFile,
+      installationForLaunch(scope.launch),
+    );
     let modelProviderId: string | undefined;
     if (scope.kind === "session" && scope.model && scope.launch) {
       const model = defaultResolveCatalog(scope.launch).models.find(({ id }) => id === scope.model);
@@ -209,7 +224,7 @@ export const zaiUsageSource: UsageSourceRegistration = {
   async fetch(input) {
     const { baseDir, personalConfigFile, source } = inputSchema.parse(input);
     try {
-      const logins = zaiLogins(baseDir, personalConfigFile, installationForLaunch(undefined));
+      const logins = await zaiLogins(baseDir, personalConfigFile, installationForLaunch(undefined));
       const auth: AccountProviderAuth | null =
         source === "account"
           ? logins.accountAuth

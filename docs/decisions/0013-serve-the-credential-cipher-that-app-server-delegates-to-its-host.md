@@ -27,9 +27,10 @@ value, and every answer said the store was unavailable.
   `CREDENTIAL_SECURE_STORAGE_UNAVAILABLE`. A structure outside the format, an `enc:` prefix this
   cipher does not know, and a value that fails with the right key in hand answer
   `ZCODE_CREDENTIAL_DECRYPT_FAILED`, with the message ZCode also recognizes by its prefix.
-- The key is read once per connection, as ZCode keeps the outcome of a load until it restarts, so a
-  locked store is asked once. The cipher never creates a key. A first sign-in stays a job for ZCode
-  Desktop.
+- The cipher never creates a key. A first sign-in stays a job for ZCode Desktop. It asks for the
+  key through the dependencies of
+  [Record 14](0014-ask-the-os-keyring-asynchronously-and-remember-its-key.md), which remember what
+  the OS keyring answered, so a locked store is not asked twice by one connection.
 - The request is validated against ZCode's contract before it runs, including the size limits and
   the absence of any other field. A request that leaves the contract is answered with `-32602`,
   which app-server reports as an unavailable store and never as a corrupt value.

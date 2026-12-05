@@ -43,7 +43,8 @@ export interface ProjectTokenResolver {
 }
 
 export interface ProjectTokenResolverDependencies {
-  readStore(): Record<string, string>;
+  /** The decrypted credentials, which wait on the OS keyring when that has not answered yet. */
+  readStore(): Promise<Record<string, string>>;
   fetchJson(url: string, init: RequestInit): Promise<unknown>;
   now?(): number;
   clientVersion?: string;
@@ -218,7 +219,7 @@ export function createProjectTokenResolver(
 
   return {
     async resolve(family, options = {}) {
-      const store = deps.readStore();
+      const store = await deps.readStore();
       const loginToken = extractCodingPlanLoginToken(store, family);
       if (!loginToken) {
         throw new ProjectTokenError(

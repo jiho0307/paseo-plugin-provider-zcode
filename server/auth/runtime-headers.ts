@@ -47,16 +47,28 @@ const credentialCipherRequestSchema = z
 export type CredentialCipherRequest = z.infer<typeof credentialCipherRequestSchema>;
 
 export interface HostReverseRpcResponderOptions {
-  resolveAccountAuth(providerId: string): AccountProviderAuth | null;
+  /** Reads the ZCode account, which waits on the OS keyring when that has not answered yet. */
+  resolveAccountAuth(providerId: string): Promise<AccountProviderAuth | null>;
   resolveProjectToken(
     family: CodingPlanFamily,
     options?: ProjectTokenResolveOptions,
   ): Promise<ProjectTokenMaterial>;
   replyLanguage?: string;
   /** Serves the credential cipher that app-server delegates to its host. */
-  runCredentialCipher?(request: CredentialCipherRequest): CredentialCipherResult;
+  runCredentialCipher?(request: CredentialCipherRequest): Promise<CredentialCipherResult>;
   /** Receives the name of each request that has no responder, once per method. */
   warn?: (message: string) => void;
+}
+
+type RuntimeHeadersAnswer =
+  | { headersApplied: false; errorMessage: string }
+  | {
+      headersApplied: true;
+      requestAuth: { apiKey: string; apiKeyId?: string; accountScope?: string };
+    };
+
+function failureMessage(error: unknown, fallback: string): string {
+  return error instanceof Error ? error.message : fallback;
 }
 
 export function attachHostReverseRpcResponders(
@@ -94,46 +106,47 @@ export function attachHostReverseRpcResponders(
         return;
       }
 
-      const auth = options.resolveAccountAuth(providerId);
-      if (!auth) {
-        transport.respond(request.id, {
-          headersApplied: false,
-          errorMessage: `No ZCode login found for ${providerId}`,
-        });
-        return;
-      }
-      if (auth.type === "api-key") {
-        transport.respond(request.id, {
-          headersApplied: true,
-          requestAuth: { apiKey: auth.apiKey },
-        });
-        return;
-      }
-
       const rejectedFingerprint = parsed.success
         ? parsed.data.rejectedProjectTokenFingerprint
         : undefined;
 
-      void options.resolveProjectToken(family, { rejectedFingerprint }).then(
-        (material) => {
-          transport.respond(request.id, {
-            headersApplied: true,
-            requestAuth: {
-              apiKey: material.token,
-              apiKeyId: material.apiKeyId,
-              accountScope: material.accountScope,
-            },
-          });
-        },
-        (error: unknown) => {
-          const message =
-            error instanceof Error ? error.message : "Failed to resolve ZCode runtime auth";
-          transport.respond(request.id, {
+      // The OS keyring may still be waiting for a person, so nothing is answered before it did.
+      // Every step reports a failure as an answer: a request left without one stalls the model
+      // call that asked, and a rejection left alone ends the process.
+      void options
+        .resolveAccountAuth(providerId)
+        .then(
+          (auth): RuntimeHeadersAnswer | Promise<RuntimeHeadersAnswer> => {
+            if (!auth) {
+              return {
+                headersApplied: false,
+                errorMessage: `No ZCode login found for ${providerId}`,
+              };
+            }
+            if (auth.type === "api-key") {
+              return { headersApplied: true, requestAuth: { apiKey: auth.apiKey } };
+            }
+            return options.resolveProjectToken(family, { rejectedFingerprint }).then(
+              (material): RuntimeHeadersAnswer => ({
+                headersApplied: true,
+                requestAuth: {
+                  apiKey: material.token,
+                  apiKeyId: material.apiKeyId,
+                  accountScope: material.accountScope,
+                },
+              }),
+              (error: unknown): RuntimeHeadersAnswer => ({
+                headersApplied: false,
+                errorMessage: failureMessage(error, "Failed to resolve ZCode runtime auth"),
+              }),
+            );
+          },
+          (error: unknown): RuntimeHeadersAnswer => ({
             headersApplied: false,
-            errorMessage: message,
-          });
-        },
-      );
+            errorMessage: failureMessage(error, "Failed to read the ZCode credential store"),
+          }),
+        )
+        .then((answer) => transport.respond(request.id, answer));
       return;
     }
 
@@ -145,10 +158,12 @@ export function attachHostReverseRpcResponders(
         transport.respondError(request.id, -32602, "Credential cipher is unavailable");
         return;
       }
-      transport.respond(request.id, {
-        requestId: parsed.data.requestId,
-        result: options.runCredentialCipher(parsed.data),
-      });
+      // A cipher that fails is answered with an error too, which app-server reports as an
+      // unavailable store and never as a corrupt value.
+      void options.runCredentialCipher(parsed.data).then(
+        (result) => transport.respond(request.id, { requestId: parsed.data.requestId, result }),
+        () => transport.respondError(request.id, -32603, "Credential cipher is unavailable"),
+      );
       return;
     }
 

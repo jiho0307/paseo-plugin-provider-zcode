@@ -4,6 +4,10 @@
 
 - [ZCode updates are managed outside Paseo](zcode-updates-managed-outside-paseo.md)
 
+## Sign-in
+
+- [On macOS under Paseo Desktop the key is read with the security tool](macos-keychain-read-with-security-tool.md)
+
 ## Sessions
 
 - [ZCode session import is scoped to one directory](session-import-limited-to-one-directory.md)

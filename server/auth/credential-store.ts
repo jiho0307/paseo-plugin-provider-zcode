@@ -1,5 +1,6 @@
+import { execFile } from "node:child_process";
 import { createCipheriv, createDecipheriv, createHash, randomBytes } from "node:crypto";
-import { readFileSync } from "node:fs";
+import { readFileSync, statSync } from "node:fs";
 import { createRequire } from "node:module";
 import { homedir, platform, userInfo } from "node:os";
 import path from "node:path";
@@ -8,8 +9,12 @@ import type { ZCodeInstallation } from "../install";
 
 const CIPHER_ALGORITHM = "aes-256-gcm";
 const V1_PREFIX = "enc:v1:";
+const V2_PREFIX = "enc:v2:";
 const V2_OS_PREFIX = "enc:v2:os:";
+const V2_SOURCES = ["os", "env"];
+const V2_FINGERPRINT_PATTERN = /^[a-f0-9]{24}$/u;
 const KEYRING_SERVICE = "ZCode Credential Encryption";
+const KEYRING_PASSWORD_PATTERN = /^[A-Za-z0-9_-]{43}$/u;
 
 const rawCredentialsFileSchema = z.record(z.string(), z.unknown());
 
@@ -22,9 +27,31 @@ export class CredentialDecryptError extends Error {
 
 export interface CredentialStoreDependencies {
   readFile(filePath: string): string;
-  getKeyringPassword(service: string, account: string): string | null;
+  /**
+   * The key ZCode Desktop keeps in the OS keyring for `filePath`, or null when the keyring holds
+   * none or cannot be read. Reading the OS keyring can wait for a person to answer a prompt.
+   */
+  loadOsKey(filePath: string): Promise<Buffer | null>;
+  /** Reads the key again, past the outcome that an earlier load settled on. */
+  reloadOsKey(filePath: string): Promise<Buffer | null>;
+  /** The key that an earlier load settled on in this process, or undefined when none did. */
+  resolvedOsKey(filePath: string): Buffer | null | undefined;
   resolveFallbackSecret(): string;
 }
+
+type RememberedKey =
+  | { readonly kind: "key"; readonly key: Buffer }
+  | { readonly kind: "no key"; readonly fileState: string | undefined }
+  | { readonly kind: "loading"; readonly promise: Promise<Buffer | null> };
+
+/** What the process heard from the OS keyring, by absolute credentials file. */
+export interface OsKeyMemory {
+  readonly keys: Map<string, RememberedKey>;
+}
+
+// Reading the OS keyring can wait for a person, and a catalog is read without waiting, so every
+// reader in the process shares what one of them learned.
+const processOsKeyMemory: OsKeyMemory = { keys: new Map() };
 
 export function defaultCredentialsFilePath(
   env: Readonly<Record<string, string | undefined>>,
@@ -48,11 +75,15 @@ export function defaultFallbackSecret(env: Readonly<Record<string, string | unde
 }
 
 interface KeyringEntry {
-  getPassword(): string | null;
+  getPassword(): Promise<string | null>;
 }
 
 export interface KeyringModule {
-  Entry: new (service: string, username: string, options?: KeyringEntryOptions) => KeyringEntry;
+  AsyncEntry: new (
+    service: string,
+    username: string,
+    options?: KeyringEntryOptions,
+  ) => KeyringEntry;
 }
 
 interface KeyringEntryOptions {
@@ -64,6 +95,10 @@ export interface KeyringSources {
   arch: string;
   /** Loads the plugin's own keyring package, or a native addon by absolute path. */
   load(id: string): unknown;
+  /** Names the current content of a file, or undefined when the file does not exist. */
+  fileState(filePath: string): string | undefined;
+  /** Reads a generic password from the macOS keychain, or null when it holds none. */
+  readKeychain(service: string, account: string): Promise<string | null>;
   warn(message: string): void;
 }
 
@@ -98,29 +133,98 @@ function isKeyringModule(value: unknown): value is KeyringModule {
   return (
     typeof value === "object" &&
     value !== null &&
-    "Entry" in value &&
-    typeof value.Entry === "function"
+    "AsyncEntry" in value &&
+    typeof value.AsyncEntry === "function"
   );
 }
 
-function loadKeyringModule(
+function failureOf(error: unknown): string {
+  return error instanceof Error ? error.message : String(error);
+}
+
+interface KeyringLoad {
+  readonly keyring: KeyringModule | undefined;
+  readonly failure: string | undefined;
+}
+
+function loadKeyring(
   unpackedNodeModulesDir: string | undefined,
   sources: KeyringSources,
-): KeyringModule | null {
+): KeyringLoad {
+  let own: unknown;
+  try {
+    own = sources.load(KEYRING_PACKAGE_NAME);
+  } catch {
+    // Paseo evaluates the bundle without a module URL, so the plugin's own package rarely loads.
+  }
+  if (isKeyringModule(own)) {
+    return { keyring: own, failure: undefined };
+  }
+
   const binding =
     unpackedNodeModulesDir === undefined
       ? undefined
       : keyringBindingPath(sources.platform, sources.arch, unpackedNodeModulesDir);
-  for (const id of [KEYRING_PACKAGE_NAME, binding]) {
-    if (id === undefined) continue;
-    try {
-      const loaded = sources.load(id);
-      if (isKeyringModule(loaded)) return loaded;
-    } catch {
-      // Paseo evaluates the bundle without a module URL, so only ZCode's own binding can load.
-    }
+  if (binding === undefined) {
+    return {
+      keyring: undefined,
+      failure:
+        unpackedNodeModulesDir === undefined
+          ? "ZCode Desktop was not found to load it from"
+          : `ZCode ships none for ${sources.platform}-${sources.arch}`,
+    };
   }
-  return null;
+
+  try {
+    const loaded = sources.load(binding);
+    if (isKeyringModule(loaded)) {
+      return { keyring: loaded, failure: undefined };
+    }
+    return { keyring: undefined, failure: `${binding} exports no asynchronous entry` };
+  } catch (error) {
+    return { keyring: undefined, failure: `cannot be loaded: ${failureOf(error)}` };
+  }
+}
+
+const SECURITY_TOOL = "/usr/bin/security";
+// Reading the keychain may wait for a person to answer its prompt.
+const KEYCHAIN_TIMEOUT_MS = 60_000;
+
+function localFileState(filePath: string): string | undefined {
+  try {
+    const stats = statSync(filePath);
+    return `${stats.mtimeMs}:${stats.size}`;
+  } catch {
+    // A file that cannot be looked at, such as one that does not exist, has no state.
+    return undefined;
+  }
+}
+
+function readMacKeychain(service: string, account: string): Promise<string | null> {
+  return new Promise((resolve, reject) => {
+    execFile(
+      SECURITY_TOOL,
+      ["find-generic-password", "-s", service, "-a", account, "-w"],
+      { timeout: KEYCHAIN_TIMEOUT_MS },
+      (error, stdout, stderr) => {
+        if (error === null) {
+          resolve(stdout.trim());
+        } else if (error.code === 44) {
+          // The tool exits with 44 when the keychain holds no such item.
+          resolve(null);
+        } else if (error.killed) {
+          reject(
+            new Error(
+              `The macOS keychain did not answer within ${KEYCHAIN_TIMEOUT_MS / 1000} seconds`,
+            ),
+          );
+        } else {
+          const detail = stderr.trim();
+          reject(new Error(detail || `The macOS keychain tool exited with status ${error.code}`));
+        }
+      },
+    );
+  });
 }
 
 const localKeyringSources: KeyringSources = {
@@ -135,41 +239,170 @@ const localKeyringSources: KeyringSources = {
     }
     return createRequire(id)(id);
   },
+  fileState: localFileState,
+  readKeychain: readMacKeychain,
   warn: (message) => console.warn(`[zcode] ${message}`),
 };
 
+// ZCode stores the key as a 32-byte key in base64url, which takes 43 characters.
+function keyFromPassword(password: string | null): Buffer | null {
+  if (password === null || !KEYRING_PASSWORD_PATTERN.test(password)) {
+    return null;
+  }
+  const key = Buffer.from(password, "base64url");
+  return key.length === 32 ? key : null;
+}
+
+type KeyringReader = (account: string) => Promise<string | null>;
+
+/**
+ * The dependencies on the OS keyring of this machine. A read may wait for a person to answer a
+ * prompt, so it is asynchronous, and a key that was read is remembered for the rest of the
+ * process. A keyring that refused is not asked again by the connection that asked, as ZCode keeps
+ * the outcome of a load until it restarts.
+ */
 export function createDefaultCredentialStoreDependencies(
   env: Readonly<Record<string, string | undefined>>,
   installation: ZCodeInstallation | undefined,
   sources: KeyringSources = localKeyringSources,
+  memory: OsKeyMemory = processOsKeyMemory,
 ): CredentialStoreDependencies {
-  let keyring: KeyringModule | null | undefined;
-  let warned = false;
+  const loads = new Map<string, Promise<Buffer | null>>();
+  const refused = new Set<string>();
+  const reloadedFor = new Map<string, string | undefined>();
+  let reader: KeyringReader | undefined;
+  let warnedAboutReader = false;
+  let warnedAboutRead = false;
+
+  function resolveReader(): KeyringReader {
+    if (reader) {
+      return reader;
+    }
+    const { keyring, failure } = loadKeyring(installation?.unpackedNodeModulesDir, sources);
+    if (keyring) {
+      reader = async (account) =>
+        // Linux has several keyrings, and ZCode Desktop writes its key to Secret Service only.
+        new keyring.AsyncEntry(KEYRING_SERVICE, account, {
+          linux: { store: "secret-service" },
+        }).getPassword();
+    } else if (sources.platform === "darwin") {
+      // Paseo Desktop is hardened without the entitlement that lets a process load the native
+      // modules of other teams, so the key comes from the keychain tool of the system instead.
+      warnAboutReader(
+        `Cannot load ZCode's keyring binding (${failure}). The macOS keychain is read with the security tool instead, which macOS may ask to allow.`,
+      );
+      reader = (account) => sources.readKeychain(KEYRING_SERVICE, account);
+    } else {
+      warnAboutReader(
+        `Cannot load ZCode's keyring binding (${failure}), so ZCode account credentials are skipped.`,
+      );
+      reader = async () => null;
+    }
+    return reader;
+  }
+
+  function warnAboutReader(message: string): void {
+    if (warnedAboutReader) {
+      return;
+    }
+    warnedAboutReader = true;
+    sources.warn(message);
+  }
+
+  // One read of the keyring serves every reader in the process that needs the same key.
+  function askKeyring(id: string): Promise<Buffer | null> {
+    const previous = memory.keys.get(id);
+    // Taken before the keyring is asked, so that a file written while a prompt is open asks again.
+    const fileState = sources.fileState(id);
+    const account = createHash("sha256").update(id).digest("hex");
+    const asked = resolveReader()(account).then(
+      (password) => {
+        const key = keyFromPassword(password);
+        memory.keys.set(id, key ? { kind: "key", key } : { kind: "no key", fileState });
+        return key;
+      },
+      (error: unknown) => {
+        // A key that was read before still opens everything it sealed.
+        if (previous?.kind === "key") {
+          memory.keys.set(id, previous);
+        } else {
+          memory.keys.delete(id);
+        }
+        throw error;
+      },
+    );
+    memory.keys.set(id, { kind: "loading", promise: asked });
+    return asked;
+  }
+
+  function track(
+    id: string,
+    asked: Promise<Buffer | null>,
+    rememberRefusal: boolean,
+  ): Promise<Buffer | null> {
+    let load = loads.get(id);
+    if (load === undefined) {
+      load = asked.then(undefined, (error: unknown) => {
+        if (!warnedAboutRead) {
+          warnedAboutRead = true;
+          sources.warn(
+            `Cannot read the OS keyring, so ZCode account credentials are skipped: ${failureOf(error)}`,
+          );
+        }
+        if (rememberRefusal) {
+          refused.add(id);
+        }
+        return null;
+      });
+      loads.set(id, load);
+      void load.then(() => loads.delete(id));
+    }
+    return load;
+  }
+
+  function loadKey(filePath: string): Promise<Buffer | null> {
+    const id = path.resolve(filePath);
+    const remembered = memory.keys.get(id);
+    if (remembered?.kind === "key") {
+      return Promise.resolve(remembered.key);
+    }
+    // ZCode Desktop writes the file when an account signs in, so an unchanged file keeps the answer.
+    if (remembered?.kind === "no key" && remembered.fileState === sources.fileState(id)) {
+      return Promise.resolve(null);
+    }
+    if (refused.has(id)) {
+      return Promise.resolve(null);
+    }
+    return track(id, remembered?.kind === "loading" ? remembered.promise : askKeyring(id), true);
+  }
+
+  async function reloadKey(filePath: string): Promise<Buffer | null> {
+    const id = path.resolve(filePath);
+    const fileState = sources.fileState(id);
+    // Each read may be a prompt, so a value the keyring cannot open asks once per file state. A
+    // file without a state, such as one that does not exist, counts as a state of its own.
+    if (reloadedFor.has(id) && reloadedFor.get(id) === fileState) {
+      return loadKey(filePath);
+    }
+    reloadedFor.set(id, fileState);
+    await loads.get(id);
+    // A refusal to read again leaves the key that was read before in use.
+    return track(id, askKeyring(id), false);
+  }
+
   return {
     readFile(filePath) {
       return readFileSync(filePath, "utf8");
     },
-    getKeyringPassword(service, account) {
-      if (keyring === undefined) {
-        keyring = loadKeyringModule(installation?.unpackedNodeModulesDir, sources);
-      }
-      if (!keyring) {
-        return null;
-      }
-      try {
-        // Linux has several keyrings, and ZCode Desktop writes its key to Secret Service only.
-        return new keyring.Entry(service, account, {
-          linux: { store: "secret-service" },
-        }).getPassword();
-      } catch (error) {
-        if (!warned) {
-          warned = true;
-          sources.warn(
-            `Cannot read the OS keyring, so ZCode account credentials are skipped: ${error instanceof Error ? error.message : String(error)}`,
-          );
-        }
-        return null;
-      }
+    loadOsKey(filePath) {
+      return loadKey(filePath);
+    },
+    reloadOsKey(filePath) {
+      return reloadKey(filePath);
+    },
+    resolvedOsKey(filePath) {
+      const remembered = memory.keys.get(path.resolve(filePath));
+      return remembered?.kind === "key" ? remembered.key : undefined;
     },
     resolveFallbackSecret() {
       return defaultFallbackSecret(env);
@@ -234,14 +467,26 @@ function decryptAesGcm(key: Buffer, ivRaw: string, tagRaw: string, cipherRaw: st
   }
 }
 
-function resolveOsKey(filePath: string, deps: CredentialStoreDependencies): Buffer | null {
-  const account = createHash("sha256").update(path.resolve(filePath)).digest("hex");
-  const password = deps.getKeyringPassword(KEYRING_SERVICE, account);
-  if (!password || !/^[A-Za-z0-9_-]{43}$/u.test(password)) {
-    return null;
+/** The key a well-formed enc:v2:os value names, or undefined when its format cannot be read. */
+function v2OsFingerprint(value: string): string | undefined {
+  const start = V2_OS_PREFIX.length;
+  const fingerprint = value.slice(start, start + 24);
+  return V2_FINGERPRINT_PATTERN.test(fingerprint) && value.charAt(start + 24) === ":"
+    ? fingerprint
+    : undefined;
+}
+
+async function keyForFingerprint(
+  filePath: string,
+  deps: CredentialStoreDependencies,
+  fingerprint: string | undefined,
+): Promise<Buffer | null> {
+  const key = await deps.loadOsKey(filePath);
+  // ZCode Desktop makes a new key when it resets a store whose key it could not read.
+  if (key && fingerprint !== undefined && osKeyFingerprint(key) !== fingerprint) {
+    return deps.reloadOsKey(filePath);
   }
-  const key = Buffer.from(password, "base64url");
-  return key.length === 32 ? key : null;
+  return key;
 }
 
 export type CredentialCipherResult =
@@ -255,7 +500,7 @@ export type CredentialCipherResult =
     };
 
 export interface CredentialCipher {
-  run(operation: "encrypt" | "decrypt", value: string): CredentialCipherResult;
+  run(operation: "encrypt" | "decrypt", value: string): Promise<CredentialCipherResult>;
 }
 
 // ZCode keeps the two failures apart. Its OAuth recovery deletes a stored login on a failed decrypt
@@ -277,9 +522,6 @@ const decryptFailed: CredentialCipherResult = {
     message: "凭据解密失败:Invalid encrypted credential",
   },
 };
-const V2_PREFIX = "enc:v2:";
-const V2_SOURCES = ["os", "env"];
-const V2_FINGERPRINT_PATTERN = /^[a-f0-9]{24}$/u;
 
 function encryptV2OsValue(value: string, key: Buffer): string {
   const iv = randomBytes(12);
@@ -297,11 +539,7 @@ export function createCredentialCipher(
   filePath: string,
   deps: CredentialStoreDependencies,
 ): CredentialCipher {
-  // ZCode keeps the outcome of a key load until it restarts, so a locked store is asked once.
-  let key: Buffer | null | undefined;
-  const osKey = () => (key ??= resolveOsKey(filePath, deps));
-
-  function openV2(value: string): CredentialCipherResult {
+  async function openV2(value: string): Promise<CredentialCipherResult> {
     const [source, fingerprint, payload, ...rest] = value.slice(V2_PREFIX.length).split(":");
     if (
       source === undefined ||
@@ -313,7 +551,12 @@ export function createCredentialCipher(
     ) {
       return decryptFailed;
     }
-    const current = osKey();
+    // The keyring holds no managed secret, so it is never asked for one.
+    const current = await keyForFingerprint(
+      filePath,
+      deps,
+      source === "os" ? fingerprint : undefined,
+    );
     if (!current || source !== "os" || osKeyFingerprint(current) !== fingerprint) {
       return storageUnavailable;
     }
@@ -324,7 +567,7 @@ export function createCredentialCipher(
     }
   }
 
-  function open(value: string): CredentialCipherResult {
+  async function open(value: string): Promise<CredentialCipherResult> {
     if (value.startsWith(V2_PREFIX)) return openV2(value);
     if (value.startsWith("enc:") && !value.startsWith(V1_PREFIX)) return decryptFailed;
     try {
@@ -335,9 +578,9 @@ export function createCredentialCipher(
   }
 
   return {
-    run(operation, value) {
+    async run(operation, value) {
       if (operation === "decrypt") return open(value);
-      const current = osKey();
+      const current = await deps.loadOsKey(filePath);
       return current ? { ok: true, value: encryptV2OsValue(value, current) } : storageUnavailable;
     },
   };
@@ -350,16 +593,17 @@ function isEnoent(error: unknown): boolean {
   return parsed.success && parsed.data.code === "ENOENT";
 }
 
-export function readCredentialStore(
+/** The parsed credentials file, or null when there is none that can be read as one. */
+function readCredentialRecord(
   filePath: string,
   deps: CredentialStoreDependencies,
-): Record<string, string> {
+): Record<string, unknown> | null {
   let rawText: string;
   try {
     rawText = deps.readFile(filePath);
   } catch (error) {
     if (isEnoent(error)) {
-      return {};
+      return null;
     }
     throw error;
   }
@@ -368,34 +612,34 @@ export function readCredentialStore(
   try {
     parsedJson = JSON.parse(rawText);
   } catch {
-    return {};
+    return null;
   }
 
   const parsedRecord = rawCredentialsFileSchema.safeParse(parsedJson);
-  if (!parsedRecord.success) {
-    return {};
-  }
+  return parsedRecord.success ? parsedRecord.data : null;
+}
 
-  let osKey: Buffer | null | undefined;
+function decryptCredentialRecord(
+  record: Record<string, unknown>,
+  deps: CredentialStoreDependencies,
+  keyFor: (fingerprint: string | undefined) => Buffer | null,
+): Record<string, string> {
   let fallbackSecret: string | undefined;
   const decrypted: Record<string, string> = {};
 
-  for (const [entryKey, rawValue] of Object.entries(parsedRecord.data)) {
+  for (const [entryKey, rawValue] of Object.entries(record)) {
     if (typeof rawValue !== "string") {
       continue;
     }
 
     if (rawValue.startsWith(V2_OS_PREFIX)) {
-      if (osKey === undefined) {
-        osKey = resolveOsKey(filePath, deps);
-      }
-      if (!osKey) {
-        continue;
-      }
-      try {
-        decrypted[entryKey] = decryptV2OsValue(rawValue, osKey);
-      } catch {
-        // Skip unreadable entries rather than exposing ciphertext as plaintext.
+      const osKey = keyFor(v2OsFingerprint(rawValue));
+      if (osKey) {
+        try {
+          decrypted[entryKey] = decryptV2OsValue(rawValue, osKey);
+        } catch {
+          // Skip unreadable entries rather than exposing ciphertext as plaintext.
+        }
       }
       continue;
     }
@@ -419,4 +663,43 @@ export function readCredentialStore(
   }
 
   return decrypted;
+}
+
+/** The decrypted credentials, after the OS keyring answered for every key the file names. */
+export async function readCredentialStore(
+  filePath: string,
+  deps: CredentialStoreDependencies,
+): Promise<Record<string, string>> {
+  const record = readCredentialRecord(filePath, deps);
+  if (record === null) {
+    return {};
+  }
+
+  const keys = new Map<string, Buffer | null>();
+  for (const rawValue of Object.values(record)) {
+    if (typeof rawValue !== "string" || !rawValue.startsWith(V2_OS_PREFIX)) {
+      continue;
+    }
+    const fingerprint = v2OsFingerprint(rawValue);
+    if (fingerprint !== undefined && !keys.has(fingerprint)) {
+      keys.set(fingerprint, await keyForFingerprint(filePath, deps, fingerprint));
+    }
+  }
+
+  return decryptCredentialRecord(record, deps, (fingerprint) =>
+    fingerprint === undefined ? null : (keys.get(fingerprint) ?? null),
+  );
+}
+
+/**
+ * The decrypted credentials, read with a key that an earlier load settled on. It never waits on the
+ * OS keyring, and leaves enc:v2:os entries out when no key was loaded.
+ */
+export function readCredentialStoreWithOsKey(
+  filePath: string,
+  deps: CredentialStoreDependencies,
+  osKey: Buffer | null,
+): Record<string, string> {
+  const record = readCredentialRecord(filePath, deps);
+  return record === null ? {} : decryptCredentialRecord(record, deps, () => osKey);
 }

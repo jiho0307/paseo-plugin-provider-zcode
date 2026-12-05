@@ -101,6 +101,8 @@ paseo daemon config set agents.providers.zcode.command '["node", "/path/to/zcode
 ZCode가 프로바이더 목록에 보이지 않으면 `paseo plugin ls`로 대상 데몬에서 플러그인이
 실행 중인지 확인하세요. 같은 호스트에서 ZCode Desktop에 로그인했는지도 확인하세요.
 
+로그인했는데도 계정 모델이 목록에 보이지 않으면, 플러그인이 ZCode Desktop이 OS 키링에 보관한 키를 읽지 못한 것입니다. `paseo plugin logs paseo-plugin-provider-zcode` 명령으로 원인을 확인할 수 있습니다. macOS에서 Paseo Desktop을 쓸 때는 플러그인이 시스템의 `security` 도구로 키를 읽습니다. 그래서 macOS가 그 도구에 "ZCode Credential Encryption" 키체인 항목의 사용을 허용할지 물을 수 있습니다. 확인 창이 다시 뜨지 않게 하려면 **항상 허용**을 선택하세요. 이 허용은 `security` 도구에 부여되므로, 같은 사용자로 실행되는 다른 프로세스도 키를 이름으로 읽을 수 있습니다. 자세한 내용은 [알려진 제한 문서](docs/known-limitations/macos-keychain-read-with-security-tool.md)를 참고하세요.
+
 ### 업데이트와 로그 확인
 
 플러그인을 업데이트하거나 데몬에서 플러그인 로그를 확인하려면 아래 명령을 사용하세요.
@@ -193,7 +195,7 @@ Paseo는 설치 시 데몬 호스트에서 `npm ci`로 런타임 의존성을 �
 플러그인은 샌드박스 없이 데몬 사용자 권한으로 실행됩니다. `app-server` 인증에 사용하는 ZCode 로컬
 자격 증명과 설정은 읽기 전용으로 접근합니다. 또한 ZCode Desktop이 하듯이 OS 키링 키로 그 하위 프로세스의
 자격 증명 값을 [암호화하고 복호화합니다](docs/decisions/0013-serve-the-credential-cipher-that-app-server-delegates-to-its-host.md).
-키링과 자격 증명 파일은 쓰지 않습니다. 토큰은 데몬 호스트에 머뭅니다.
+키링과 자격 증명 파일은 쓰지 않습니다. 토큰은 데몬 호스트에 머뭅니다. OS 키링은 비동기로 요청하고, 키링이 답한 내용은 프로세스가 종료될 때까지 기억합니다([결정 기록 14](docs/decisions/0014-ask-the-os-keyring-asynchronously-and-remember-its-key.md)). macOS에서 Paseo Desktop을 쓸 때는 키를 `security` 도구로 읽습니다([결정 기록 15](docs/decisions/0015-read-the-macos-keychain-with-the-security-tool-when-the-binding-cannot-be-loaded.md)).
 
 저장소를 클론한 뒤 체크아웃 경로에서 설치하세요.
 

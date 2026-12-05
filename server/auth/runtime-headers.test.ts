@@ -1,10 +1,16 @@
 import { describe, expect, it } from "vitest";
+import type { AccountProviderAuth } from "./account";
 import {
   attachHostReverseRpcResponders,
   type HostReverseRpcResponderOptions,
 } from "./runtime-headers";
 import type { ZCodeNotification, ZCodeRequestId, ZCodeServerRequest } from "../transport/protocol";
 import type { ZCodeTransport } from "../transport/stdio";
+
+/** Lets every answer that is pending settle before the test looks at what was sent. */
+function flush(): Promise<void> {
+  return new Promise<void>((resolve) => setImmediate(resolve));
+}
 
 function createFakeTransport() {
   const responses: Array<{ id: ZCodeRequestId; result: unknown }> = [];
@@ -56,7 +62,7 @@ describe("runtime-headers", () => {
   it("leaves mirrored permission and user input requests for V4 resolution", () => {
     const { transport, responses, errors, emitServerRequest } = createFakeTransport();
     attachHostReverseRpcResponders(transport, {
-      resolveAccountAuth: () => null,
+      resolveAccountAuth: async () => null,
       resolveProjectToken: async () => {
         throw new Error("Unexpected project token request");
       },
@@ -77,7 +83,7 @@ describe("runtime-headers", () => {
   ])("rejects $method immediately with the original request ID", (request) => {
     const { transport, responses, errors, emitServerRequest } = createFakeTransport();
     attachHostReverseRpcResponders(transport, {
-      resolveAccountAuth: () => {
+      resolveAccountAuth: async () => {
         throw new Error("Unexpected account auth request");
       },
       resolveProjectToken: async () => {
@@ -97,7 +103,7 @@ describe("runtime-headers", () => {
     const { transport, emitServerRequest } = createFakeTransport();
     const warnings: string[] = [];
     attachHostReverseRpcResponders(transport, {
-      resolveAccountAuth: () => null,
+      resolveAccountAuth: async () => null,
       resolveProjectToken: async () => {
         throw new Error("Unexpected project token request");
       },
@@ -114,7 +120,7 @@ describe("runtime-headers", () => {
     const { transport, responses, errors, emitServerRequest } = createFakeTransport();
 
     attachHostReverseRpcResponders(transport, {
-      resolveAccountAuth: () => ({ type: "oauth", family: "zai" }),
+      resolveAccountAuth: async () => ({ type: "oauth", family: "zai" }),
       resolveProjectToken: async (family) => {
         expect(family).toBe("zai");
         return {
@@ -133,8 +139,7 @@ describe("runtime-headers", () => {
       params: { providerId: "account:zai-individual-coding-plan" },
     });
 
-    await Promise.resolve();
-    await Promise.resolve();
+    await flush();
 
     expect(errors).toEqual([]);
     expect(responses).toEqual([
@@ -169,7 +174,7 @@ describe("runtime-headers", () => {
     const exchanged: string[] = [];
 
     attachHostReverseRpcResponders(transport, {
-      resolveAccountAuth: (providerId) =>
+      resolveAccountAuth: async (providerId) =>
         providerId === "account:zai-individual-coding-plan"
           ? { type: "api-key", apiKey: "sk-manual" }
           : providerId === "account:bigmodel-individual-coding-plan"
@@ -197,12 +202,12 @@ describe("runtime-headers", () => {
       params: { providerId: "account:zai-team-coding-plan" },
     });
 
-    await Promise.resolve();
-    await Promise.resolve();
+    await flush();
 
     expect(exchanged).toEqual(["bigmodel"]);
+    // The unsupported provider is answered at once. The others wait for the credential store, and
+    // the OAuth one then waits for its project token.
     expect(responses).toEqual([
-      { id: 20, result: { headersApplied: true, requestAuth: { apiKey: "sk-manual" } } },
       {
         id: 22,
         result: {
@@ -211,6 +216,7 @@ describe("runtime-headers", () => {
             "Unsupported account provider for runtime headers: account:zai-team-coding-plan",
         },
       },
+      { id: 20, result: { headersApplied: true, requestAuth: { apiKey: "sk-manual" } } },
       {
         id: 21,
         result: {
@@ -219,6 +225,65 @@ describe("runtime-headers", () => {
         },
       },
     ]);
+  });
+
+  it("answers runtime headers only once the credential store was read", async () => {
+    const { transport, responses, emitServerRequest } = createFakeTransport();
+    let read: (auth: AccountProviderAuth | null) => void = () => {};
+    attachHostReverseRpcResponders(transport, {
+      resolveAccountAuth: () =>
+        new Promise<AccountProviderAuth | null>((resolve) => {
+          read = resolve;
+        }),
+      resolveProjectToken: async () => {
+        throw new Error("Unexpected project token request");
+      },
+    });
+
+    emitServerRequest({
+      id: 30,
+      method: "interaction/requestProviderRuntimeHeaders",
+      params: { providerId: "account:zai-individual-coding-plan" },
+    });
+    await flush();
+    expect(responses).toEqual([]);
+
+    // The OS keyring answered after a person allowed the keychain prompt.
+    read({ type: "api-key", apiKey: "sk-manual" });
+    await flush();
+    expect(responses).toEqual([
+      { id: 30, result: { headersApplied: true, requestAuth: { apiKey: "sk-manual" } } },
+    ]);
+  });
+
+  it("applies no headers and names the reason when the credential store cannot be read", async () => {
+    const { transport, responses, errors, emitServerRequest } = createFakeTransport();
+    attachHostReverseRpcResponders(transport, {
+      resolveAccountAuth: async () => {
+        throw new Error("EACCES: permission denied, open 'credentials.json'");
+      },
+      resolveProjectToken: async () => {
+        throw new Error("Unexpected project token request");
+      },
+    });
+
+    emitServerRequest({
+      id: 31,
+      method: "interaction/requestProviderRuntimeHeaders",
+      params: { providerId: "account:zai-individual-coding-plan" },
+    });
+    await flush();
+
+    expect(responses).toEqual([
+      {
+        id: 31,
+        result: {
+          headersApplied: false,
+          errorMessage: "EACCES: permission denied, open 'credentials.json'",
+        },
+      },
+    ]);
+    expect(errors).toEqual([]);
   });
 });
 
@@ -230,7 +295,7 @@ describe("credential cipher requests", () => {
 
   function optionsWithoutCipher(): HostReverseRpcResponderOptions {
     return {
-      resolveAccountAuth: () => null,
+      resolveAccountAuth: async () => null,
       resolveProjectToken: async () => {
         throw new Error("Unexpected project token request");
       },
@@ -242,7 +307,7 @@ describe("credential cipher requests", () => {
     const ran: Array<{ requestId: string; operation: string; value: string }> = [];
     const options: HostReverseRpcResponderOptions = {
       ...optionsWithoutCipher(),
-      runCredentialCipher(request) {
+      async runCredentialCipher(request) {
         ran.push(request);
         return { ok: true, value: "unused" };
       },
@@ -250,12 +315,12 @@ describe("credential cipher requests", () => {
     return { ran, options };
   }
 
-  it("answers each request with the result of the cipher under the same request ID", () => {
+  it("answers each request with the result of the cipher under the same request ID", async () => {
     const { transport, responses, errors, emitServerRequest } = createFakeTransport();
     const ran: unknown[] = [];
     attachHostReverseRpcResponders(transport, {
       ...optionsWithoutCipher(),
-      runCredentialCipher(request) {
+      async runCredentialCipher(request) {
         ran.push(request);
         return request.operation === "decrypt"
           ? { ok: true, value: "plain" }
@@ -276,6 +341,7 @@ describe("credential cipher requests", () => {
       method: "interaction/requestCredentialCipher",
       params: { requestId, operation: "encrypt", value: "plain" },
     });
+    await flush();
 
     expect(ran).toEqual([
       { requestId, operation: "decrypt", value: "enc:v2:os:abc:def" },
@@ -325,7 +391,7 @@ describe("credential cipher requests", () => {
     expect(errors).toEqual([{ id: 7, code: -32602, message: "Credential cipher is unavailable" }]);
   });
 
-  it("serves a value at each limit", () => {
+  it("serves a value at each limit", async () => {
     const { transport, responses, emitServerRequest } = createFakeTransport();
     const cipher = recordingCipher();
     attachHostReverseRpcResponders(transport, cipher.options);
@@ -340,12 +406,59 @@ describe("credential cipher requests", () => {
       method: "interaction/requestCredentialCipher",
       params: { requestId, operation: "encrypt", value: plaintextAtLimit },
     });
+    await flush();
 
     expect(cipher.ran.map((request) => request.operation)).toEqual(["decrypt", "encrypt"]);
     expect(responses).toEqual([
       { id: 1, result: { requestId, result: { ok: true, value: "unused" } } },
       { id: 2, result: { requestId, result: { ok: true, value: "unused" } } },
     ]);
+  });
+
+  it("answers only after the keyring answered the cipher", async () => {
+    const { transport, responses, emitServerRequest } = createFakeTransport();
+    let finish: () => void = () => {};
+    attachHostReverseRpcResponders(transport, {
+      ...optionsWithoutCipher(),
+      runCredentialCipher: () =>
+        new Promise((resolve) => {
+          finish = () => resolve({ ok: true, value: "plain" });
+        }),
+    });
+
+    emitServerRequest({
+      id: 1,
+      method: "interaction/requestCredentialCipher",
+      params: { requestId, operation: "decrypt", value: "enc:v2:os:abc:def" },
+    });
+    await flush();
+    expect(responses).toEqual([]);
+
+    finish();
+    await flush();
+    expect(responses).toEqual([
+      { id: 1, result: { requestId, result: { ok: true, value: "plain" } } },
+    ]);
+  });
+
+  it("answers a cipher that fails with an error, which app-server reports as an unavailable store", async () => {
+    const { transport, responses, errors, emitServerRequest } = createFakeTransport();
+    attachHostReverseRpcResponders(transport, {
+      ...optionsWithoutCipher(),
+      runCredentialCipher: async () => {
+        throw new Error("The OS keyring did not answer");
+      },
+    });
+
+    emitServerRequest({
+      id: 1,
+      method: "interaction/requestCredentialCipher",
+      params: { requestId, operation: "decrypt", value: "enc:v2:os:abc:def" },
+    });
+    await flush();
+
+    expect(responses).toEqual([]);
+    expect(errors).toEqual([{ id: 1, code: -32603, message: "Credential cipher is unavailable" }]);
   });
 
   it("stays an unsupported request when no cipher is wired", () => {

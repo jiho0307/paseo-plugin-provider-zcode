@@ -7,7 +7,7 @@ describe("project-token", () => {
     let nowMs = 1_700_000_000_000;
 
     const resolver = createProjectTokenResolver({
-      readStore: () => ({
+      readStore: async () => ({
         "oauth:zai:access_token": "zai-login-jwt",
       }),
       now: () => nowMs,

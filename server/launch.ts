@@ -93,7 +93,8 @@ export async function defaultPrepareTransport(
 
   const credentialCipher = createCredentialCipher(credentialsPath, storeDeps);
   attachHostReverseRpcResponders(transport, {
-    resolveAccountAuth: (providerId) => resolveAccountProviderAuth(providerId, readStore()),
+    resolveAccountAuth: async (providerId) =>
+      resolveAccountProviderAuth(providerId, await readStore()),
     resolveProjectToken: (family, options) => tokenResolver.resolve(family, options),
     runCredentialCipher: ({ operation, value }) => credentialCipher.run(operation, value),
     warn: (message) => console.warn(`[zcode] ${message}`),
@@ -101,7 +102,8 @@ export async function defaultPrepareTransport(
 
   const builtinPath = resolveBuiltinConfig(launch).path;
   const builtinRaw = readBuiltinProviderConfigFile(builtinPath);
-  const entitledFamilies = detectEntitledCodingPlanFamilies(readStore());
+  // This read loads the key that the catalog of the models is read with later on.
+  const entitledFamilies = detectEntitledCodingPlanFamilies(await readStore());
   const accountConfig = buildAccountProviderConfig(builtinRaw, builtinPath, entitledFamilies);
   if (accountConfig) {
     try {
