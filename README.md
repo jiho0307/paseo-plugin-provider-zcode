@@ -35,7 +35,7 @@ The plugin uses the ZCode Desktop runtime and sign-in on the host that runs the 
 | ZCode CLI (bundled with ZCode Desktop) | 0.18.3          |
 
 > [!NOTE]
-> Verified on Arch Linux with Paseo 0.19.1 and AUR `zcode-bin` 4.1.2-1 (ZCode CLI 0.18.3), including model sessions under the Paseo Desktop runtime. The official .deb, .rpm, and pacman packages for Linux x64 were installed in containers and found in `/opt/ZCode`. The [Install check](https://github.com/jiho0307/paseo-plugin-provider-zcode/actions/workflows/install-check.yml) workflow installs the official packages on GitHub runners. Signing in through the OS keyring on Windows and macOS has not been tried on a real machine yet.
+> Verified on Arch Linux with Paseo 0.19.1 and AUR `zcode-bin` 4.1.2-1 (ZCode CLI 0.18.3), including model sessions under the Paseo Desktop runtime. The official .deb, .rpm, and pacman packages for Linux x64 were installed in containers and found in `/opt/ZCode`. The [Install check](https://github.com/jiho0307/paseo-plugin-provider-zcode/actions/workflows/install-check.yml) workflow installs the official packages on GitHub runners, where the plugin also reads a key from the keyring of Windows and macOS. A sign-in by ZCode Desktop on Windows and macOS has not been tried through Paseo on a real machine yet.
 
 The plugin runs ZCode with the Node that runs the Paseo daemon, so Node.js does not need to be installed separately.
 

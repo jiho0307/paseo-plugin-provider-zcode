@@ -1,7 +1,7 @@
 # 15. Read the macOS keychain with the security tool when the binding cannot be loaded
 
-Verified against the code of ZCode Desktop 4.1.2 only. This branch has unit tests and has not run
-on a Mac.
+Verified against ZCode Desktop 4.1.2 on the macOS runners of GitHub Actions. The load failure was
+imitated there, and Paseo Desktop has not run on a Mac.
 
 ## Context
 
@@ -37,4 +37,4 @@ unavailable store.
 - Paseo Desktop turns library validation off, or loads plugins in a process that may load native
   modules of other teams.
 - ZCode changes the service, the account, or where it keeps the key on macOS.
-- This branch has run on a Mac, which settles whether the load fails and what the prompt says.
+- This branch has run under Paseo Desktop on a Mac, which settles the load and the prompt.

@@ -35,7 +35,7 @@
 | ZCode CLI (ZCode Desktop에 포함) | 0.18.3    |
 
 > [!NOTE]
-> 검증 환경은 Arch Linux, Paseo 0.19.1, AUR `zcode-bin` 4.1.2-1(ZCode CLI 0.18.3)입니다. Paseo Desktop 런타임에서 모델 세션도 확인했습니다. Linux x64용 공식 `.deb`, `.rpm`, pacman 패키지를 컨테이너에 설치하고 `/opt/ZCode`에서 찾는 것도 확인했습니다. [Install check](https://github.com/jiho0307/paseo-plugin-provider-zcode/actions/workflows/install-check.yml) 워크플로는 GitHub runner에 공식 패키지를 설치해서 확인합니다. Windows와 macOS에서 OS 키링으로 로그인하는 일은 아직 실제 머신에서 확인하지 못했습니다.
+> 검증 환경은 Arch Linux, Paseo 0.19.1, AUR `zcode-bin` 4.1.2-1(ZCode CLI 0.18.3)입니다. Paseo Desktop 런타임에서 모델 세션도 확인했습니다. Linux x64용 공식 `.deb`, `.rpm`, pacman 패키지를 컨테이너에 설치하고 `/opt/ZCode`에서 찾는 것도 확인했습니다. [Install check](https://github.com/jiho0307/paseo-plugin-provider-zcode/actions/workflows/install-check.yml) 워크플로는 GitHub runner에 공식 패키지를 설치해서 확인합니다. 이 워크플로에서 플러그인은 Windows와 macOS의 키링에서도 키를 읽습니다. Windows와 macOS에서 ZCode Desktop으로 로그인한 뒤 Paseo로 쓰는 일은 아직 실제 머신에서 확인하지 못했습니다.
 
 플러그인은 Paseo 데몬을 실행하는 Node로 ZCode를 띄우므로 Node.js를 따로 설치하지 않아도 됩니다.
 
