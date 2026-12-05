@@ -1,6 +1,6 @@
 {
   "name": "paseo-plugin-provider-zcode",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "private": true,
   "description": "Paseo provider plugin connecting directly to ZCode app-server over stdio.",
   "license": "Apache-2.0",
