@@ -10,7 +10,8 @@ import { describe, expect, it } from "vitest";
 import { z } from "zod";
 import { attachHostReverseRpcResponders } from "../auth/runtime-headers";
 import { buildAccountProviderConfig, readBuiltinProviderConfigFile } from "../auth/provider-config";
-import { DEFAULT_ZCODE_COMMAND, personalProviderConfigFilePath } from "../launch";
+import { personalProviderConfigFilePath } from "../launch";
+import { localDesktopLaunch } from "../provider-fixtures";
 import { createZCodeProvider } from "../provider";
 import { spawnZCodeProcessChannel, type ProcessChannel } from "./process-channel";
 import { createStdioTransport } from "./stdio";
@@ -527,8 +528,7 @@ async function startSession(root: string): Promise<{
     versions: [1],
     capabilities: ["prompt.message"],
     launch: {
-      command: DEFAULT_ZCODE_COMMAND[0],
-      args: DEFAULT_ZCODE_COMMAND.slice(1),
+      ...localDesktopLaunch(),
       env: {
         ...process.env,
         // ZCode applies an account configuration only when it names the built-in revision app-server

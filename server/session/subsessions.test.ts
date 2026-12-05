@@ -2,9 +2,8 @@ import type { ProviderEvent, ProviderSessionConfig } from "@getpaseo/plugin/serv
 import { describe, expect, it } from "vitest";
 import { z } from "zod";
 import { DEFAULT_ZCODE_MODES } from "../catalog";
-import { DEFAULT_ZCODE_COMMAND } from "../launch";
 import { createZCodeProvider } from "../provider";
-import { keepBuiltinConfigInPlace } from "../provider-fixtures";
+import { desktopLaunch, keepBuiltinConfigInPlace } from "../provider-fixtures";
 import type { ZCodeNotification, ZCodeServerRequest } from "../transport/protocol";
 import type { ZCodeTransport } from "../transport/stdio";
 
@@ -215,7 +214,7 @@ describe("session.subsession support", () => {
     const connection = await provider.connect({
       versions: [1],
       capabilities: ["prompt.message", "session.persistence", "session.subsession"],
-      launch: { command: DEFAULT_ZCODE_COMMAND[0], args: [], env: {} },
+      launch: desktopLaunch(),
     });
     expect(connection.capabilities).toContain("session.subsession");
 
@@ -404,7 +403,7 @@ describe("session.subsession support", () => {
     const connection = await provider.connect({
       versions: [1],
       capabilities: ["prompt.message", "session.persistence"],
-      launch: { command: DEFAULT_ZCODE_COMMAND[0], args: [], env: {} },
+      launch: desktopLaunch(),
     });
     expect(connection.capabilities).not.toContain("session.subsession");
 
@@ -473,7 +472,7 @@ describe("session.subsession support", () => {
     const connection = await provider.connect({
       versions: [1],
       capabilities: ["prompt.message", "session.subsession"],
-      launch: { command: DEFAULT_ZCODE_COMMAND[0], args: [], env: {} },
+      launch: desktopLaunch(),
     });
     const events: ProviderEvent[] = [];
     connection.onEvent((event) => events.push(event));
@@ -644,7 +643,7 @@ describe("session.subsession support", () => {
     const connection = await provider.connect({
       versions: [1],
       capabilities: ["prompt.message", "session.persistence", "session.subsession"],
-      launch: { command: DEFAULT_ZCODE_COMMAND[0], args: [], env: {} },
+      launch: desktopLaunch(),
     });
     const events: ProviderEvent[] = [];
     connection.onEvent((event) => events.push(event));
@@ -810,7 +809,7 @@ describe("session.subsession support", () => {
     const connection = await provider.connect({
       versions: [1],
       capabilities: ["prompt.message", "session.persistence", "session.subsession"],
-      launch: { command: DEFAULT_ZCODE_COMMAND[0], args: [], env: {} },
+      launch: desktopLaunch(),
     });
     const events: ProviderEvent[] = [];
     connection.onEvent((event) => events.push(event));
@@ -882,7 +881,7 @@ describe("session.subsession support", () => {
     const connection = await provider.connect({
       versions: [1],
       capabilities: ["prompt.message", "session.subsession"],
-      launch: { command: DEFAULT_ZCODE_COMMAND[0], args: [], env: {} },
+      launch: desktopLaunch(),
     });
     const events: ProviderEvent[] = [];
     connection.onEvent((event) => events.push(event));
@@ -1021,7 +1020,7 @@ describe("session.subsession support", () => {
     const connection = await provider.connect({
       versions: [1],
       capabilities: ["prompt.message", "session.subsession"],
-      launch: { command: DEFAULT_ZCODE_COMMAND[0], args: [], env: {} },
+      launch: desktopLaunch(),
     });
     const events: ProviderEvent[] = [];
     connection.onEvent((event) => events.push(event));

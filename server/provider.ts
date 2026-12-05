@@ -8,10 +8,15 @@ import {
   type ProviderLaunch,
   type ProviderRegistration,
 } from "@getpaseo/plugin/server/provider";
-import { resolveBuiltinConfig } from "./builtin-config";
+import { MissingZCodeEntryError, resolveBuiltinConfig } from "./builtin-config";
 import { defaultResolveCatalog } from "./catalog";
 import {
-  DEFAULT_ZCODE_COMMAND,
+  installationFromLaunch,
+  localZCodeInstallSources,
+  searchZCodeInstallation,
+  type ZCodeInstallSources,
+} from "./install";
+import {
   defaultCreateTransport,
   defaultPrepareTransport,
   pinBuiltinConfig,
@@ -54,7 +59,16 @@ export class MissingProviderLaunchError extends Error {
   }
 }
 
+export interface ZCodeRuntime {
+  /** The binary that runs `zcode.cjs`, which is the plugin process itself. */
+  execPath: string;
+  /** True when the plugin process is Paseo Desktop's Electron rather than Node. */
+  electron: boolean;
+}
+
 export interface ZCodeProviderDependencies {
+  installSources?: ZCodeInstallSources;
+  runtime?: ZCodeRuntime;
   selectBuiltinConfig?: typeof resolveBuiltinConfig;
   pinBuiltinConfig?: typeof pinBuiltinConfig;
   accessBuiltinConfig?(path: string, mode: number): Promise<void>;
@@ -67,7 +81,33 @@ export interface ZCodeProviderDependencies {
   backgroundWork?: ReturnType<typeof createBackgroundWork>;
 }
 
+function localZCodeRuntime(): ZCodeRuntime {
+  return { execPath: process.execPath, electron: process.versions.electron !== undefined };
+}
+
+function missingEntryDiagnostic(entry: string, candidates: readonly string[]): string {
+  const lines = [`ZCode was not found at ${entry}`];
+  if (candidates.includes(entry)) lines.push(`Looked for: ${candidates.join(", ")}`);
+  lines.push("Install ZCode Desktop, or point agents.providers.zcode.command at its zcode.cjs.");
+  return lines.join("\n");
+}
+
 export function createZCodeProvider(deps: ZCodeProviderDependencies = {}): ProviderRegistration {
+  const installSources = deps.installSources ?? localZCodeInstallSources();
+  const runtime = deps.runtime ?? localZCodeRuntime();
+  // Paseo reads `command` once at registration, so the installation is located here and never
+  // again. A missing one still registers the first candidate for status() to explain.
+  const search = searchZCodeInstallation(installSources);
+  const command: readonly [string, ...string[]] = [
+    runtime.execPath,
+    search.installation?.entry ?? search.candidates[0],
+    "app-server",
+    "--stdio",
+  ];
+  // Paseo strips ELECTRON_RUN_AS_NODE from every launch, and Electron runs a script only with it.
+  const withRuntime = (launch: ProviderLaunch): ProviderLaunch =>
+    runtime.electron ? { ...launch, env: { ...launch.env, ELECTRON_RUN_AS_NODE: "1" } } : launch;
+
   const selectBuiltinConfig = deps.selectBuiltinConfig ?? resolveBuiltinConfig;
   const pin = deps.pinBuiltinConfig ?? pinBuiltinConfig;
   const accessBuiltinConfig = deps.accessBuiltinConfig ?? access;
@@ -85,7 +125,7 @@ export function createZCodeProvider(deps: ZCodeProviderDependencies = {}): Provi
     description: "ZCode provider connecting directly to ZCode app-server over stdio",
     icon: "icon.svg",
     docsUrl: "https://github.com/jiho0307/paseo-plugin-provider-zcode#requirements",
-    command: DEFAULT_ZCODE_COMMAND,
+    command,
     // The catalogue ignores cwd, so every target with the same launch can share one discovery.
     async getCatalogCacheKey({ launch }) {
       if (!launch) return undefined;
@@ -101,26 +141,48 @@ export function createZCodeProvider(deps: ZCodeProviderDependencies = {}): Provi
       if (!launch) {
         return { available: false, diagnostic: "No ZCode launch command is configured" };
       }
-      const { path } = selectBuiltinConfig(launch);
+      let config: ReturnType<typeof resolveBuiltinConfig>;
       try {
-        await accessBuiltinConfig(path, constants.R_OK);
+        config = selectBuiltinConfig(launch);
+      } catch (error) {
+        if (error instanceof MissingZCodeEntryError) {
+          return { available: false, diagnostic: error.message };
+        }
+        throw error;
+      }
+      const entry = installationFromLaunch(launch, installSources.platform)?.entry;
+      if (entry !== undefined && !installSources.exists(entry)) {
+        return {
+          available: false,
+          diagnostic: missingEntryDiagnostic(entry, search.candidates),
+        };
+      }
+      try {
+        await accessBuiltinConfig(config.path, constants.R_OK);
       } catch {
         return {
           available: false,
-          diagnostic: `Cannot read ZCode built-in provider configuration: ${path}`,
+          diagnostic: `Cannot read ZCode built-in provider configuration: ${config.path}`,
         };
       }
-      return { available: true };
+      return entry === undefined
+        ? { available: true }
+        : { available: true, diagnostic: `ZCode resolved to ${entry}` };
     },
     installation: {
       async inspect({ launch, signal }) {
         if (!launch?.resolved) {
           return { status: "not_installed" };
         }
+        // Paseo resolves only the runtime, which always exists, so the entry decides this.
+        const entry = installationFromLaunch(launch, installSources.platform)?.entry;
+        if (entry !== undefined && !installSources.exists(entry)) {
+          return { status: "not_installed" };
+        }
         const appServerIndex = launch.args.indexOf("app-server");
         const args = appServerIndex < 0 ? launch.args : launch.args.slice(0, appServerIndex);
         const { stdout } = await runVersionCommand(launch.command, [...args, "--version"], {
-          env: withBuiltinProviderConfigEnv(launch, selectBuiltinConfig(launch).path).env,
+          env: withBuiltinProviderConfigEnv(withRuntime(launch), selectBuiltinConfig(launch)).env,
           signal,
           timeout: 10_000,
         });
@@ -131,10 +193,10 @@ export function createZCodeProvider(deps: ZCodeProviderDependencies = {}): Provi
       if (!request.versions.includes(1)) {
         throw new UnsupportedProviderProtocolError(request.versions);
       }
-      const launch = request.launch;
-      if (!launch) {
+      if (!request.launch) {
         throw new MissingProviderLaunchError();
       }
+      const launch = withRuntime(request.launch);
       const capabilities = negotiateProviderCapabilities(
         request.capabilities,
         SUPPORTED_CAPABILITIES,
@@ -148,8 +210,7 @@ export function createZCodeProvider(deps: ZCodeProviderDependencies = {}): Provi
           transport,
           capabilities,
           () => resolveCatalog(pinned.launch),
-          () =>
-            resolveCatalog(withBuiltinProviderConfigEnv(launch, selectBuiltinConfig(launch).path)),
+          () => resolveCatalog(withBuiltinProviderConfigEnv(launch, selectBuiltinConfig(launch))),
           (cwd) => loadMcpConfig(cwd, launch),
           deps.queuedInputs,
           deps.backgroundWork,

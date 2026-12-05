@@ -1,11 +1,12 @@
-import type { ProviderEvent } from "@getpaseo/plugin/server/provider";
+import type { ProviderEvent, ProviderLaunch } from "@getpaseo/plugin/server/provider";
 import { describe, expect, it } from "vitest";
 import { DEFAULT_ZCODE_MODES } from "./catalog";
-import { DEFAULT_ZCODE_COMMAND } from "./launch";
+import type { ZCodeInstallSources } from "./install";
 import { createZCodeProvider, UnsupportedProviderProtocolError } from "./provider";
 import {
   createFakeZCodeTransport,
   DEFAULT_SESSION_CONFIG,
+  desktopLaunch,
   flushMicrotasks,
   keepBuiltinConfigInPlace,
   openConfiguredSession,
@@ -24,22 +25,63 @@ const PLAN_MODE_CONTROL = {
   defaultValue: false,
 };
 
+const NODE_RUNTIME = { execPath: "/runtime/node", electron: false };
+const CUSTOM_LAUNCH = {
+  command: "/custom/node",
+  args: ["/custom/zcode.cjs", "app-server", "--stdio"],
+  env: {},
+};
+
+function installSourcesWith(...entries: string[]): ZCodeInstallSources {
+  const files = new Set(entries);
+  return {
+    platform: "linux",
+    env: {},
+    homedir: "/home/user",
+    exists: (path) => files.has(path),
+    readInstallLocation: () => undefined,
+  };
+}
+
 describe("createZCodeProvider", () => {
-  it("registers ZCode metadata and the default app-server command", () => {
-    const provider = createZCodeProvider();
+  it("registers ZCode metadata and a command that runs the found entry with the runtime", () => {
+    const provider = createZCodeProvider({
+      installSources: installSourcesWith("/usr/lib/zcode/glm/zcode.cjs"),
+      runtime: NODE_RUNTIME,
+    });
 
     expect(provider.id).toBe("zcode");
     expect(provider.label).toBe("ZCode");
     expect(provider.icon).toBe("icon.svg");
-    expect(provider.command).toEqual(DEFAULT_ZCODE_COMMAND);
+    expect(provider.command).toEqual([
+      "/runtime/node",
+      "/usr/lib/zcode/glm/zcode.cjs",
+      "app-server",
+      "--stdio",
+    ]);
     expect(provider.docsUrl).toBe(
       "https://github.com/jiho0307/paseo-plugin-provider-zcode#requirements",
     );
   });
 
+  it("registers the first candidate when no installation is found", () => {
+    const provider = createZCodeProvider({
+      installSources: installSourcesWith(),
+      runtime: NODE_RUNTIME,
+    });
+
+    expect(provider.command).toEqual([
+      "/runtime/node",
+      "/opt/ZCode/resources/glm/zcode.cjs",
+      "app-server",
+      "--stdio",
+    ]);
+  });
+
   it("reports an unreadable built-in configuration from the effective launch", async () => {
     const configPath = "/custom/zcode-builtin.json";
     const provider = createZCodeProvider({
+      installSources: installSourcesWith("/usr/lib/zcode/glm/zcode.cjs"),
       async accessBuiltinConfig(path) {
         expect(path).toBe(configPath);
         return Promise.reject(new Error("File is unreadable"));
@@ -49,8 +91,7 @@ describe("createZCodeProvider", () => {
     await expect(
       provider.status?.({
         launch: {
-          command: DEFAULT_ZCODE_COMMAND[0],
-          args: [],
+          ...desktopLaunch(),
           env: { ZCODE_BUILTIN_PROVIDER_CONFIG_FILE: ` ${configPath} ` },
         },
       }),
@@ -60,9 +101,75 @@ describe("createZCodeProvider", () => {
     });
   });
 
+  it("names the entry and every path it checked when ZCode is not installed", async () => {
+    const provider = createZCodeProvider({
+      installSources: installSourcesWith(),
+      runtime: NODE_RUNTIME,
+    });
+    const entry = "/opt/ZCode/resources/glm/zcode.cjs";
+
+    await expect(
+      provider.status?.({
+        launch: { command: "/runtime/node", args: [entry, "app-server", "--stdio"], env: {} },
+      }),
+    ).resolves.toEqual({
+      available: false,
+      diagnostic:
+        `ZCode was not found at ${entry}\n` +
+        "Looked for: /opt/ZCode/resources/glm/zcode.cjs, /usr/share/zcode/resources/glm/zcode.cjs, /usr/lib/zcode/glm/zcode.cjs\n" +
+        "Install ZCode Desktop, or point agents.providers.zcode.command at its zcode.cjs.",
+    });
+  });
+
+  it("reports an absent entry of an overridden command without the candidate list", async () => {
+    const provider = createZCodeProvider({
+      installSources: installSourcesWith(),
+      runtime: NODE_RUNTIME,
+    });
+
+    await expect(provider.status?.({ launch: CUSTOM_LAUNCH })).resolves.toEqual({
+      available: false,
+      diagnostic:
+        "ZCode was not found at /custom/zcode.cjs\n" +
+        "Install ZCode Desktop, or point agents.providers.zcode.command at its zcode.cjs.",
+    });
+  });
+
+  it("explains a launch that names no entry", async () => {
+    const provider = createZCodeProvider({
+      installSources: installSourcesWith(),
+      runtime: NODE_RUNTIME,
+    });
+
+    await expect(
+      provider.status?.({ launch: { command: "zcode", args: ["app-server", "--stdio"], env: {} } }),
+    ).resolves.toEqual({
+      available: false,
+      diagnostic:
+        "The ZCode launch names no JavaScript entry such as zcode.cjs. Set agents.providers.zcode.command to run zcode.cjs with node, or set ZCODE_BUILTIN_PROVIDER_CONFIG_FILE in agents.providers.zcode.env",
+    });
+  });
+
+  it("names the entry it resolved when the launch is ready", async () => {
+    const provider = createZCodeProvider({
+      installSources: installSourcesWith("/custom/zcode.cjs"),
+      accessBuiltinConfig: async () => {},
+    });
+
+    await expect(
+      provider.status?.({
+        launch: {
+          ...CUSTOM_LAUNCH,
+          env: { ZCODE_BUILTIN_PROVIDER_CONFIG_FILE: "/custom/zcode-builtin.json" },
+        },
+      }),
+    ).resolves.toEqual({ available: true, diagnostic: "ZCode resolved to /custom/zcode.cjs" });
+  });
+
   it("inspects the CLI version using the resolved launch and its environment", async () => {
     const signal = new AbortController().signal;
     const provider = createZCodeProvider({
+      installSources: installSourcesWith("/custom/zcode.cjs"),
       async runVersionCommand(command, args, options) {
         expect(command).toBe("/custom/node");
         expect(args).toEqual(["/custom/zcode.cjs", "--version"]);
@@ -87,6 +194,39 @@ describe("createZCodeProvider", () => {
     ).resolves.toEqual({ status: "installed", version: "0.18.3" });
   });
 
+  it("sets ELECTRON_RUN_AS_NODE in the version probe under an Electron runtime", async () => {
+    const provider = createZCodeProvider({
+      installSources: installSourcesWith("/custom/zcode.cjs"),
+      runtime: { execPath: "/runtime/paseo", electron: true },
+      async runVersionCommand(_command, _args, options) {
+        return { stdout: `${options?.env?.ELECTRON_RUN_AS_NODE}\n`, stderr: "" };
+      },
+    });
+
+    await expect(
+      provider.installation?.inspect?.({
+        launch: { ...CUSTOM_LAUNCH, resolved: true, command: "/runtime/paseo" },
+        signal: new AbortController().signal,
+      }),
+    ).resolves.toEqual({ status: "installed", version: "1" });
+  });
+
+  it("reports a resolved runtime as not installed when the entry is missing", async () => {
+    const provider = createZCodeProvider({
+      installSources: installSourcesWith(),
+      async runVersionCommand() {
+        throw new Error("A missing entry cannot be probed");
+      },
+    });
+
+    await expect(
+      provider.installation?.inspect?.({
+        launch: { ...CUSTOM_LAUNCH, resolved: true },
+        signal: new AbortController().signal,
+      }),
+    ).resolves.toEqual({ status: "not_installed" });
+  });
+
   it("reports an unresolved CLI as not installed", async () => {
     const provider = createZCodeProvider({
       async runVersionCommand() {
@@ -101,6 +241,39 @@ describe("createZCodeProvider", () => {
       }),
     ).resolves.toEqual({ status: "not_installed" });
   });
+
+  it.each([
+    { runtime: "Electron", electron: true, expected: "1" },
+    { runtime: "Node", electron: false, expected: undefined },
+  ])(
+    "sets ELECTRON_RUN_AS_NODE to $expected in the app-server environment under $runtime",
+    async ({ electron, expected }) => {
+      const fake = createFakeZCodeTransport();
+      let spawned: ProviderLaunch | undefined;
+      const provider = createZCodeProvider({
+        installSources: installSourcesWith(),
+        runtime: { execPath: "/runtime/paseo", electron },
+        createTransport(launch) {
+          spawned = launch;
+          return fake.transport;
+        },
+        prepareTransport: async () => {},
+        pinBuiltinConfig: keepBuiltinConfigInPlace,
+        resolveCatalog: () => ({ models: [], modes: [] }),
+      });
+
+      const connection = await provider.connect({
+        versions: [1],
+        capabilities: ["prompt.message"],
+        launch: { ...desktopLaunch(), env: { PATH: "/usr/bin" } },
+      });
+      await connection.close();
+
+      expect(spawned?.command).toBe("/runtime/node");
+      expect(spawned?.env.PATH).toBe("/usr/bin");
+      expect(spawned?.env.ELECTRON_RUN_AS_NODE).toBe(expected);
+    },
+  );
 
   it("shares one catalogue key across targets for the same launch", async () => {
     const provider = createZCodeProvider();
@@ -246,11 +419,7 @@ describe("createZCodeProvider", () => {
       provider.connect({
         versions: [2],
         capabilities: ["prompt.message"],
-        launch: {
-          command: DEFAULT_ZCODE_COMMAND[0],
-          args: DEFAULT_ZCODE_COMMAND.slice(1),
-          env: {},
-        },
+        launch: desktopLaunch(),
       }),
     ).rejects.toThrow(UnsupportedProviderProtocolError);
   });
@@ -295,7 +464,7 @@ describe("createZCodeProvider", () => {
     const connection = await provider.connect({
       versions: [1],
       capabilities: ["session.list", "session.persistence"],
-      launch: { command: DEFAULT_ZCODE_COMMAND[0], args: [], env: {} },
+      launch: desktopLaunch(),
     });
     const events: ProviderEvent[] = [];
     connection.onEvent((event) => events.push(event));
@@ -379,7 +548,7 @@ describe("createZCodeProvider", () => {
     const connection = await provider.connect({
       versions: [1],
       capabilities: ["prompt.message", "prompt.command"],
-      launch: { command: DEFAULT_ZCODE_COMMAND[0], args: [], env: {} },
+      launch: desktopLaunch(),
     });
     const events: ProviderEvent[] = [];
     connection.onEvent((event) => events.push(event));
@@ -626,7 +795,7 @@ describe("createZCodeProvider", () => {
     const connection = await provider.connect({
       versions: [1],
       capabilities: ["prompt.message", "prompt.command"],
-      launch: { command: DEFAULT_ZCODE_COMMAND[0], args: [], env: {} },
+      launch: desktopLaunch(),
     });
     const events: ProviderEvent[] = [];
     connection.onEvent((event) => events.push(event));
@@ -1085,11 +1254,7 @@ describe("createZCodeProvider", () => {
     const connection = await provider.connect({
       versions: [1],
       capabilities: ["prompt.message", "session.persistence"],
-      launch: {
-        command: DEFAULT_ZCODE_COMMAND[0],
-        args: DEFAULT_ZCODE_COMMAND.slice(1),
-        env: {},
-      },
+      launch: desktopLaunch(),
     });
 
     const events: ProviderEvent[] = [];
@@ -1386,11 +1551,7 @@ describe("createZCodeProvider", () => {
     const connection = await provider.connect({
       versions: [1],
       capabilities: ["prompt.message", "session.persistence"],
-      launch: {
-        command: DEFAULT_ZCODE_COMMAND[0],
-        args: DEFAULT_ZCODE_COMMAND.slice(1),
-        env: {},
-      },
+      launch: desktopLaunch(),
     });
 
     const events: ProviderEvent[] = [];
@@ -1477,11 +1638,7 @@ describe("createZCodeProvider", () => {
     const connection = await provider.connect({
       versions: [1],
       capabilities: ["prompt.message", "session.persistence"],
-      launch: {
-        command: DEFAULT_ZCODE_COMMAND[0],
-        args: DEFAULT_ZCODE_COMMAND.slice(1),
-        env: {},
-      },
+      launch: desktopLaunch(),
     });
 
     const events: ProviderEvent[] = [];
@@ -1566,11 +1723,7 @@ describe("createZCodeProvider", () => {
     const connection = await provider.connect({
       versions: [1],
       capabilities: ["prompt.message", "session.persistence", "session.configure", "permission"],
-      launch: {
-        command: DEFAULT_ZCODE_COMMAND[0],
-        args: DEFAULT_ZCODE_COMMAND.slice(1),
-        env: {},
-      },
+      launch: desktopLaunch(),
     });
 
     expect(connection.capabilities).toEqual([
@@ -1740,7 +1893,7 @@ describe("createZCodeProvider", () => {
     const connection = await provider.connect({
       versions: [1],
       capabilities: ["prompt.message"],
-      launch: { command: DEFAULT_ZCODE_COMMAND[0], args: [], env: {} },
+      launch: desktopLaunch(),
     });
     const events: ProviderEvent[] = [];
     connection.onEvent((event) => events.push(event));
@@ -1795,7 +1948,7 @@ describe("createZCodeProvider", () => {
     const connection = await provider.connect({
       versions: [1],
       capabilities: ["prompt.message", "session.configure"],
-      launch: { command: DEFAULT_ZCODE_COMMAND[0], args: [], env: {} },
+      launch: desktopLaunch(),
     });
     const events: ProviderEvent[] = [];
     connection.onEvent((event) => events.push(event));
@@ -1838,7 +1991,7 @@ describe("createZCodeProvider", () => {
     const connection = await provider.connect({
       versions: [1],
       capabilities: ["prompt.message", "session.configure"],
-      launch: { command: DEFAULT_ZCODE_COMMAND[0], args: [], env: {} },
+      launch: desktopLaunch(),
     });
     const events: ProviderEvent[] = [];
     connection.onEvent((event) => events.push(event));

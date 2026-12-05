@@ -11,6 +11,7 @@ import {
   defaultCredentialsFilePath,
   readCredentialStore,
 } from "./auth/credential-store";
+import { installationForLaunch } from "./install";
 import {
   readBuiltinProviderConfigFile,
   readPersonalProviderConfigFile,
@@ -71,7 +72,7 @@ export function defaultResolveCatalog(launch: ProviderLaunch): ProviderCatalog {
   const credentialsPath = defaultCredentialsFilePath(launch.env);
   const store = readCredentialStore(
     credentialsPath,
-    createDefaultCredentialStoreDependencies(launch.env),
+    createDefaultCredentialStoreDependencies(launch.env, installationForLaunch(launch)),
   );
   const entitled = detectEntitledCodingPlanFamilies(store);
   const builtinModels = resolveBuiltinModelCatalog(

@@ -1,10 +1,13 @@
 import { createCipheriv, createHash, randomBytes } from "node:crypto";
-import { resolve } from "node:path";
+import { join, resolve } from "node:path";
 import { describe, expect, it } from "vitest";
+import { installationFromEntry } from "../install";
 import {
   createCredentialCipher,
+  createDefaultCredentialStoreDependencies,
   CredentialDecryptError,
   decryptV2OsValue,
+  keyringBindingPath,
   readCredentialStore,
   type CredentialCipherResult,
   type CredentialStoreDependencies,
@@ -47,7 +50,8 @@ describe("credential-store", () => {
   it("reads and decrypts plaintext, enc:v1, and enc:v2:os entries while skipping unknown enc prefixes", () => {
     const osKey = randomBytes(32);
     const fallbackSecret = "test-secret";
-    const filePath = "/fake/home/.zcode/v2/credentials.json";
+    // The account hashes the absolute path, which carries a drive letter on Windows.
+    const filePath = resolve("/fake/home", ".zcode", "v2", "credentials.json");
     const expectedAccount = createHash("sha256").update(filePath).digest("hex");
 
     const rawFile = JSON.stringify({
@@ -90,6 +94,168 @@ describe("credential-store", () => {
     };
 
     expect(readCredentialStore("/missing/credentials.json", deps)).toEqual({});
+  });
+});
+
+describe("keyringBindingPath", () => {
+  it("names the only binding ZCode ships for each platform and architecture", () => {
+    const directory = "/opt/ZCode/resources/app.asar.unpacked/node_modules";
+    expect(keyringBindingPath("darwin", "arm64", directory)).toBe(
+      join(directory, "@napi-rs", "keyring-darwin-arm64", "keyring.darwin-arm64.node"),
+    );
+    expect(keyringBindingPath("win32", "x64", directory)).toBe(
+      join(directory, "@napi-rs", "keyring-win32-x64-msvc", "keyring.win32-x64-msvc.node"),
+    );
+    expect(keyringBindingPath("linux", "arm64", directory)).toBe(
+      join(directory, "@napi-rs", "keyring-linux-arm64-gnu", "keyring.linux-arm64-gnu.node"),
+    );
+  });
+
+  it("returns undefined where ZCode ships no binding", () => {
+    expect(keyringBindingPath("freebsd", "x64", "/dir")).toBeUndefined();
+    expect(keyringBindingPath("linux", "ia32", "/dir")).toBeUndefined();
+  });
+});
+
+describe("createDefaultCredentialStoreDependencies", () => {
+  const installation = installationFromEntry("/opt/ZCode/resources/glm/zcode.cjs", "linux");
+  const packageName = "@napi-rs/keyring";
+
+  function keyringModule(options: { password?: string; error?: Error } = {}) {
+    const constructed: unknown[][] = [];
+    return {
+      constructed,
+      module: {
+        Entry: class {
+          constructor(...args: unknown[]) {
+            constructed.push(args);
+            if (options.error) throw options.error;
+          }
+          getPassword() {
+            return options.password ?? null;
+          }
+        },
+      },
+    };
+  }
+
+  it.each<[NodeJS.Platform, string, string]>([
+    ["darwin", "x64", "darwin-x64"],
+    ["darwin", "arm64", "darwin-arm64"],
+    ["linux", "x64", "linux-x64-gnu"],
+    ["linux", "arm64", "linux-arm64-gnu"],
+    ["win32", "x64", "win32-x64-msvc"],
+    ["win32", "arm64", "win32-arm64-msvc"],
+  ])(
+    "loads ZCode's %s-%s binding and requires Secret Service on Linux",
+    (platform, arch, suffix) => {
+      const loaded: string[] = [];
+      const keyring = keyringModule({ password: "key" });
+      const deps = createDefaultCredentialStoreDependencies({}, installation, {
+        platform,
+        arch,
+        load(id) {
+          loaded.push(id);
+          if (id === packageName) throw new Error("The bundle does not carry the package");
+          return keyring.module;
+        },
+        warn(message) {
+          throw new Error(message);
+        },
+      });
+
+      expect(deps.getKeyringPassword("ZCode Credential Encryption", "account")).toBe("key");
+      expect(loaded).toEqual([
+        packageName,
+        join(
+          installation.unpackedNodeModulesDir,
+          "@napi-rs",
+          `keyring-${suffix}`,
+          `keyring.${suffix}.node`,
+        ),
+      ]);
+      expect(keyring.constructed).toEqual([
+        ["ZCode Credential Encryption", "account", { linux: { store: "secret-service" } }],
+      ]);
+    },
+  );
+
+  it("prefers the keyring package of the plugin when it can be loaded", () => {
+    const loaded: string[] = [];
+    const keyring = keyringModule({ password: "key" });
+    const deps = createDefaultCredentialStoreDependencies({}, installation, {
+      platform: "linux",
+      arch: "x64",
+      load(id) {
+        loaded.push(id);
+        return id === packageName ? keyring.module : undefined;
+      },
+      warn(message) {
+        throw new Error(message);
+      },
+    });
+
+    expect(deps.getKeyringPassword("service", "account")).toBe("key");
+    expect(loaded).toEqual([packageName]);
+  });
+
+  it("returns no password when ZCode ships no binding for the platform", () => {
+    const loaded: string[] = [];
+    const deps = createDefaultCredentialStoreDependencies({}, installation, {
+      platform: "freebsd",
+      arch: "x64",
+      load(id) {
+        loaded.push(id);
+        throw new Error("The bundle does not carry the package");
+      },
+      warn(message) {
+        throw new Error(message);
+      },
+    });
+
+    expect(deps.getKeyringPassword("service", "account")).toBeNull();
+    expect(loaded).toEqual([packageName]);
+  });
+
+  it("returns no password when there is no Desktop installation to load the binding from", () => {
+    const loaded: string[] = [];
+    const deps = createDefaultCredentialStoreDependencies({}, undefined, {
+      platform: "linux",
+      arch: "x64",
+      load(id) {
+        loaded.push(id);
+        throw new Error("The bundle does not carry the package");
+      },
+      warn(message) {
+        throw new Error(message);
+      },
+    });
+
+    expect(deps.getKeyringPassword("service", "account")).toBeNull();
+    expect(loaded).toEqual([packageName]);
+  });
+
+  it("skips the key and warns once when the required store is unavailable", () => {
+    const warnings: string[] = [];
+    const keyring = keyringModule({ error: new Error("Secret Service is not available") });
+    const deps = createDefaultCredentialStoreDependencies({}, installation, {
+      platform: "linux",
+      arch: "x64",
+      load(id) {
+        if (id === packageName) throw new Error("The bundle does not carry the package");
+        return keyring.module;
+      },
+      warn(message) {
+        warnings.push(message);
+      },
+    });
+
+    expect(deps.getKeyringPassword("service", "account")).toBeNull();
+    expect(deps.getKeyringPassword("service", "account")).toBeNull();
+    expect(warnings).toEqual([
+      "Cannot read the OS keyring, so ZCode account credentials are skipped: Secret Service is not available",
+    ]);
+    expect(keyring.constructed).toHaveLength(2);
   });
 });
 

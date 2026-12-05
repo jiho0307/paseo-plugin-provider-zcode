@@ -4,6 +4,7 @@ import { createRequire } from "node:module";
 import { homedir, platform, userInfo } from "node:os";
 import path from "node:path";
 import { z } from "zod";
+import type { ZCodeInstallation } from "../install";
 
 const CIPHER_ALGORITHM = "aes-256-gcm";
 const V1_PREFIX = "enc:v1:";
@@ -50,13 +51,48 @@ interface KeyringEntry {
   getPassword(): string | null;
 }
 
-interface KeyringModule {
-  Entry: new (service: string, username: string) => KeyringEntry;
+export interface KeyringModule {
+  Entry: new (service: string, username: string, options?: KeyringEntryOptions) => KeyringEntry;
+}
+
+interface KeyringEntryOptions {
+  linux?: { store?: "secret-service" };
+}
+
+export interface KeyringSources {
+  platform: NodeJS.Platform;
+  arch: string;
+  /** Loads the plugin's own keyring package, or a native addon by absolute path. */
+  load(id: string): unknown;
+  warn(message: string): void;
 }
 
 const KEYRING_PACKAGE_NAME = ["@napi-rs", "keyring"].join("/");
-const ZCODE_UNPACKED_KEYRING_PATH =
-  "/usr/lib/zcode/app.asar.unpacked/node_modules/@napi-rs/keyring-linux-x64-gnu/keyring.linux-x64-gnu.node";
+
+// ZCode ships exactly one native binding for each platform and architecture it packages.
+const KEYRING_BINDING_SUFFIXES: Readonly<Record<string, string>> = {
+  "darwin-x64": "darwin-x64",
+  "darwin-arm64": "darwin-arm64",
+  "linux-x64": "linux-x64-gnu",
+  "linux-arm64": "linux-arm64-gnu",
+  "win32-x64": "win32-x64-msvc",
+  "win32-arm64": "win32-arm64-msvc",
+};
+
+export function keyringBindingPath(
+  platform: NodeJS.Platform,
+  arch: string,
+  unpackedNodeModulesDir: string,
+): string | undefined {
+  const suffix = KEYRING_BINDING_SUFFIXES[`${platform}-${arch}`];
+  if (suffix === undefined) return undefined;
+  return path.join(
+    unpackedNodeModulesDir,
+    "@napi-rs",
+    `keyring-${suffix}`,
+    `keyring.${suffix}.node`,
+  );
+}
 
 function isKeyringModule(value: unknown): value is KeyringModule {
   return (
@@ -67,56 +103,71 @@ function isKeyringModule(value: unknown): value is KeyringModule {
   );
 }
 
-let cachedKeyringModule: KeyringModule | null | undefined;
-
-function loadKeyringModule(): KeyringModule | null {
-  if (cachedKeyringModule !== undefined) {
-    return cachedKeyringModule;
-  }
-
-  const candidates: Array<() => unknown> = [];
-  if (typeof import.meta.url === "string" && import.meta.url.startsWith("file:")) {
-    const localRequire = createRequire(import.meta.url);
-    candidates.push(() => localRequire(KEYRING_PACKAGE_NAME));
-  }
-  if (process.platform === "linux" && process.arch === "x64") {
-    // Paseo evaluates the bundle without a module URL, and ZCode unpacks only the native binding.
-    const zcodeRequire = createRequire(ZCODE_UNPACKED_KEYRING_PATH);
-    candidates.push(() => zcodeRequire(ZCODE_UNPACKED_KEYRING_PATH));
-  }
-
-  for (const load of candidates) {
+function loadKeyringModule(
+  unpackedNodeModulesDir: string | undefined,
+  sources: KeyringSources,
+): KeyringModule | null {
+  const binding =
+    unpackedNodeModulesDir === undefined
+      ? undefined
+      : keyringBindingPath(sources.platform, sources.arch, unpackedNodeModulesDir);
+  for (const id of [KEYRING_PACKAGE_NAME, binding]) {
+    if (id === undefined) continue;
     try {
-      const loaded = load();
-      if (isKeyringModule(loaded)) {
-        cachedKeyringModule = loaded;
-        return loaded;
-      }
+      const loaded = sources.load(id);
+      if (isKeyringModule(loaded)) return loaded;
     } catch {
-      // Try next candidate when native addon is outside the evaluated bundle path.
+      // Paseo evaluates the bundle without a module URL, so only ZCode's own binding can load.
     }
   }
-
-  cachedKeyringModule = null;
   return null;
 }
 
+const localKeyringSources: KeyringSources = {
+  platform: process.platform,
+  arch: process.arch,
+  load(id) {
+    if (id === KEYRING_PACKAGE_NAME) {
+      if (typeof import.meta.url !== "string" || !import.meta.url.startsWith("file:")) {
+        return undefined;
+      }
+      return createRequire(import.meta.url)(id);
+    }
+    return createRequire(id)(id);
+  },
+  warn: (message) => console.warn(`[zcode] ${message}`),
+};
+
 export function createDefaultCredentialStoreDependencies(
   env: Readonly<Record<string, string | undefined>>,
+  installation: ZCodeInstallation | undefined,
+  sources: KeyringSources = localKeyringSources,
 ): CredentialStoreDependencies {
+  let keyring: KeyringModule | null | undefined;
+  let warned = false;
   return {
     readFile(filePath) {
       return readFileSync(filePath, "utf8");
     },
     getKeyringPassword(service, account) {
-      const keyring = loadKeyringModule();
+      if (keyring === undefined) {
+        keyring = loadKeyringModule(installation?.unpackedNodeModulesDir, sources);
+      }
       if (!keyring) {
         return null;
       }
       try {
-        const entry = new keyring.Entry(service, account);
-        return entry.getPassword();
-      } catch {
+        // Linux has several keyrings, and ZCode Desktop writes its key to Secret Service only.
+        return new keyring.Entry(service, account, {
+          linux: { store: "secret-service" },
+        }).getPassword();
+      } catch (error) {
+        if (!warned) {
+          warned = true;
+          sources.warn(
+            `Cannot read the OS keyring, so ZCode account credentials are skipped: ${error instanceof Error ? error.message : String(error)}`,
+          );
+        }
         return null;
       }
     },

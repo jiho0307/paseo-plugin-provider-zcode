@@ -16,6 +16,7 @@ import {
   readCredentialStore,
 } from "./auth/credential-store";
 import { createDefaultFetchJson, createProjectTokenResolver } from "./auth/project-token";
+import { installationForLaunch, type ZCodeInstallation } from "./install";
 import {
   findPersonalCodingPlanApiKey,
   readPersonalProviderConfigFile,
@@ -151,10 +152,14 @@ export function pickZaiUsageSource(
   return logins.personal?.providerId === modelProviderId ? "personal" : null;
 }
 
-function zaiLogins(baseDir: string, personalConfigFile: string) {
+function zaiLogins(
+  baseDir: string,
+  personalConfigFile: string,
+  installation: ZCodeInstallation | undefined,
+) {
   const env = { ZCODE_DATA_BASE_DIR: baseDir };
   const credentialsPath = defaultCredentialsFilePath(env);
-  const deps = createDefaultCredentialStoreDependencies(env);
+  const deps = createDefaultCredentialStoreDependencies(env, installation);
   const readStore = () => readCredentialStore(credentialsPath, deps);
   return {
     credentialsPath,
@@ -183,7 +188,7 @@ export const zaiUsageSource: UsageSourceRegistration = {
       ...env,
       ZCODE_DATA_BASE_DIR: baseDir,
     });
-    const logins = zaiLogins(baseDir, personalConfigFile);
+    const logins = zaiLogins(baseDir, personalConfigFile, installationForLaunch(scope.launch));
     let modelProviderId: string | undefined;
     if (scope.kind === "session" && scope.model && scope.launch) {
       const model = defaultResolveCatalog(scope.launch).models.find(({ id }) => id === scope.model);
@@ -204,7 +209,7 @@ export const zaiUsageSource: UsageSourceRegistration = {
   async fetch(input) {
     const { baseDir, personalConfigFile, source } = inputSchema.parse(input);
     try {
-      const logins = zaiLogins(baseDir, personalConfigFile);
+      const logins = zaiLogins(baseDir, personalConfigFile, installationForLaunch(undefined));
       const auth: AccountProviderAuth | null =
         source === "account"
           ? logins.accountAuth
