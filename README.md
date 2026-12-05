@@ -43,8 +43,10 @@ If ZCode is missing from the provider list, run `paseo plugin ls` to check that 
 running on the target daemon. Also check that you are signed in to ZCode Desktop on that host.
 
 If you are signed in but no account model is listed, the plugin could not read the key that ZCode
-Desktop keeps in the OS keyring. `paseo plugin logs paseo-plugin-provider-zcode` names the reason.
-On macOS under Paseo Desktop the plugin reads the key with the `security` tool of the system
+Desktop sealed the sign-in with. That key sits in the OS keyring, or in the private file
+`credential-secret` next to `credentials.json` when ZCode Desktop found no usable keyring at the
+first sign-in. `paseo plugin logs paseo-plugin-provider-zcode` names a keyring that could not be
+read. On macOS under Paseo Desktop the plugin reads the key with the `security` tool of the system
 instead, so macOS may ask whether that tool may use the keychain item "ZCode Credential
 Encryption". Choose **Always Allow** to stop the prompts. That allowance belongs to the `security`
 tool, so it also lets any other process of your user read the key by name. See the
@@ -99,12 +101,13 @@ The plugin reads the bundled provider configuration, the Desktop version, and th
 }
 ```
 
-| Variable                              | Effect                                                                                             |
-| ------------------------------------- | -------------------------------------------------------------------------------------------------- |
-| `ZCODE_DATA_BASE_DIR`                 | The directory that holds `.zcode`, instead of the home directory.                                  |
-| `ZCODE_BUILTIN_PROVIDER_CONFIG_FILE`  | The built-in provider configuration, instead of the one next to the entry.                         |
-| `ZCODE_PERSONAL_PROVIDER_CONFIG_FILE` | The personal provider configuration, instead of `.zcode/v2/provider_config.json`.                  |
-| `ZCODE_CREDENTIAL_SECRET`             | The secret for `enc:v1:` entries, instead of the one derived from the user and the home directory. |
+| Variable                              | Effect                                                                                                                                                                    |
+| ------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `ZCODE_DATA_BASE_DIR`                 | The directory that holds `.zcode`, instead of the home directory.                                                                                                         |
+| `ZCODE_BUILTIN_PROVIDER_CONFIG_FILE`  | The built-in provider configuration, instead of the one next to the entry.                                                                                                |
+| `ZCODE_PERSONAL_PROVIDER_CONFIG_FILE` | The personal provider configuration, instead of `.zcode/v2/provider_config.json`.                                                                                         |
+| `ZCODE_CREDENTIAL_SECRET`             | The managed secret of ZCode, which seals `enc:v2:env:` entries. It also serves for `enc:v1:` entries, instead of the secret derived from the user and the home directory. |
+| `ZCODE_CREDENTIAL_SECRET_FILE`        | A file that holds the managed secret, instead of `credential-secret` next to the credentials file. ZCode takes no secret when both variables are set.                     |
 
 With the CLI, `paseo daemon config set` reads a value as JSON first, so pass the command as a JSON array.
 
@@ -205,8 +208,11 @@ On installation, Paseo runs `npm ci` on the daemon host to install runtime depen
 The plugin runs unsandboxed with the daemon user's permissions. It uses read-only access to
 local ZCode credentials and settings to authenticate the `app-server` subprocess, and it
 [seals and opens](docs/decisions/0013-serve-the-credential-cipher-that-app-server-delegates-to-its-host.md)
-that subprocess's credential values with the OS keyring key, as ZCode Desktop does. It writes
-neither the keyring nor the credential files. Tokens stay on the daemon host. The OS keyring is
+that subprocess's credential values with the key ZCode Desktop would use, which is the key of the
+OS keyring or the secret of the private file `credential-secret`
+([Record 16](docs/decisions/0016-take-the-key-of-enc-v2-env-values-from-the-managed-secret-of-zcode.md)).
+It writes neither the keyring, nor that file, nor the credential files. Tokens stay on the daemon
+host. The OS keyring is
 asked asynchronously, and what it answered is remembered for the process
 ([Record 14](docs/decisions/0014-ask-the-os-keyring-asynchronously-and-remember-its-key.md)). On
 macOS under Paseo Desktop the key comes from the `security` tool

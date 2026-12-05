@@ -1,5 +1,5 @@
 import { createCipheriv, createHash, randomBytes } from "node:crypto";
-import { join, resolve } from "node:path";
+import { dirname, join, resolve } from "node:path";
 import { describe, expect, it } from "vitest";
 import { installationFromEntry, type ZCodeInstallation } from "../install";
 import {
@@ -10,20 +10,36 @@ import {
   keyringBindingPath,
   readCredentialStore,
   readCredentialStoreWithOsKey,
+  secretFromFile,
   type CredentialCipherResult,
   type CredentialStoreDependencies,
   type KeyringModule,
   type KeyringSources,
+  type ManagedSecret,
   type OsKeyMemory,
+  type PrivateSecretFile,
 } from "./credential-store";
 
-function encryptV2OsForTest(plaintext: string, key: Buffer): string {
+/** The key ZCode makes of its managed secret, which seals `enc:v2:env:` values. */
+function keyOfSecret(secret: string): Buffer {
+  return createHash("sha256").update(secret).digest();
+}
+
+function sealV2ForTest(plaintext: string, key: Buffer, source: "os" | "env"): string {
   const fingerprint = createHash("sha256").update(key).digest("hex").slice(0, 24);
   const iv = randomBytes(12);
   const cipher = createCipheriv("aes-256-gcm", key, iv);
   const cipherText = Buffer.concat([cipher.update(plaintext, "utf8"), cipher.final()]);
   const tag = cipher.getAuthTag();
-  return `enc:v2:os:${fingerprint}:${iv.toString("base64url")}.${tag.toString("base64url")}.${cipherText.toString("base64url")}`;
+  return `enc:v2:${source}:${fingerprint}:${iv.toString("base64url")}.${tag.toString("base64url")}.${cipherText.toString("base64url")}`;
+}
+
+function encryptV2OsForTest(plaintext: string, key: Buffer): string {
+  return sealV2ForTest(plaintext, key, "os");
+}
+
+function encryptV2EnvForTest(plaintext: string, secret: string): string {
+  return sealV2ForTest(plaintext, keyOfSecret(secret), "env");
 }
 
 function encryptV1ForTest(plaintext: string, secret: string): string {
@@ -67,10 +83,20 @@ function storeDependencies(osKey: Buffer | null) {
       return osKey;
     },
     resolvedOsKey: () => undefined,
+    resolveManagedSecret: () => null,
     resolveFallbackSecret: () => "test-secret",
   };
   return { deps, asked };
 }
+
+/** The same dependencies with ZCode's managed secret set the way the test needs it. */
+function withManagedSecret(deps: CredentialStoreDependencies, managed: ManagedSecret | null) {
+  return { ...deps, resolveManagedSecret: () => managed };
+}
+
+/** The secret of a private file ZCode may have written next to a credentials file. */
+const fileSecret = "f".repeat(64);
+const discoveredSecret: ManagedSecret = { secret: fileSecret, configured: false };
 
 const credentialsFile = resolve("/fake/home", ".zcode", "v2", "credentials.json");
 
@@ -168,6 +194,93 @@ describe("readCredentialStore", () => {
     expect(await readCredentialStore(credentialsFile, deps)).toEqual({ kept: "kept-value" });
     expect(asked.reloaded).toBe(1);
   });
+
+  it("decrypts enc:v2:env entries with the managed secret and never asks the keyring for them", async () => {
+    const rawFile = JSON.stringify({
+      plainKey: "plain-value",
+      v2Key: encryptV2EnvForTest("v2-env-secret", fileSecret),
+    });
+    const { deps, asked } = storeDependencies(null);
+    deps.readFile = () => rawFile;
+
+    expect(
+      await readCredentialStore(credentialsFile, withManagedSecret(deps, discoveredSecret)),
+    ).toEqual({ plainKey: "plain-value", v2Key: "v2-env-secret" });
+    expect(asked.loaded).toEqual([]);
+  });
+
+  it.each([
+    ["no managed secret resolves", null],
+    [
+      "another secret sealed the entry",
+      { secret: "0".repeat(64), configured: false } satisfies ManagedSecret,
+    ],
+  ])("leaves enc:v2:env entries out when %s", async (_, managed) => {
+    const rawFile = JSON.stringify({
+      plainKey: "plain-value",
+      v2Key: encryptV2EnvForTest("v2-env-secret", fileSecret),
+    });
+    const { deps } = storeDependencies(null);
+    deps.readFile = () => rawFile;
+
+    expect(await readCredentialStore(credentialsFile, withManagedSecret(deps, managed))).toEqual({
+      plainKey: "plain-value",
+    });
+  });
+});
+
+describe("secretFromFile", () => {
+  const secretFile = (mode: number, content = fileSecret): PrivateSecretFile => ({
+    isFile: true,
+    mode,
+    content,
+  });
+
+  it("takes the secret of a private regular file that ZCode discovered", () => {
+    expect(secretFromFile(secretFile(0o100600), false, "linux")).toBe(fileSecret);
+    expect(secretFromFile(secretFile(0o100400), false, "linux")).toBe(fileSecret);
+  });
+
+  it.each([
+    ["group may read it", 0o100640],
+    ["others may read it", 0o100604],
+    ["anyone may write it", 0o100646],
+  ])("takes no secret from a discovered file that %s", (_, mode) => {
+    expect(secretFromFile(secretFile(mode), false, "linux")).toBeNull();
+    expect(secretFromFile(secretFile(mode), false, "darwin")).toBeNull();
+  });
+
+  it("asks no private mode on Windows, where ZCode asks none either", () => {
+    expect(secretFromFile(secretFile(0o100666), false, "win32")).toBe(fileSecret);
+  });
+
+  it("takes a file the launch named as it is", () => {
+    expect(secretFromFile(secretFile(0o100644), true, "linux")).toBe(fileSecret);
+  });
+
+  it("takes nothing from what is not a regular file, or from no file at all", () => {
+    expect(
+      secretFromFile({ isFile: false, mode: 0o100600, content: fileSecret }, false, "linux"),
+    ).toBeNull();
+    expect(secretFromFile(null, false, "linux")).toBeNull();
+    expect(secretFromFile(null, true, "linux")).toBeNull();
+  });
+
+  it.each([
+    ["31 bytes", "x".repeat(31)],
+    ["4097 bytes", "x".repeat(4097)],
+    ["30 bytes written as ten three-byte characters", "한".repeat(10)],
+  ])("takes no secret of %s", (_, content) => {
+    expect(secretFromFile(secretFile(0o100600, content), false, "linux")).toBeNull();
+  });
+
+  it.each([
+    ["32 bytes", "x".repeat(32)],
+    ["4096 bytes", "x".repeat(4096)],
+    ["33 bytes written as eleven three-byte characters", "한".repeat(11)],
+  ])("takes a secret of %s", (_, content) => {
+    expect(secretFromFile(secretFile(0o100600, content), false, "linux")).toBe(content);
+  });
 });
 
 describe("readCredentialStoreWithOsKey", () => {
@@ -211,6 +324,24 @@ describe("readCredentialStoreWithOsKey", () => {
     };
 
     expect(readCredentialStoreWithOsKey("/missing/credentials.json", deps, osKey)).toEqual({});
+  });
+
+  it("decrypts enc:v2:env entries with the managed secret and never asks the keyring", () => {
+    const rawFile = JSON.stringify({
+      v2OsKey: encryptV2OsForTest("v2-os-secret", osKey),
+      v2EnvKey: encryptV2EnvForTest("v2-env-secret", fileSecret),
+    });
+    const { deps, asked } = storeDependencies(osKey);
+    deps.readFile = () => rawFile;
+
+    expect(
+      readCredentialStoreWithOsKey(
+        credentialsFile,
+        withManagedSecret(deps, discoveredSecret),
+        osKey,
+      ),
+    ).toEqual({ v2OsKey: "v2-os-secret", v2EnvKey: "v2-env-secret" });
+    expect(asked.loaded).toEqual([]);
   });
 });
 
@@ -275,6 +406,8 @@ interface FakeSourcesOptions {
   keychain?: (account: string) => Promise<string | null>;
   /** What the credentials file currently looks like to the file system. */
   fileState?: () => string | undefined;
+  /** The private file ZCode falls back to, when the machine has one. */
+  secretFile?: PrivateSecretFile;
 }
 
 /** Sources whose keyring, keychain, and file state are variables, recording what they were asked. */
@@ -288,6 +421,7 @@ function fakeSources(options: FakeSourcesOptions = {}) {
     loaded: [] as string[],
     constructed: [] as unknown[][],
     keychain: [] as string[],
+    secretFiles: [] as string[],
   };
   const warnings: string[] = [];
   const keyring: KeyringModule = {
@@ -317,6 +451,10 @@ function fakeSources(options: FakeSourcesOptions = {}) {
       return keyring;
     },
     fileState: () => options.fileState?.(),
+    readSecretFile(secretPath) {
+      asked.secretFiles.push(secretPath);
+      return options.secretFile ?? null;
+    },
     async readKeychain(_service, account) {
       asked.keychain.push(account);
       return options.keychain ? options.keychain(account) : null;
@@ -331,15 +469,16 @@ function freshMemory(): OsKeyMemory {
 }
 
 /**
- * Dependencies on the fake sources that remember nothing from another test. `null` stands for a
- * machine where ZCode Desktop was not found.
+ * Dependencies on the fake sources that remember nothing from another test. `null` in place of an
+ * installation stands for a machine where ZCode Desktop was not found.
  */
 function dependencies(
   fake: ReturnType<typeof fakeSources>,
   found: ZCodeInstallation | null = installation,
+  env: Readonly<Record<string, string | undefined>> = {},
 ) {
   return createDefaultCredentialStoreDependencies(
-    {},
+    env,
     found ?? undefined,
     fake.sources,
     freshMemory(),
@@ -663,6 +802,60 @@ describe("createDefaultCredentialStoreDependencies", () => {
     expect(await deps.loadOsKey(filePath)).toEqual(key);
     expect(deps.resolvedOsKey(filePath)).toEqual(key);
   });
+
+  it("resolves the managed secret from the private file next to the credentials file", () => {
+    const fake = fakeSources({ secretFile: { isFile: true, mode: 0o100600, content: fileSecret } });
+
+    expect(dependencies(fake).resolveManagedSecret(filePath)).toEqual(discoveredSecret);
+    expect(fake.asked.secretFiles).toEqual([join(dirname(filePath), "credential-secret")]);
+  });
+
+  it("resolves no managed secret when there is no file and the launch names none", () => {
+    const fake = fakeSources();
+
+    expect(dependencies(fake).resolveManagedSecret(filePath)).toBeNull();
+    expect(fake.asked.secretFiles).toEqual([join(dirname(filePath), "credential-secret")]);
+  });
+
+  it("takes no managed secret from a discovered file that others may read", () => {
+    const fake = fakeSources({ secretFile: { isFile: true, mode: 0o100644, content: fileSecret } });
+
+    expect(dependencies(fake).resolveManagedSecret(filePath)).toBeNull();
+  });
+
+  it("puts a secret the launch names before the file, and reads no file for it", () => {
+    const fake = fakeSources({ secretFile: { isFile: true, mode: 0o100600, content: fileSecret } });
+
+    expect(
+      dependencies(fake, installation, {
+        ZCODE_CREDENTIAL_SECRET: "configured-secret",
+      }).resolveManagedSecret(filePath),
+    ).toEqual({ secret: "configured-secret", configured: true });
+    expect(fake.asked.secretFiles).toEqual([]);
+  });
+
+  it("reads the file the launch names at its path, without asking for a private mode", () => {
+    const fake = fakeSources({ secretFile: { isFile: true, mode: 0o100644, content: fileSecret } });
+
+    expect(
+      dependencies(fake, installation, {
+        ZCODE_CREDENTIAL_SECRET_FILE: "/etc/zcode/secret",
+      }).resolveManagedSecret(filePath),
+    ).toEqual({ secret: fileSecret, configured: true });
+    expect(fake.asked.secretFiles).toEqual(["/etc/zcode/secret"]);
+  });
+
+  it("resolves no managed secret when the launch names it both ways, as ZCode refuses that", () => {
+    const fake = fakeSources({ secretFile: { isFile: true, mode: 0o100600, content: fileSecret } });
+
+    expect(
+      dependencies(fake, installation, {
+        ZCODE_CREDENTIAL_SECRET: "configured-secret",
+        ZCODE_CREDENTIAL_SECRET_FILE: "/etc/zcode/secret",
+      }).resolveManagedSecret(filePath),
+    ).toBeNull();
+    expect(fake.asked.secretFiles).toEqual([]);
+  });
 });
 
 const storageUnavailable: CredentialCipherResult = {
@@ -683,6 +876,15 @@ const decryptFailed: CredentialCipherResult = {
 
 function fingerprintOf(key: Buffer): string {
   return createHash("sha256").update(key).digest("hex").slice(0, 24);
+}
+
+/** What a value sealed for `key` under one enc:v2 source looks like. */
+function sealingOf(source: "os" | "env", key: Buffer) {
+  return expect.stringMatching(
+    new RegExp(
+      `^enc:v2:${source}:${fingerprintOf(key)}:[A-Za-z0-9_-]+\\.[A-Za-z0-9_-]+\\.[A-Za-z0-9_-]+$`,
+    ),
+  );
 }
 
 describe("createCredentialCipher", () => {
@@ -752,16 +954,145 @@ describe("createCredentialCipher", () => {
     ).toEqual(decryptFailed);
   });
 
-  it("reports the storage as unavailable for a value sealed for a managed secret", async () => {
-    const key = randomBytes(32);
-    const { deps, asked } = storeDependencies(key);
+  it("reports the storage as unavailable for a value sealed for a managed secret that cannot be read", async () => {
+    const { deps, asked } = storeDependencies(randomBytes(32));
     const cipher = createCredentialCipher(credentialsFile, deps);
 
+    expect(await cipher.run("decrypt", encryptV2EnvForTest("v2-env-secret", fileSecret))).toEqual(
+      storageUnavailable,
+    );
+    // ZCode keeps no managed secret in the keyring, so the keyring is not asked for one.
+    expect(asked.loaded).toEqual([]);
+  });
+
+  it.each<[string, ManagedSecret]>([
+    ["a private file it fell back to", discoveredSecret],
+    ["a secret the launch names", { secret: fileSecret, configured: true }],
+  ])("opens an enc:v2:env value that the managed secret from %s sealed", async (_, managed) => {
+    const { deps, asked } = storeDependencies(randomBytes(32));
+    const cipher = createCredentialCipher(credentialsFile, withManagedSecret(deps, managed));
+
+    expect(await cipher.run("decrypt", encryptV2EnvForTest("v2-env-secret", fileSecret))).toEqual({
+      ok: true,
+      value: "v2-env-secret",
+    });
+    expect(asked.loaded).toEqual([]);
+  });
+
+  it("reports the storage as unavailable for an enc:v2:env value that another secret sealed", async () => {
+    const { deps } = storeDependencies(null);
+    const cipher = createCredentialCipher(
+      credentialsFile,
+      withManagedSecret(deps, discoveredSecret),
+    );
+
     expect(
-      await cipher.run("decrypt", `enc:v2:env:${fingerprintOf(randomBytes(32))}:AAAA.BBBB.CCCC`),
+      await cipher.run("decrypt", encryptV2EnvForTest("v2-env-secret", "0".repeat(64))),
     ).toEqual(storageUnavailable);
-    // The keyring holds no managed secret, so it is not asked for one.
-    expect(asked.reloaded).toBe(0);
+  });
+
+  it("reports a decrypt failure for an enc:v2:env payload that the managed secret does not open", async () => {
+    const { deps } = storeDependencies(null);
+    const cipher = createCredentialCipher(
+      credentialsFile,
+      withManagedSecret(deps, discoveredSecret),
+    );
+
+    expect(
+      await cipher.run(
+        "decrypt",
+        `enc:v2:env:${fingerprintOf(keyOfSecret(fileSecret))}:AAAA.BBBB.CCCC`,
+      ),
+    ).toEqual(decryptFailed);
+  });
+
+  // The file whose content binds a credentials directory to the key of the OS keyring.
+  const sourceFile = join(dirname(credentialsFile), "credential-source");
+  const keyringKey = randomBytes(32);
+  const sealedForKeyring = JSON.stringify({ kept: encryptV2OsForTest("kept-value", keyringKey) });
+  const sealedForFile = JSON.stringify({ kept: encryptV2EnvForTest("kept-value", fileSecret) });
+
+  /** The same dependencies, in a directory that holds the given files and no others. */
+  function inDirectory(deps: CredentialStoreDependencies, files: Record<string, string | Error>) {
+    const missing = Object.assign(new Error("ENOENT"), { code: "ENOENT" });
+    return {
+      ...deps,
+      readFile(filePath: string) {
+        const content = files[filePath];
+        if (content === undefined) {
+          throw missing;
+        }
+        if (content instanceof Error) {
+          throw content;
+        }
+        return content;
+      },
+    };
+  }
+
+  it("seals as enc:v2:env when the launch names the secret, and never asks the keyring", async () => {
+    const named: ManagedSecret = { secret: fileSecret, configured: true };
+    const { deps, asked } = storeDependencies(keyringKey);
+    // ZCode puts a named secret before the keyring in a directory that is bound to it as well.
+    const cipher = createCredentialCipher(
+      credentialsFile,
+      inDirectory(withManagedSecret(deps, named), { [credentialsFile]: sealedForKeyring }),
+    );
+
+    const sealed = await cipher.run("encrypt", "secret-token-value");
+    expect(sealed).toEqual({ ok: true, value: sealingOf("env", keyOfSecret(fileSecret)) });
+    expect(await cipher.run("decrypt", sealed.ok ? sealed.value : "")).toEqual({
+      ok: true,
+      value: "secret-token-value",
+    });
+    expect(asked.loaded).toEqual([]);
+  });
+
+  it("seals as enc:v2:env with the private file while the directory is bound to no keyring key", async () => {
+    const { deps, asked } = storeDependencies(keyringKey);
+    const cipher = createCredentialCipher(
+      credentialsFile,
+      inDirectory(withManagedSecret(deps, discoveredSecret), { [credentialsFile]: sealedForFile }),
+    );
+
+    const sealed = await cipher.run("encrypt", "secret-token-value");
+    expect(sealed).toEqual({ ok: true, value: sealingOf("env", keyOfSecret(fileSecret)) });
+    // ZCode puts the file before the keyring in such a directory, so a key in the keyring is not read.
+    expect(asked.loaded).toEqual([]);
+  });
+
+  it.each<[string, Record<string, string | Error>]>([
+    ["a value sealed for the keyring", { [credentialsFile]: sealedForKeyring }],
+    ["its source marker", { [sourceFile]: "os\n" }],
+    [
+      "a source marker that cannot be read",
+      { [sourceFile]: Object.assign(new Error("EACCES"), { code: "EACCES" }) },
+    ],
+  ])("seals as enc:v2:os in a directory bound to the keyring by %s", async (_, files) => {
+    const { deps } = storeDependencies(keyringKey);
+    const cipher = createCredentialCipher(
+      credentialsFile,
+      inDirectory(withManagedSecret(deps, discoveredSecret), files),
+    );
+
+    const sealed = await cipher.run("encrypt", "secret-token-value");
+    expect(sealed).toEqual({ ok: true, value: sealingOf("os", keyringKey) });
+  });
+
+  it("reports the storage as unavailable for sealing a directory bound to the keyring when the keyring holds no key", async () => {
+    const { deps } = storeDependencies(null);
+    const cipher = createCredentialCipher(
+      credentialsFile,
+      inDirectory(withManagedSecret(deps, discoveredSecret), { [sourceFile]: "os\n" }),
+    );
+
+    expect(await cipher.run("encrypt", "secret-token-value")).toEqual(storageUnavailable);
+  });
+
+  it("reports the storage as unavailable for sealing when there is no key and no managed secret", async () => {
+    const cipher = createCredentialCipher(credentialsFile, storeDependencies(null).deps);
+
+    expect(await cipher.run("encrypt", "secret-token-value")).toEqual(storageUnavailable);
   });
 
   it("reports the storage as unavailable for a value sealed with a key the keyring does not hold", async () => {

@@ -22,15 +22,17 @@ value, and every answer said the store was unavailable.
 - `interaction/requestCredentialCipher` is served by `createCredentialCipher`, bound to the
   credentials file of the launch. It reads the key from the OS keyring under the account that
   hashes the path of that file.
-- The failures keep ZCode's distinction. A missing key, a value sealed for the managed secret
-  (`enc:v2:env:`), and a value sealed with another key answer
+- The failures keep ZCode's distinction. A missing key, a value sealed with another key, and an
+  `enc:v2:env:` value whose managed secret cannot be read answer
   `CREDENTIAL_SECURE_STORAGE_UNAVAILABLE`. A structure outside the format, an `enc:` prefix this
   cipher does not know, and a value that fails with the right key in hand answer
   `ZCODE_CREDENTIAL_DECRYPT_FAILED`, with the message ZCode also recognizes by its prefix.
 - The cipher never creates a key. A first sign-in stays a job for ZCode Desktop. It asks for the
-  key through the dependencies of
+  keyring key through the dependencies of
   [Record 14](0014-ask-the-os-keyring-asynchronously-and-remember-its-key.md), which remember what
-  the OS keyring answered, so a locked store is not asked twice by one connection.
+  the OS keyring answered, so a locked store is not asked twice by one connection. An
+  `enc:v2:env:` value takes its key from the managed secret of ZCode, which
+  [Record 16](0016-take-the-key-of-enc-v2-env-values-from-the-managed-secret-of-zcode.md) covers.
 - The request is validated against ZCode's contract before it runs, including the size limits and
   the absence of any other field. A request that leaves the contract is answered with `-32602`,
   which app-server reports as an unavailable store and never as a corrupt value.

@@ -1,15 +1,16 @@
 import { execFile } from "node:child_process";
-import { createHash, randomBytes, randomUUID } from "node:crypto";
-import { existsSync, mkdtempSync, rmSync } from "node:fs";
+import { createCipheriv, createHash, randomBytes, randomUUID } from "node:crypto";
+import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { createRequire } from "node:module";
 import { tmpdir } from "node:os";
-import { join, resolve } from "node:path";
+import { dirname, join, resolve } from "node:path";
 import { promisify } from "node:util";
 import { describe, expect, it } from "vitest";
 import { z } from "zod";
 import {
   createDefaultCredentialStoreDependencies,
   keyringBindingPath,
+  readCredentialStore,
   readMacKeychain,
   type KeyringSources,
 } from "./auth/credential-store";
@@ -86,10 +87,24 @@ function bindingSources(warnings: string[]) {
       return createRequire(id)(id);
     },
     fileState: () => undefined,
+    // No private file sits in a directory whose key this check keeps in the keyring.
+    readSecretFile: () => null,
     readKeychain: () => Promise.resolve(null),
     warn: (message) => warnings.push(message),
   };
   return { sources, loaded };
+}
+
+/** A value sealed for a key the way ZCode seals enc:v2 values, which name their key's fingerprint. */
+function sealedFor(source: "os" | "env", key: Buffer, value: string): string {
+  const iv = randomBytes(12);
+  const cipher = createCipheriv("aes-256-gcm", key, iv);
+  const cipherText = Buffer.concat([cipher.update(value, "utf8"), cipher.final()]);
+  const payload = [iv, cipher.getAuthTag(), cipherText]
+    .map((part) => part.toString("base64url"))
+    .join(".");
+  const fingerprint = createHash("sha256").update(key).digest("hex").slice(0, 24);
+  return `enc:v2:${source}:${fingerprint}:${payload}`;
 }
 
 function readerFor(
@@ -278,6 +293,43 @@ describe("an installed ZCode Desktop", () => {
     },
   );
 
+  it(
+    "reads a store that ZCode sealed for a private secret file, with no key in any keyring",
+    { timeout: STORE_TIMEOUT_MS },
+    async () => {
+      const installation = foundInstallation();
+      const dataDirectory = temporaryDirectory();
+      const credentialsPath = join(dataDirectory, ".zcode", "v2", "credentials.json");
+      // ZCode writes a 32-byte key in base64url into a file that only its owner may read.
+      const secret = randomBytes(32).toString("base64url");
+      const deps = createDefaultCredentialStoreDependencies(
+        { ZCODE_DATA_BASE_DIR: dataDirectory },
+        installation,
+      );
+      try {
+        mkdirSync(dirname(credentialsPath), { recursive: true });
+        writeFileSync(join(dirname(credentialsPath), "credential-secret"), secret, { mode: 0o600 });
+        writeFileSync(
+          credentialsPath,
+          JSON.stringify({
+            probe: sealedFor(
+              "env",
+              createHash("sha256").update(secret).digest(),
+              "sealed-for-the-file",
+            ),
+          }),
+        );
+
+        expect(deps.resolveManagedSecret(credentialsPath)).toEqual({ secret, configured: false });
+        expect(await readCredentialStore(credentialsPath, deps)).toEqual({
+          probe: "sealed-for-the-file",
+        });
+      } finally {
+        rmSync(dataDirectory, { recursive: true, force: true });
+      }
+    },
+  );
+
   it.runIf(process.platform === "win32" || process.platform === "darwin")(
     "reads a key that was stored the way ZCode Desktop stores it",
     { timeout: STORE_TIMEOUT_MS },
@@ -374,6 +426,7 @@ describe("an installed ZCode Desktop", () => {
             throw new Error("dlopen refused a module of another team");
           },
           fileState: () => undefined,
+          readSecretFile: () => null,
           readKeychain: readMacKeychain,
           warn: (message) => warnings.push(message),
         };
