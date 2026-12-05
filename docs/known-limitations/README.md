@@ -1,5 +1,9 @@
 # Known limitations
 
+## Installation
+
+- [ZCode updates are managed outside Paseo](zcode-updates-managed-outside-paseo.md)
+
 ## Sessions
 
 - [ZCode session import is scoped to one directory](session-import-limited-to-one-directory.md)
