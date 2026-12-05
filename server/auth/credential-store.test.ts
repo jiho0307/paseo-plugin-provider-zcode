@@ -1,9 +1,12 @@
 import { createCipheriv, createHash, randomBytes } from "node:crypto";
+import { resolve } from "node:path";
 import { describe, expect, it } from "vitest";
 import {
+  createCredentialCipher,
   CredentialDecryptError,
   decryptV2OsValue,
   readCredentialStore,
+  type CredentialCipherResult,
   type CredentialStoreDependencies,
 } from "./credential-store";
 
@@ -87,5 +90,131 @@ describe("credential-store", () => {
     };
 
     expect(readCredentialStore("/missing/credentials.json", deps)).toEqual({});
+  });
+});
+
+const credentialsFile = resolve("/fake/home", ".zcode", "v2", "credentials.json");
+const storageUnavailable: CredentialCipherResult = {
+  ok: false,
+  error: {
+    code: "CREDENTIAL_SECURE_STORAGE_UNAVAILABLE",
+    message:
+      "System credential storage is unavailable. Unlock the OS credential store and restart the application or CLI to retry.",
+  },
+};
+const decryptFailed: CredentialCipherResult = {
+  ok: false,
+  error: {
+    code: "ZCODE_CREDENTIAL_DECRYPT_FAILED",
+    message: "凭据解密失败:Invalid encrypted credential",
+  },
+};
+
+function fingerprintOf(key: Buffer): string {
+  return createHash("sha256").update(key).digest("hex").slice(0, 24);
+}
+
+function cipherDependencies(osKey: Buffer | null) {
+  let passwordReads = 0;
+  const deps: CredentialStoreDependencies = {
+    readFile: () => {
+      throw new Error("The cipher does not read the credentials file");
+    },
+    getKeyringPassword: () => {
+      passwordReads += 1;
+      return osKey?.toString("base64url") ?? null;
+    },
+    resolveFallbackSecret: () => "test-secret",
+  };
+  return { deps, passwordReads: () => passwordReads };
+}
+
+describe("createCredentialCipher", () => {
+  it("opens an enc:v2:os value that the keyring key sealed", () => {
+    const key = randomBytes(32);
+    const cipher = createCredentialCipher(credentialsFile, cipherDependencies(key).deps);
+
+    expect(cipher.run("decrypt", encryptV2OsForTest("secret-token-value", key))).toEqual({
+      ok: true,
+      value: "secret-token-value",
+    });
+  });
+
+  it("seals a value as enc:v2:os that the same key opens again", () => {
+    const key = randomBytes(32);
+    const cipher = createCredentialCipher(credentialsFile, cipherDependencies(key).deps);
+    const sealed = cipher.run("encrypt", "secret-token-value");
+
+    expect(sealed.ok && sealed.value).toMatch(
+      new RegExp(
+        `^enc:v2:os:${fingerprintOf(key)}:[A-Za-z0-9_-]{16}\\.[A-Za-z0-9_-]{22}\\.[A-Za-z0-9_-]+$`,
+        "u",
+      ),
+    );
+    const value = sealed.ok ? sealed.value : "";
+    expect(decryptV2OsValue(value, key)).toBe("secret-token-value");
+    expect(cipher.run("decrypt", value)).toEqual({ ok: true, value: "secret-token-value" });
+  });
+
+  it("opens legacy values with the fallback secret and returns plain values", () => {
+    const cipher = createCredentialCipher(
+      credentialsFile,
+      cipherDependencies(randomBytes(32)).deps,
+    );
+
+    expect(cipher.run("decrypt", encryptV1ForTest("v1-secret", "test-secret"))).toEqual({
+      ok: true,
+      value: "v1-secret",
+    });
+    expect(cipher.run("decrypt", "plain-value")).toEqual({ ok: true, value: "plain-value" });
+  });
+
+  it.each([
+    ["a value under an enc prefix this cipher does not know", "enc:v9:future:abc.def.ghi"],
+    ["a fingerprint that is not 24 hex digits", "enc:v2:os:not-a-fingerprint:AAAA.BBBB.CCCC"],
+    ["a payload of fewer than three parts", "enc:v2:os:%fingerprint%:AAAA"],
+    ["a payload the key does not open", "enc:v2:os:%fingerprint%:AAAA.BBBB.CCCC"],
+  ])("reports a decrypt failure for %s", (_, template) => {
+    const key = randomBytes(32);
+    const cipher = createCredentialCipher(credentialsFile, cipherDependencies(key).deps);
+
+    expect(cipher.run("decrypt", template.replace("%fingerprint%", fingerprintOf(key)))).toEqual(
+      decryptFailed,
+    );
+  });
+
+  it.each([
+    ["a value sealed for a managed secret", "enc:v2:env:%other%:AAAA.BBBB.CCCC"],
+    ["a value sealed with another key", "enc:v2:os:%other%:AAAA.BBBB.CCCC"],
+  ])("reports the storage as unavailable for %s", (_, template) => {
+    const key = randomBytes(32);
+    const cipher = createCredentialCipher(credentialsFile, cipherDependencies(key).deps);
+
+    expect(
+      cipher.run("decrypt", template.replace("%other%", fingerprintOf(randomBytes(32)))),
+    ).toEqual(storageUnavailable);
+  });
+
+  it("reports the storage as unavailable when the keyring holds no key", () => {
+    const cipher = createCredentialCipher(credentialsFile, cipherDependencies(null).deps);
+
+    expect(
+      cipher.run("decrypt", encryptV2OsForTest("secret-token-value", randomBytes(32))),
+    ).toEqual(storageUnavailable);
+    expect(cipher.run("encrypt", "secret-token-value")).toEqual(storageUnavailable);
+    expect(cipher.run("decrypt", "plain-value")).toEqual({ ok: true, value: "plain-value" });
+  });
+
+  it("reads the keyring once, however many operations it runs", () => {
+    const key = randomBytes(32);
+    const { deps, passwordReads } = cipherDependencies(key);
+    const cipher = createCredentialCipher(credentialsFile, deps);
+    const sealed = encryptV2OsForTest("secret-token-value", key);
+
+    cipher.run("decrypt", sealed);
+    cipher.run("encrypt", "another-value");
+    cipher.run("decrypt", sealed);
+
+    expect(passwordReads()).toBe(1);
   });
 });

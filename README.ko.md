@@ -132,7 +132,9 @@ V3의 `session/compact`를 사용합니다.
 Paseo는 설치 시 데몬 호스트에서 `npm ci`로 런타임 의존성을 설치합니다.
 
 플러그인은 샌드박스 없이 데몬 사용자 권한으로 실행됩니다. `app-server` 인증에 사용하는 ZCode 로컬
-자격 증명과 설정은 읽기 전용으로 접근하며, 토큰은 데몬 호스트에 머뭅니다.
+자격 증명과 설정은 읽기 전용으로 접근합니다. 또한 ZCode Desktop이 하듯이 OS 키링 키로 그 하위 프로세스의
+자격 증명 값을 [암호화하고 복호화합니다](docs/decisions/0013-serve-the-credential-cipher-that-app-server-delegates-to-its-host.md).
+키링과 자격 증명 파일은 쓰지 않습니다. 토큰은 데몬 호스트에 머뭅니다.
 
 저장소를 클론한 뒤 체크아웃 경로에서 설치하세요.
 

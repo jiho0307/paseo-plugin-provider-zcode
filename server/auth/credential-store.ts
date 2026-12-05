@@ -1,4 +1,4 @@
-import { createDecipheriv, createHash } from "node:crypto";
+import { createCipheriv, createDecipheriv, createHash, randomBytes } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { createRequire } from "node:module";
 import { homedir, platform, userInfo } from "node:os";
@@ -142,6 +142,10 @@ export function decryptV1Value(value: string, secret: string): string {
   return decryptAesGcm(key, ivRaw, tagRaw, cipherRaw);
 }
 
+function osKeyFingerprint(key: Buffer): string {
+  return createHash("sha256").update(key).digest("hex").slice(0, 24);
+}
+
 export function decryptV2OsValue(value: string, key: Buffer): string {
   if (!value.startsWith(V2_OS_PREFIX)) {
     throw new CredentialDecryptError("Value does not carry enc:v2:os prefix");
@@ -152,8 +156,7 @@ export function decryptV2OsValue(value: string, key: Buffer): string {
     throw new CredentialDecryptError("Malformed enc:v2:os credential entry");
   }
   const fingerprint = rest.slice(0, colonIndex);
-  const expectedFingerprint = createHash("sha256").update(key).digest("hex").slice(0, 24);
-  if (fingerprint !== expectedFingerprint) {
+  if (fingerprint !== osKeyFingerprint(key)) {
     throw new CredentialDecryptError("OS keyring key fingerprint mismatch");
   }
   const parts = rest.slice(colonIndex + 1).split(".");
@@ -188,6 +191,105 @@ function resolveOsKey(filePath: string, deps: CredentialStoreDependencies): Buff
   }
   const key = Buffer.from(password, "base64url");
   return key.length === 32 ? key : null;
+}
+
+export type CredentialCipherResult =
+  | { ok: true; value: string }
+  | {
+      ok: false;
+      error: {
+        code: "CREDENTIAL_SECURE_STORAGE_UNAVAILABLE" | "ZCODE_CREDENTIAL_DECRYPT_FAILED";
+        message: string;
+      };
+    };
+
+export interface CredentialCipher {
+  run(operation: "encrypt" | "decrypt", value: string): CredentialCipherResult;
+}
+
+// ZCode keeps the two failures apart. Its OAuth recovery deletes a stored login on a failed decrypt
+// and never on an unavailable store, so a missing key or a value sealed with another key must not
+// pass for a corrupt value.
+const storageUnavailable: CredentialCipherResult = {
+  ok: false,
+  error: {
+    code: "CREDENTIAL_SECURE_STORAGE_UNAVAILABLE",
+    message:
+      "System credential storage is unavailable. Unlock the OS credential store and restart the application or CLI to retry.",
+  },
+};
+// ZCode also names a failed decrypt by the prefix of this message, wherever the code got lost.
+const decryptFailed: CredentialCipherResult = {
+  ok: false,
+  error: {
+    code: "ZCODE_CREDENTIAL_DECRYPT_FAILED",
+    message: "凭据解密失败:Invalid encrypted credential",
+  },
+};
+const V2_PREFIX = "enc:v2:";
+const V2_SOURCES = ["os", "env"];
+const V2_FINGERPRINT_PATTERN = /^[a-f0-9]{24}$/u;
+
+function encryptV2OsValue(value: string, key: Buffer): string {
+  const iv = randomBytes(12);
+  const cipher = createCipheriv(CIPHER_ALGORITHM, key, iv);
+  const cipherText = Buffer.concat([cipher.update(value, "utf8"), cipher.final()]);
+  const parts = [iv, cipher.getAuthTag(), cipherText].map((part) => part.toString("base64url"));
+  return `${V2_OS_PREFIX}${osKeyFingerprint(key)}:${parts.join(".")}`;
+}
+
+/**
+ * The cipher that app-server delegates to its host, bound to one credentials file. It reads the
+ * OS keyring and never creates a key, so a first sign-in stays a job for ZCode Desktop.
+ */
+export function createCredentialCipher(
+  filePath: string,
+  deps: CredentialStoreDependencies,
+): CredentialCipher {
+  // ZCode keeps the outcome of a key load until it restarts, so a locked store is asked once.
+  let key: Buffer | null | undefined;
+  const osKey = () => (key ??= resolveOsKey(filePath, deps));
+
+  function openV2(value: string): CredentialCipherResult {
+    const [source, fingerprint, payload, ...rest] = value.slice(V2_PREFIX.length).split(":");
+    if (
+      source === undefined ||
+      !V2_SOURCES.includes(source) ||
+      fingerprint === undefined ||
+      !V2_FINGERPRINT_PATTERN.test(fingerprint) ||
+      !payload ||
+      rest.length > 0
+    ) {
+      return decryptFailed;
+    }
+    const current = osKey();
+    if (!current || source !== "os" || osKeyFingerprint(current) !== fingerprint) {
+      return storageUnavailable;
+    }
+    try {
+      return { ok: true, value: decryptV2OsValue(value, current) };
+    } catch {
+      return decryptFailed;
+    }
+  }
+
+  function open(value: string): CredentialCipherResult {
+    if (value.startsWith(V2_PREFIX)) return openV2(value);
+    if (value.startsWith("enc:") && !value.startsWith(V1_PREFIX)) return decryptFailed;
+    try {
+      return { ok: true, value: decryptV1Value(value, deps.resolveFallbackSecret()) };
+    } catch {
+      return decryptFailed;
+    }
+  }
+
+  return {
+    run(operation, value) {
+      if (operation === "decrypt") return open(value);
+      const current = osKey();
+      return current ? { ok: true, value: encryptV2OsValue(value, current) } : storageUnavailable;
+    },
+  };
 }
 
 const errnoSchema = z.object({ code: z.string() });

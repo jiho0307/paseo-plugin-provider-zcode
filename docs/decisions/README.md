@@ -21,6 +21,7 @@ record is an event, not a step: most commits need none.
 - [9. Replicate Paseo formatters](0009-replicate-paseo-formatters.md)
 - [10. Restore MCP before V4 subscription](0010-restore-mcp-before-v4-subscription.md)
 - [11. Forward custom compaction instructions](0011-forward-custom-compaction-instructions.md)
+- [13. Serve the credential cipher that app-server delegates to its host](0013-serve-the-credential-cipher-that-app-server-delegates-to-its-host.md)
 
 ## Writing a record
 

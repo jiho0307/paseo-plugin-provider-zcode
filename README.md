@@ -132,8 +132,10 @@ and V3 `session/compact` to [pass custom compaction instructions](docs/decisions
 On installation, Paseo runs `npm ci` on the daemon host to install runtime dependencies.
 
 The plugin runs unsandboxed with the daemon user's permissions. It uses read-only access to
-local ZCode credentials and settings to authenticate the `app-server` subprocess. Tokens stay on
-the daemon host.
+local ZCode credentials and settings to authenticate the `app-server` subprocess, and it
+[seals and opens](docs/decisions/0013-serve-the-credential-cipher-that-app-server-delegates-to-its-host.md)
+that subprocess's credential values with the OS keyring key, as ZCode Desktop does. It writes
+neither the keyring nor the credential files. Tokens stay on the daemon host.
 
 Clone and install the plugin from the local checkout.
 
