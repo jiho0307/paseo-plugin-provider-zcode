@@ -105,6 +105,22 @@ Paseo와 지원 여부를 협의한 뒤 해당 기능을 사용할 수 있습니
 | `request.cancel`              | 선택      | ❌   | 카탈로그 조회와 런타임 종료 가능 여부 확인은 동기적으로 처리하므로 실행 중에 취소할 수 없습니다. 두 작업이 취소 가능해지면 다시 검토합니다.                                                                                               |
 | `timeline.plugin`             | 선택      | ❌   | Paseo 기본 도구 UI에서 셸 명령과 출력을 볼 수 있습니다. PDF 생성 테스트에서는 렌더링할 ZCode V4 `artifact` 행이 들어오지 않았습니다. 기본 도구 UI로 표시하기 어려운 요구와 그에 대한 ZCode V4 행 데이터가 함께 확인되면 다시 검토합니다.  |
 
+ZCode 도구 호출은 Paseo 타임라인에서 다음과 같이 표시됩니다.
+
+| ZCode 도구                                                            | Paseo 표시                     |
+| --------------------------------------------------------------------- | ------------------------------ |
+| `Bash`, `Shell`                                                       | 셸 카드                        |
+| `Read`                                                                | 파일 읽기 카드                 |
+| `Edit`                                                                | 편집 카드                      |
+| `Write`                                                               | 파일 쓰기 카드                 |
+| `Grep`, `Glob`, `WebSearch`                                           | 검색 카드                      |
+| `WebFetch`, `webReader`                                               | fetch 카드                     |
+| `Agent`, `Task`                                                       | 서브에이전트 카드              |
+| `ExitPlanMode`                                                        | 계획 승인 카드                 |
+| `Skill`, `AskUserQuestion`, `TaskOutput`, `TaskStop`, `analyze_image` | 라벨과 본문이 있는 텍스트 카드 |
+| `TodoWrite`                                                           | 할 일 목록 아이템              |
+| MCP 도구와 그 밖의 도구                                               | 입력과 출력 JSON               |
+
 </details>
 
 ## 개발

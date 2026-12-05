@@ -105,6 +105,22 @@ and enable specific features when negotiated with Paseo.
 | `request.cancel`              | Optional    | ❌     | Catalog lookup and runtime stop checks run synchronously, so they cannot be canceled while running. Revisited when both become cancellable tasks.                                                                                                                    |
 | `timeline.plugin`             | Optional    | ❌     | Paseo’s built-in tool UI already shows shell commands and output. A PDF creation test produced no ZCode V4 `artifact` rows to render. Revisited when a display need that the built-in tool UI cannot handle is confirmed along with ZCode V4 data for it.            |
 
+ZCode tool calls appear in the Paseo timeline as follows.
+
+| ZCode tool                                                            | Paseo display          |
+| --------------------------------------------------------------------- | ---------------------- |
+| `Bash`, `Shell`                                                       | Shell card             |
+| `Read`                                                                | File read card         |
+| `Edit`                                                                | Edit card              |
+| `Write`                                                               | File write card        |
+| `Grep`, `Glob`, `WebSearch`                                           | Search card            |
+| `WebFetch`, `webReader`                                               | Fetch card             |
+| `Agent`, `Task`                                                       | Subagent card          |
+| `ExitPlanMode`                                                        | Plan approval card     |
+| `Skill`, `AskUserQuestion`, `TaskOutput`, `TaskStop`, `analyze_image` | Text card with a label |
+| `TodoWrite`                                                           | Todo list item         |
+| MCP tools and other tools                                             | Input and output JSON  |
+
 </details>
 
 ## Development
