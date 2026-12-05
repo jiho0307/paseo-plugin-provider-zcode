@@ -15,6 +15,7 @@ const promptAckSchema = z.object({
   status: z.enum(["accepted", "rejected", "stale", "duplicate", "noop", "failed"]),
   reasonCode: z.string().optional(),
   message: z.string().optional(),
+  revisionAtDecision: z.number().optional(),
   result: z.object({ type: z.string(), delivery: z.string().optional() }).optional(),
 });
 
@@ -82,6 +83,26 @@ export async function sendPrompt(
     return;
   }
 
+  session.promptRequestsInFlight = (session.promptRequestsInFlight ?? 0) + 1;
+
+  function recordPromptAdmission(ack: z.infer<typeof promptAckSchema>, logEpoch: string | null) {
+    const { revisionAtDecision } = ack;
+    if (
+      ack.status === "accepted" &&
+      revisionAtDecision !== undefined &&
+      session?.projection.getState().logEpoch === logEpoch
+    ) {
+      const previous = session.promptAdmission;
+      session.promptAdmission = {
+        logEpoch,
+        revision: Math.max(
+          revisionAtDecision,
+          previous?.logEpoch === logEpoch ? previous.revision : 0,
+        ),
+      };
+    }
+  }
+
   try {
     // ZCode would run the prompt, but with the subscription's frames dropped none of it would
     // reach the timeline. A session that lost its frames catches up first, or the prompt stays unsent.
@@ -106,17 +127,51 @@ export async function sendPrompt(
     );
 
     if (input.prompt.input.type === "command" && input.prompt.input.name === "compact") {
-      if (input.prompt.input.arguments.trim().length > 0) {
-        emit({
-          type: "session.notice",
-          sessionId: input.sessionId,
-          notice: {
-            id: "zcode-compact-instructions",
-            severity: "warning",
-            title: "Compaction instructions are not supported by ZCode V4",
-            description: "Running /compact without custom instructions.",
+      const instructions = input.prompt.input.arguments.trim();
+      if (instructions) {
+        const { clientMessageId } = input.prompt;
+        const admission = session.promptAdmission;
+        if (
+          session.promptRequestsInFlight > 1 ||
+          (admission?.logEpoch === state.logEpoch && state.revision <= admission.revision) ||
+          state.phase === null ||
+          state.phase === "running" ||
+          state.phase === "prewarming" ||
+          state.hasPendingWork
+        ) {
+          emit({
+            type: "session.prompt_result",
+            sessionId: input.sessionId,
+            clientMessageId,
+            result: {
+              type: "failed",
+              error: { message: "Compaction with instructions requires an idle ZCode session" },
+            },
+          });
+          return;
+        }
+
+        // shortcut: V3 cannot atomically check V4 state, use V4 compact when it accepts instructions.
+        const { compact } = await transport.request(
+          "session/compact",
+          { sessionId: session.zcodeSessionId, inputId: clientMessageId, instructions },
+          {
+            resultSchema: z.object({
+              compact: z.object({ state: z.enum(["accepted", "already_running"]) }),
+            }),
+            timeoutMs: 15_000,
           },
+        );
+        emit({
+          type: "session.prompt_result",
+          sessionId: input.sessionId,
+          clientMessageId,
+          result:
+            compact.state === "accepted"
+              ? { type: "turn", turnId: clientMessageId }
+              : { type: "failed", error: { message: "ZCode compaction is already running" } },
         });
+        return;
       }
       const ack = await transport.request(
         "v4/command",
@@ -132,6 +187,7 @@ export async function sendPrompt(
         },
         { resultSchema: promptAckSchema, timeoutMs: 15_000 },
       );
+      recordPromptAdmission(ack, state.logEpoch);
 
       emit({
         type: "session.prompt_result",
@@ -194,6 +250,9 @@ export async function sendPrompt(
         { resultSchema: promptAckSchema, timeoutMs: 15_000 },
       );
       const accepted = ack.status === "accepted" || ack.status === "duplicate";
+      if (goalAction === "resume" && state.goal?.status === "paused") {
+        recordPromptAdmission(ack, state.logEpoch);
+      }
       emit({
         type: "session.prompt_result",
         sessionId: input.sessionId,
@@ -283,6 +342,7 @@ export async function sendPrompt(
     );
 
     const accepted = ack.status === "accepted" || ack.status === "duplicate";
+    recordPromptAdmission(ack, logEpoch);
     const queued =
       accepted && ack.result?.type === "inputAccepted" && ack.result.delivery === "queue";
     if (queued && session.queuedInputs) {
@@ -334,5 +394,7 @@ export async function sendPrompt(
         error: { message: error instanceof Error ? error.message : String(error) },
       },
     });
+  } finally {
+    session.promptRequestsInFlight -= 1;
   }
 }

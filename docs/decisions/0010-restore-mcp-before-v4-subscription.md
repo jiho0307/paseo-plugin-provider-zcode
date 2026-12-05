@@ -13,7 +13,7 @@ existing session ID.
 When reopening a saved session with Paseo MCP servers, rebuild the combined configuration using
 [the same merge as session creation](0005-rebuild-the-zcode-mcp-config.md). Send it to the
 ZCode Protocol V3 `session/resume` API with the saved ZCode session ID before subscribing.
-Conversation subscriptions, history replay, and turns use V4.
+Conversation subscriptions and history replay use V4.
 
 If there are no Paseo MCP servers to attach, use the V4 subscription's own restore path.
 

@@ -59,7 +59,7 @@ paseo plugin logs paseo-plugin-provider-zcode
 
 - 새 ZCode 세션을 시작하거나 기존 세션을 이어서 작업할 수 있습니다. [같은 디렉터리의 기존 세션을 가져올 수도 있습니다](docs/known-limitations/session-import-limited-to-one-directory.md).
 - 모델, 사고 수준, 권한 모드, 플랜 모드를 선택할 수 있습니다.
-- 이미지 첨부, 할 일 목록, 서브에이전트, 컨텍스트 압축을 지원합니다.
+- 이미지 첨부, 할 일 목록, 서브에이전트, 컨텍스트 압축을 지원합니다. [세션이 유휴 상태이면 `/compact <지시>`로 압축 지시를 전달할 수 있습니다](docs/known-limitations/compact-with-instructions-requires-idle.md).
 - 메시지 입력창에서 [백그라운드 작업을 확인하고 중지할 수 있습니다](docs/decisions/0008-background-work-pill.md).
 - 새 세션과 재개한 세션에서 Paseo와 ZCode의 MCP 서버를 사용할 수 있습니다. [V4 구독 전 MCP 복원 방식](docs/decisions/0010-restore-mcp-before-v4-subscription.md)
 - Paseo에서 Z.ai 사용량을 확인할 수 있습니다.
@@ -109,8 +109,10 @@ Paseo와 지원 여부를 협의한 뒤 해당 기능을 사용할 수 있습니
 
 ## 개발
 
-플러그인은 기본적으로 `/usr/lib/zcode/glm/zcode.cjs app-server --stdio`를 실행하며, stdio를 통해
-ZCode Protocol V4로 통신하며, [세션 재개 시 MCP를 복원하는 단계](docs/decisions/0010-restore-mcp-before-v4-subscription.md)에는 ZCode Protocol V3의 `session/resume`을 사용합니다.
+플러그인은 기본적으로 `/usr/lib/zcode/glm/zcode.cjs app-server --stdio`를 실행하고, stdio를 통해
+주로 ZCode Protocol V4로 통신합니다. [세션 재개 시 MCP를 복원할 때](docs/decisions/0010-restore-mcp-before-v4-subscription.md)는
+V3의 `session/resume`을 사용하고, [압축 지시를 전달할 때](docs/decisions/0011-forward-custom-compaction-instructions.md)는
+V3의 `session/compact`를 사용합니다.
 Paseo는 설치 시 데몬 호스트에서 `npm ci`로 런타임 의존성을 설치합니다.
 
 플러그인은 샌드박스 없이 데몬 사용자 권한으로 실행됩니다. `app-server` 인증에 사용하는 ZCode 로컬

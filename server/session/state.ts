@@ -10,6 +10,8 @@ export interface ActiveSession {
   workspacePath: string;
   queuedInputs?: QueuedInputs;
   pendingPromptAbort?: AbortController;
+  promptRequestsInFlight?: number;
+  promptAdmission?: { logEpoch: string | null; revision: number };
   slashMentions?: ReadonlyMap<string, string>;
   topic: string;
   subscriptionId: string;

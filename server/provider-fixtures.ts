@@ -26,7 +26,9 @@ export function createFakeZCodeTransport(initialFrame?: ZCodeNotification) {
   let permissionAck: unknown = { status: "accepted" };
   let cancelAck: unknown = { status: "accepted" };
   let promptAck: unknown = { status: "accepted", commandId: "cmd-next" };
+  let compactState: "accepted" | "already_running" = "accepted";
   let commandQuery: unknown = { results: [] };
+  let beforePromptAck: (() => Promise<void>) | undefined;
   let beforeAttachmentChunk: (() => Promise<void>) | undefined;
 
   const transport: ZCodeTransport = {
@@ -49,6 +51,7 @@ export function createFakeZCodeTransport(initialFrame?: ZCodeNotification) {
             result: { type: "createSession", sessionId: "zcode-sess-1" },
           };
         } else if (type === "sendText" || type === "sendGoalCommand") {
+          await beforePromptAck?.();
           result = promptAck;
         } else if (type === "cancelBackgroundWork") {
           result = cancelAck;
@@ -57,6 +60,8 @@ export function createFakeZCodeTransport(initialFrame?: ZCodeNotification) {
         } else {
           result = { status: "accepted", commandId: "cmd-next" };
         }
+      } else if (method === "session/compact") {
+        result = { compact: { state: compactState } };
       } else if (method === "session/resume") {
         const { sessionId } = z.object({ sessionId: z.string() }).parse(params);
         result = { session: { sessionId } };
@@ -174,6 +179,12 @@ export function createFakeZCodeTransport(initialFrame?: ZCodeNotification) {
     },
     setPromptAck(ack: unknown) {
       promptAck = ack;
+    },
+    setBeforePromptAck(hook: () => Promise<void>) {
+      beforePromptAck = hook;
+    },
+    setCompactState(state: "accepted" | "already_running") {
+      compactState = state;
     },
     setCommandQuery(result: unknown) {
       commandQuery = result;

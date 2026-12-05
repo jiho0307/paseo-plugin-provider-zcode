@@ -720,6 +720,7 @@ describe("createZCodeProvider", () => {
       },
     ]);
 
+    fake.emitNotification(snapshotFrame(1, "completedSuccess", "completed"));
     events.length = 0;
     await connection.send({
       type: "session.prompt",
@@ -727,31 +728,139 @@ describe("createZCodeProvider", () => {
       prompt: {
         clientMessageId: "slash-compact-2",
         delivery: "auto",
-        input: { type: "command", name: "compact", arguments: "keep errors" },
+        input: { type: "command", name: "compact", arguments: "  keep errors  " },
       },
     });
     await flushMicrotasks();
-    expect(fake.calls.at(-1)?.params).toMatchObject({
-      commandId: "slash-compact-2",
-      type: "compact",
-      payload: {},
+    expect(fake.calls.at(-1)).toEqual({
+      method: "session/compact",
+      params: {
+        sessionId: "zcode-sess-1",
+        inputId: "slash-compact-2",
+        instructions: "keep errors",
+      },
     });
     expect(events).toEqual([
-      {
-        type: "session.notice",
-        sessionId: "paseo-1",
-        notice: {
-          id: "zcode-compact-instructions",
-          severity: "warning",
-          title: "Compaction instructions are not supported by ZCode V4",
-          description: "Running /compact without custom instructions.",
-        },
-      },
       {
         type: "session.prompt_result",
         sessionId: "paseo-1",
         clientMessageId: "slash-compact-2",
         result: { type: "turn", turnId: "slash-compact-2" },
+      },
+    ]);
+
+    fake.emitNotification(snapshotFrame(2, "running", "running", "active-1"));
+    events.length = 0;
+    const callsBeforeBusyCompact = fake.calls.length;
+    await connection.send({
+      type: "session.prompt",
+      sessionId: "paseo-1",
+      prompt: {
+        clientMessageId: "slash-compact-busy",
+        delivery: "auto",
+        input: { type: "command", name: "compact", arguments: "keep errors" },
+      },
+    });
+    await flushMicrotasks();
+    expect(fake.calls).toHaveLength(callsBeforeBusyCompact);
+    expect(events).toEqual([
+      {
+        type: "session.prompt_result",
+        sessionId: "paseo-1",
+        clientMessageId: "slash-compact-busy",
+        result: {
+          type: "failed",
+          error: { message: "Compaction with instructions requires an idle ZCode session" },
+        },
+      },
+    ]);
+    await connection.close();
+  });
+
+  it("rejects custom compaction until a submitted prompt is reflected in V4 state", async () => {
+    const { fake, connection, events } = await openConfiguredSession(DEFAULT_SESSION_CONFIG);
+    const pendingAck = Promise.withResolvers<void>();
+    fake.setBeforePromptAck(() => pendingAck.promise);
+    fake.setPromptAck({ status: "accepted", revisionAtDecision: 1 });
+    await connection.send({
+      type: "session.prompt",
+      sessionId: "paseo-1",
+      prompt: {
+        clientMessageId: "earlier",
+        delivery: "auto",
+        input: { type: "message", content: [{ type: "text", text: "Earlier prompt" }] },
+      },
+    });
+    await flushMicrotasks();
+    expect(fake.calls.at(-1)?.params).toMatchObject({ type: "sendText" });
+
+    function sendCompact(clientMessageId: string) {
+      return connection.send({
+        type: "session.prompt",
+        sessionId: "paseo-1",
+        prompt: {
+          clientMessageId,
+          delivery: "auto",
+          input: { type: "command", name: "compact", arguments: "Keep errors" },
+        },
+      });
+    }
+
+    await sendCompact("before-ack");
+    await flushMicrotasks();
+    pendingAck.resolve();
+    await flushMicrotasks();
+    await sendCompact("after-ack");
+    await flushMicrotasks();
+    fake.emitNotification(snapshotFrame(2, "completedSuccess", "completedSuccess", "earlier"));
+    fake.emitNotification(
+      settingsFrame(3, {
+        op: "state.updated",
+        patch: { pendingCommands: [{ commandId: "queued" }] },
+      }),
+    );
+    await sendCompact("queued");
+    await flushMicrotasks();
+    fake.emitNotification(
+      settingsFrame(4, { op: "state.updated", patch: { pendingCommands: [] } }),
+    );
+    fake.setCompactState("already_running");
+    await sendCompact("duplicate");
+    await flushMicrotasks();
+
+    expect(fake.calls.filter((call) => call.method === "session/compact")).toEqual([
+      {
+        method: "session/compact",
+        params: { sessionId: "zcode-sess-1", inputId: "duplicate", instructions: "Keep errors" },
+      },
+    ]);
+    const requiresIdle = "Compaction with instructions requires an idle ZCode session";
+    const promptResult = { type: "session.prompt_result", sessionId: "paseo-1" };
+    expect(events.filter((event) => event.type === "session.prompt_result")).toEqual([
+      {
+        ...promptResult,
+        clientMessageId: "before-ack",
+        result: { type: "failed", error: { message: requiresIdle } },
+      },
+      {
+        ...promptResult,
+        clientMessageId: "earlier",
+        result: { type: "turn", turnId: "earlier" },
+      },
+      {
+        ...promptResult,
+        clientMessageId: "after-ack",
+        result: { type: "failed", error: { message: requiresIdle } },
+      },
+      {
+        ...promptResult,
+        clientMessageId: "queued",
+        result: { type: "failed", error: { message: requiresIdle } },
+      },
+      {
+        ...promptResult,
+        clientMessageId: "duplicate",
+        result: { type: "failed", error: { message: "ZCode compaction is already running" } },
       },
     ]);
     await connection.close();

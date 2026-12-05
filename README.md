@@ -59,7 +59,7 @@ paseo plugin logs paseo-plugin-provider-zcode
 
 - Start or resume ZCode sessions in Paseo and [import saved sessions from the same directory](docs/known-limitations/session-import-limited-to-one-directory.md).
 - Choose a model, thinking level, permission mode, and plan mode.
-- Attach images and use todos, subagents, and context compaction.
+- Attach images and use todos, subagents, and context compaction. [Use `/compact <instructions>` when the session is idle](docs/known-limitations/compact-with-instructions-requires-idle.md).
 - [View and stop background work](docs/decisions/0008-background-work-pill.md) from the composer.
 - Use Paseo and ZCode MCP servers in new and resumed sessions. [How MCP is restored before V4 subscription](docs/decisions/0010-restore-mcp-before-v4-subscription.md).
 - View Z.ai usage in Paseo.
@@ -110,8 +110,9 @@ and enable specific features when negotiated with Paseo.
 ## Development
 
 The plugin launches `/usr/lib/zcode/glm/zcode.cjs app-server --stdio` by default and communicates
-over stdio using ZCode Protocol V4. It uses the V3 `session/resume` API to
-[restore MCP servers before subscribing](docs/decisions/0010-restore-mcp-before-v4-subscription.md).
+over stdio, primarily using ZCode Protocol V4. It uses V3 `session/resume` to
+[restore MCP servers before subscribing](docs/decisions/0010-restore-mcp-before-v4-subscription.md)
+and V3 `session/compact` to [pass custom compaction instructions](docs/decisions/0011-forward-custom-compaction-instructions.md).
 On installation, Paseo runs `npm ci` on the daemon host to install runtime dependencies.
 
 The plugin runs unsandboxed with the daemon user's permissions. It uses read-only access to

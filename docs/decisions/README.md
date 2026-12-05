@@ -20,6 +20,7 @@ record is an event, not a step: most commits need none.
 - [8. Background work pill](0008-background-work-pill.md)
 - [9. Replicate Paseo formatters](0009-replicate-paseo-formatters.md)
 - [10. Restore MCP before V4 subscription](0010-restore-mcp-before-v4-subscription.md)
+- [11. Forward custom compaction instructions](0011-forward-custom-compaction-instructions.md)
 
 ## Writing a record
 
