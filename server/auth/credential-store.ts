@@ -200,7 +200,8 @@ function localFileState(filePath: string): string | undefined {
   }
 }
 
-function readMacKeychain(service: string, account: string): Promise<string | null> {
+/** The password of a generic keychain item, or null when the keychain holds no such item. */
+export function readMacKeychain(service: string, account: string): Promise<string | null> {
   return new Promise((resolve, reject) => {
     execFile(
       SECURITY_TOOL,
