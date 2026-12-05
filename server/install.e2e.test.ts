@@ -40,10 +40,16 @@ const SECURITY_TOOL = "/usr/bin/security";
 const KEYCHAIN_TOOL_TIMEOUT_MS = 20_000;
 const STORE_TIMEOUT_MS = 30_000;
 
-const keyringModuleSchema = z.object({ AsyncEntry: z.function() });
+// The class is checked and left as it is. z.function would wrap it, and the wrapper cannot be
+// constructed into an entry.
+const keyringModuleSchema = z.object({
+  AsyncEntry: z.custom<(...args: never[]) => unknown>((value) => typeof value === "function"),
+});
+// What the methods take is checked here. What they resolve with is left to the binding, which
+// ends a method that returns nothing with null.
 const storedKeySchema = z.object({
-  setPassword: z.function({ input: [z.string()], output: z.promise(z.void()) }),
-  deletePassword: z.function({ input: [], output: z.promise(z.boolean()) }),
+  setPassword: z.function({ input: [z.string()], output: z.promise(z.unknown()) }),
+  deletePassword: z.function({ input: [], output: z.promise(z.unknown()) }),
 });
 
 function foundInstallation(): ZCodeInstallation {
@@ -99,6 +105,15 @@ function readerFor(
   );
 }
 
+/**
+ * A method of a native object, bound to that object. The binding keeps the methods of an entry on
+ * its prototype, where the validator of a plain object does not look.
+ */
+function boundMethod(object: object, name: string): unknown {
+  const method: unknown = Reflect.get(object, name, object);
+  return typeof method === "function" ? method.bind(object) : method;
+}
+
 /** The entry ZCode's binding uses for the key of `credentialsPath`, addressed the way ZCode does. */
 function storedKeyFor(installation: ZCodeInstallation, credentialsPath: string) {
   const binding = keyringBindingPath(
@@ -111,9 +126,16 @@ function storedKeyFor(installation: ZCodeInstallation, credentialsPath: string) 
   }
   const account = createHash("sha256").update(resolve(credentialsPath)).digest("hex");
   const keyring = keyringModuleSchema.parse(createRequire(binding)(binding));
+  const entry: unknown = Reflect.construct(keyring.AsyncEntry, [KEYRING_SERVICE, account]);
+  if (typeof entry !== "object" || entry === null) {
+    throw new TypeError("The keyring binding built no entry");
+  }
   return {
     account,
-    entry: storedKeySchema.parse(Reflect.construct(keyring.AsyncEntry, [KEYRING_SERVICE, account])),
+    entry: storedKeySchema.parse({
+      setPassword: boundMethod(entry, "setPassword"),
+      deletePassword: boundMethod(entry, "deletePassword"),
+    }),
   };
 }
 
@@ -266,8 +288,8 @@ describe("an installed ZCode Desktop", () => {
       const expected = randomBytes(32);
       try {
         const stored = storedKeyFor(installation, credentialsPath);
-        await stored.entry.setPassword(expected.toString("base64url"));
         try {
+          await stored.entry.setPassword(expected.toString("base64url"));
           const warnings: string[] = [];
           const key = await readerFor(
             installation,
@@ -277,6 +299,7 @@ describe("an installed ZCode Desktop", () => {
           expect(key).toEqual(expected);
           expect(warnings).toEqual([]);
         } finally {
+          // A store that took the key and then failed still has to lose it.
           await stored.entry.deletePassword();
         }
 
@@ -301,8 +324,8 @@ describe("an installed ZCode Desktop", () => {
       const credentialsPath = join(dataDirectory, ".zcode", "v2", "credentials.json");
       try {
         const stored = storedKeyFor(installation, credentialsPath);
-        await stored.entry.setPassword(randomBytes(32).toString("base64url"));
         try {
+          await stored.entry.setPassword(randomBytes(32).toString("base64url"));
           // Without -w the tool lists the item, which asks nobody for access to the key itself.
           const { stdout } = await run(
             SECURITY_TOOL,
