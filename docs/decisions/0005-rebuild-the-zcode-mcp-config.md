@@ -4,14 +4,14 @@ In force since 3b7d4dd (2026-12-03). Verified against ZCode CLI 0.18.3.
 
 ## Context
 
-ZCode accepts MCP servers only when a session is created. A non-empty `mcpServers` list replaces
-the MCP config ZCode would otherwise load itself, so sending only Paseo's servers would remove the
-user's and the workspace's servers.
+A non-empty `mcpServers` list replaces the MCP config ZCode would otherwise load itself. Sending
+only Paseo's servers would remove the user's and the workspace's servers.
 
 ## Decision
 
 `createSession.mcpServers` is sent only when Paseo attaches MCP servers to the session. The plugin
-then rebuilds the config ZCode loads on its own, with ZCode's rules, and sends it along:
+then rebuilds the config ZCode loads on its own, with ZCode's rules, and sends it along.
+[Resuming a session with MCP](0010-restore-mcp-before-v4-subscription.md) uses the same merge.
 
 - Workspace configs from the git root down to the working directory (`zcode.json` and
   `.zcode/config.json` in each directory), then the user config. The working directory's
@@ -30,5 +30,4 @@ attaches no servers, nothing is sent and ZCode reads its own config.
 
 ## Revisit when
 
-`resumePersistedSession` accepts MCP servers. The limit on
-[resumed sessions](../known-limitations/paseo-mcp-servers-missing-after-resume.md) ends with it.
+ZCode can merge API-supplied MCP servers with its local configuration.

@@ -61,7 +61,7 @@ paseo plugin logs paseo-plugin-provider-zcode
 - Choose a model, thinking level, permission mode, and plan mode.
 - Attach images and use todos, subagents, and context compaction.
 - [View and stop background work](docs/decisions/0008-background-work-pill.md) from the composer.
-- Use Paseo and ZCode MCP servers in new sessions. [Paseo MCP servers are missing after reopening a saved session](docs/known-limitations/paseo-mcp-servers-missing-after-resume.md).
+- Use Paseo and ZCode MCP servers in new and resumed sessions. [How MCP is restored before V4 subscription](docs/decisions/0010-restore-mcp-before-v4-subscription.md).
 - View Z.ai usage in Paseo.
 
 ### Import an existing ZCode session
@@ -94,7 +94,7 @@ and enable specific features when negotiated with Paseo.
 | `session.launch_wrap`         | Optional    | ❌     | Paseo applies the wrapper when starting a process for an individual session. All sessions on a provider connection share one ZCode app-server process, so a wrapper cannot be applied per session. Not revisited unless the plugin moves to one process per session. |
 | `session.list`                | Optional    | ✅     | [Import is limited to one directory](docs/known-limitations/session-import-limited-to-one-directory.md), [the cold index includes up to 200 sessions per directory](docs/known-limitations/session-import-cold-index-limited-to-200-sessions.md)                     |
 | `session.metrics`             | Optional    | ✅     | Reports cumulative token usage for the current runtime and adds metrics to successful live turns.                                                                                                                                                                    |
-| `session.persistence`         | Optional    | ✅     | [Paseo MCP servers are missing after resume](docs/known-limitations/paseo-mcp-servers-missing-after-resume.md)                                                                                                                                                       |
+| `session.persistence`         | Optional    | ✅     | [MCP restoration on resume](docs/decisions/0010-restore-mcp-before-v4-subscription.md).                                                                                                                                                                              |
 | `session.revert.both`         | Optional    | ❌     | [ZCode couples file restoration and history trimming with rerunning the latest user input](docs/known-limitations/session-revert-unsupported.md)                                                                                                                     |
 | `session.revert.conversation` | Optional    | ❌     | [ZCode only trims history when editing and rerunning the latest user input](docs/known-limitations/session-revert-unsupported.md)                                                                                                                                    |
 | `session.revert.files`        | Optional    | ❌     | [ZCode restores file changes from one turn at a time](docs/known-limitations/session-revert-unsupported.md)                                                                                                                                                          |
@@ -110,8 +110,9 @@ and enable specific features when negotiated with Paseo.
 ## Development
 
 The plugin launches `/usr/lib/zcode/glm/zcode.cjs app-server --stdio` by default and communicates
-over stdio using ZCode Protocol V4. On installation, Paseo runs `npm ci` on the daemon host to
-install runtime dependencies.
+over stdio using ZCode Protocol V4. It uses the V3 `session/resume` API to
+[restore MCP servers before subscribing](docs/decisions/0010-restore-mcp-before-v4-subscription.md).
+On installation, Paseo runs `npm ci` on the daemon host to install runtime dependencies.
 
 The plugin runs unsandboxed with the daemon user's permissions. It uses read-only access to
 local ZCode credentials and settings to authenticate the `app-server` subprocess. Tokens stay on

@@ -1195,7 +1195,7 @@ describe("createZCodeProvider", () => {
     ).rejects.toThrow(ProviderConnectionClosedError);
   });
 
-  it("resumes an existing ZCode session from persistence without calling createSession", async () => {
+  it("resumes an existing ZCode session with merged MCP servers before replaying V4 history", async () => {
     const fake = createFakeZCodeTransport({
       method: "v4/conversation/frame",
       params: {
@@ -1237,6 +1237,11 @@ describe("createZCodeProvider", () => {
     const provider = createZCodeProvider({
       createTransport: () => fake.transport,
       prepareTransport: async () => {},
+      loadMcpConfig: () => ({
+        enabled: true,
+        servers: [{ name: "files", scope: "user", command: "fs-mcp", args: [], env: [] }],
+        warnings: [],
+      }),
       pinBuiltinConfig: keepBuiltinConfigInPlace,
       resolveCatalog: () => ({
         models: [
@@ -1285,7 +1290,10 @@ describe("createZCodeProvider", () => {
       type: "session.open",
       requestId: "req-resume",
       sessionId: "paseo-resumed",
-      config: DEFAULT_SESSION_CONFIG,
+      config: {
+        ...DEFAULT_SESSION_CONFIG,
+        mcpServers: { paseo: { type: "http", url: "http://127.0.0.1:6767/mcp" } },
+      },
       persistence: {
         version: 1,
         data: { zcodeSessionId: "zcode-existing-99", workspacePath: "/tmp/workspace" },
@@ -1295,14 +1303,22 @@ describe("createZCodeProvider", () => {
     await flushMicrotasks();
 
     expect(fake.calls.map((call) => call.method)).toEqual([
+      "session/resume",
       "v4/conversation/subscribe",
       "v4/conversation/rowsRange",
     ]);
-    expect(fake.calls[0]?.params).toMatchObject({
+    expect(fake.calls[0]?.params).toEqual({
+      sessionId: "zcode-existing-99",
+      mcpServers: [
+        { name: "paseo", type: "http", url: "http://127.0.0.1:6767/mcp", headers: [] },
+        { name: "files", scope: "user", command: "fs-mcp", args: [], env: [] },
+      ],
+    });
+    expect(fake.calls[1]?.params).toMatchObject({
       topic: "conversation/zcode-existing-99",
       clientMode: "desktop-continuous",
     });
-    expect(fake.calls[1]?.params).toMatchObject({
+    expect(fake.calls[2]?.params).toMatchObject({
       sessionId: "zcode-existing-99",
       beforeRowId: 2,
     });

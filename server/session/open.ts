@@ -145,15 +145,12 @@ export async function openSession(
     const persistedSessionId = parsePersistedZCodeSessionId(input.persistence);
     let zcodeSessionId = persistedSessionId;
     const replayHistory = zcodeSessionId !== null && input.history === "replay";
-    let mcpWarnings: string[] = [];
+    const { servers: mcpServers, warnings: mcpWarnings } = mergeSessionMcpServers(
+      input.config.mcpServers,
+      () => loadMcpConfig(input.config.cwd),
+    );
 
     if (!zcodeSessionId) {
-      // ZCode accepts MCP servers only at creation; a resumed session keeps its own config.
-      const { servers: mcpServers, warnings } = mergeSessionMcpServers(
-        input.config.mcpServers,
-        () => loadMcpConfig(input.config.cwd),
-      );
-      mcpWarnings = warnings;
       const created = await transport.request(
         "v4/command",
         {
@@ -186,6 +183,19 @@ export async function openSession(
     // The subscribe ACK and initial frames can arrive in the same stdout chunk.
     const pendingFrames: SessionFrame[] = [];
     openingFrames.set(topic, pendingFrames);
+    if (persistedSessionId && mcpServers) {
+      // V4 cold subscription cannot pass MCP configuration to the resumed runtime.
+      await transport.request(
+        "session/resume",
+        { sessionId: persistedSessionId, mcpServers },
+        {
+          resultSchema: z.object({
+            session: z.object({ sessionId: z.literal(persistedSessionId) }),
+          }),
+          timeoutMs: 30_000,
+        },
+      );
+    }
     const history = replayHistory
       ? await subscribeToSnapshot(transport, topic, connectionId, historySnapshotFrameSchema)
       : null;

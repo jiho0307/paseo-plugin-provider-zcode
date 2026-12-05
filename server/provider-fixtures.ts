@@ -57,6 +57,9 @@ export function createFakeZCodeTransport(initialFrame?: ZCodeNotification) {
         } else {
           result = { status: "accepted", commandId: "cmd-next" };
         }
+      } else if (method === "session/resume") {
+        const { sessionId } = z.object({ sessionId: z.string() }).parse(params);
+        result = { session: { sessionId } };
       } else if (method === "v4/attachment/begin") {
         const { uploadId } = z.object({ uploadId: z.string() }).parse(params);
         result = { uploadId, state: "staging", nextChunkIndex: 0 };

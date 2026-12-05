@@ -19,6 +19,7 @@ record is an event, not a step: most commits need none.
 - [7. Hide the ZCode Cron tools](0007-hide-the-zcode-cron-tools.md)
 - [8. Background work pill](0008-background-work-pill.md)
 - [9. Replicate Paseo formatters](0009-replicate-paseo-formatters.md)
+- [10. Restore MCP before V4 subscription](0010-restore-mcp-before-v4-subscription.md)
 
 ## Writing a record
 
