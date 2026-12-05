@@ -138,7 +138,7 @@ describe("desktopVersionFromInstallation", () => {
     expect(
       desktopVersionFromInstallation(
         installation,
-        runtime({ [`${installation.appAsarPath}/package.json`]: packageJson }),
+        runtime({ [join(installation.appAsarPath, "package.json")]: packageJson }),
       ),
     ).toBe("4.1.2");
   });

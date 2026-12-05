@@ -138,14 +138,21 @@ describe("loadZCodeMcpConfig", () => {
         ["/repo"],
       ).servers,
     ).toEqual([
-      { name: "root", scope: "workspace", command: "root", args: [], env: [], cwd: "/repo" },
+      {
+        name: "root",
+        scope: "workspace",
+        command: "root",
+        args: [],
+        env: [],
+        cwd: resolve("/repo"),
+      },
       {
         name: "shared",
         scope: "workspace",
         command: "pkg-shared",
         args: [],
         env: [],
-        cwd: "/repo/pkg/tools",
+        cwd: resolve("/repo/pkg", "tools"),
       },
       { name: "same", scope: "user", command: "user", args: [], env: [] },
     ]);
@@ -167,7 +174,14 @@ describe("loadZCodeMcpConfig", () => {
         [PKG_FALLBACK]: { mcpServers: { b: { command: "b" } } },
       }).servers,
     ).toEqual([
-      { name: "b", scope: "workspace", command: "b", args: [], env: [], cwd: "/repo/pkg" },
+      {
+        name: "b",
+        scope: "workspace",
+        command: "b",
+        args: [],
+        env: [],
+        cwd: resolve("/repo/pkg"),
+      },
       { name: "a", scope: "user", command: "a", args: [], env: [] },
     ]);
   });
