@@ -171,3 +171,29 @@ it("shows webReader calls as fetches", () => {
     ),
   ).toEqual({ type: "fetch", url: "https://example.com", result: "# Example" });
 });
+
+it("shows analyze_image calls as the prompt followed by the analysis", () => {
+  expect(
+    detailOf(
+      "analyze_image",
+      { imageSource: "https://example.com/shot.png", prompt: "Find the save button" },
+      {
+        text: "The save button is in the top right corner.",
+        display: { kind: "mcp_tool", serverName: "server", toolName: "analyze_image" },
+      },
+    ),
+  ).toEqual({
+    type: "plain_text",
+    label: "Find the save button",
+    text: "The save button is in the top right corner.",
+    icon: "eye",
+  });
+  expect(
+    detailOf("analyze_image", { imageSource: "/tmp/shot.png" }, { text: "A red square" }),
+  ).toEqual({
+    type: "plain_text",
+    label: "/tmp/shot.png",
+    text: "A red square",
+    icon: "eye",
+  });
+});

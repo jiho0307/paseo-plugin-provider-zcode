@@ -315,6 +315,19 @@ function mapToolDetail(row: V4ToolCallRow, pairedSubagent?: V4SubagentRow): Prov
     };
   }
 
+  // analyze_image is a GLM server-side tool as well. The row carries the analysis text but not
+  // the image, so the card shows the prompt and the result.
+  if (tool === "analyze_image") {
+    const label =
+      extractStringField(inputRecord, "prompt") ?? extractStringField(inputRecord, "imageSource");
+    return {
+      type: "plain_text",
+      ...(label !== undefined ? { label } : {}),
+      ...(outputText !== undefined ? { text: outputText } : {}),
+      icon: "eye",
+    };
+  }
+
   return {
     type: "unknown",
     input: toJsonValue(row.input ?? row.inputText ?? null),
