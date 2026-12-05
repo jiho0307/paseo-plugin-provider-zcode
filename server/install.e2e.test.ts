@@ -18,6 +18,10 @@ const run = promisify(execFile);
 const expectedRoot = process.env.ZCODE_TEST_INSTALL_ROOT ?? "";
 const expectedVersion = process.env.ZCODE_TEST_INSTALL_VERSION ?? "";
 
+// Starting the bundle takes about a second on a GitHub runner and several times that on a slow
+// one. The test outlives its process, so an entry that never answers fails on the process limit.
+const ENTRY_TIMEOUT_MS = 60_000;
+
 function foundInstallation(): ZCodeInstallation {
   const { installation, candidates } = searchZCodeInstallation(localZCodeInstallSources());
   if (!installation) {
@@ -72,7 +76,7 @@ describe("an installed ZCode Desktop", () => {
     expect(resolveBuiltinConfig(launchFor(foundInstallation())).appVersion).toBe(expectedVersion);
   });
 
-  it("runs its entry as app-server", async () => {
+  it("runs its entry as app-server", { timeout: ENTRY_TIMEOUT_MS + 5_000 }, async () => {
     const installation = foundInstallation();
     const dataDirectory = mkdtempSync(join(tmpdir(), "zcode-install-e2e-"));
     try {
@@ -82,7 +86,7 @@ describe("an installed ZCode Desktop", () => {
           ZCODE_DATA_BASE_DIR: dataDirectory,
           ZCODE_BUILTIN_PROVIDER_CONFIG_FILE: installation.builtinConfigPath,
         },
-        timeout: 60_000,
+        timeout: ENTRY_TIMEOUT_MS,
       });
       expect(stdout.trim()).toMatch(/^\d+\.\d+\.\d+/);
     } finally {
