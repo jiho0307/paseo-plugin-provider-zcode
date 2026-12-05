@@ -10,9 +10,22 @@ permissions:
 
 jobs:
   check:
-    runs-on: ubuntu-latest
+    name: check (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest, macos-latest]
     steps:
+      - name: Show the runner's default Git line-ending setting
+        shell: bash
+        run: git config --show-origin --all core.autocrlf || echo "core.autocrlf is unset"
+      # A CRLF working tree on Windows breaks format:check and fixtures that embed line breaks.
+      - run: git config --global core.autocrlf false
       - uses: actions/checkout@v4
+      - name: List files that were checked out with CRLF
+        shell: bash
+        run: git ls-files --eol | grep "w/crlf" || echo "no file was checked out with CRLF"
       - uses: actions/setup-node@v4
         with:
           node-version: 22.16.0
