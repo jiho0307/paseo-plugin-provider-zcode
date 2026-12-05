@@ -1,0 +1,260 @@
+name: Install check
+
+# Runs the install detection against real ZCode Desktop packages. `workflow_dispatch` works only
+# once this file is on the default branch, so pull requests that change the detection run it too.
+on:
+  workflow_dispatch:
+  pull_request:
+    paths:
+      - ".github/workflows/install-check.yml"
+      - "server/install.ts"
+      - "server/install.e2e.test.ts"
+      - "server/builtin-config.ts"
+
+permissions:
+  contents: read
+
+env:
+  # electron-builder derives this key from ZCode's appId, and the installer writes InstallLocation.
+  ZCODE_INSTALL_KEY: Software\268ce9e6-a30b-5890-ad18-d4b3ebba5377
+
+jobs:
+  install:
+    name: install (${{ matrix.name }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: linux-x64 deb, rpm, pacman
+            os: ubuntu-24.04
+            manifest-platform: linux-x64
+          - name: linux-arm64 deb
+            os: ubuntu-24.04-arm
+            manifest-platform: linux-arm64
+          - name: windows-x64 default directory
+            os: windows-2025
+            manifest-platform: windows-x86_64
+            installer-arguments: /S
+          # A directory outside the fixed candidates can only be found through the registry.
+          - name: windows-x64 custom directory
+            os: windows-2025
+            manifest-platform: windows-x86_64
+            installer-arguments: /S /currentuser
+            install-directory: C:\ZCode Custom
+          - name: windows-arm64 custom directory
+            os: windows-11-arm
+            manifest-platform: windows-aarch64
+            installer-arguments: /S /currentuser
+            install-directory: C:\ZCode Custom
+          - name: macos-arm64 zip and dmg
+            os: macos-26
+            manifest-platform: darwin-aarch64
+          - name: macos-x64 zip and dmg
+            os: macos-26-intel
+            manifest-platform: darwin-x86_64
+    steps:
+      - run: git config --global core.autocrlf false
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22.16.0
+          cache: npm
+      - run: npm ci
+
+      - name: Look the packages up in the release manifest
+        id: manifest
+        shell: bash
+        env:
+          MANIFEST_PLATFORM: ${{ matrix.manifest-platform }}
+        run: |
+          node --input-type=module <<'EOF'
+          import { randomUUID } from "node:crypto";
+          import { appendFileSync } from "node:fs";
+
+          const labels = {
+            ".deb": "deb",
+            ".rpm": "rpm",
+            ".pkg.tar.zst": "pacman",
+            ".exe": "exe",
+            ".zip": "zip",
+            ".dmg": "dmg",
+          };
+          const platform = process.env.MANIFEST_PLATFORM;
+          const url =
+            `https://zcode.z.ai/api/v1/releases/electron/manifest` +
+            `?platform=${platform}&channel=1&device_mid=${randomUUID()}`;
+          const response = await fetch(url);
+          if (!response.ok) throw new Error(`The manifest request failed with HTTP ${response.status}`);
+          const manifest = await response.text();
+          const version = /^version: (\S+)\r?$/m.exec(manifest)?.[1];
+          if (!version) throw new Error("The manifest names no version");
+
+          let output = `version=${version}\n`;
+          for (const [, file, sha512, size] of manifest.matchAll(
+            /- url: (\S+)\r?\n\s+sha512: (\S+)\r?\n\s+size: (\d+)/g,
+          )) {
+            const label = Object.entries(labels).find(([suffix]) => file.endsWith(suffix))?.[1];
+            if (label) output += `${label}_url=${file}\n${label}_sha512=${sha512}\n${label}_size=${size}\n`;
+          }
+          appendFileSync(process.env.GITHUB_OUTPUT, output);
+          EOF
+
+      # Each package goes into its own new directory, and nothing is run from inside them.
+      - name: Download the packages and verify their sha512
+        shell: bash
+        env:
+          deb_url: ${{ steps.manifest.outputs.deb_url }}
+          deb_sha512: ${{ steps.manifest.outputs.deb_sha512 }}
+          rpm_url: ${{ steps.manifest.outputs.rpm_url }}
+          rpm_sha512: ${{ steps.manifest.outputs.rpm_sha512 }}
+          pacman_url: ${{ steps.manifest.outputs.pacman_url }}
+          pacman_sha512: ${{ steps.manifest.outputs.pacman_sha512 }}
+          exe_url: ${{ steps.manifest.outputs.exe_url }}
+          exe_sha512: ${{ steps.manifest.outputs.exe_sha512 }}
+          zip_url: ${{ steps.manifest.outputs.zip_url }}
+          zip_sha512: ${{ steps.manifest.outputs.zip_sha512 }}
+          dmg_url: ${{ steps.manifest.outputs.dmg_url }}
+          dmg_sha512: ${{ steps.manifest.outputs.dmg_sha512 }}
+        run: |
+          download="$(mktemp -d "${TMPDIR:-/tmp}/zcode-XXXXXX")"
+          for label in deb rpm pacman exe zip dmg; do
+            declare -n url="${label}_url" sha512="${label}_sha512"
+            if [ -z "$url" ]; then continue; fi
+            mkdir "$download/$label"
+            file="$download/$label/${url##*/}"
+            curl -fsSL --retry 3 -o "$file" "$url"
+            actual="$(openssl dgst -sha512 -binary "$file" | openssl base64 -A)"
+            if [ "$actual" != "$sha512" ]; then
+              echo "$file does not match the sha512 in the manifest" >&2
+              exit 1
+            fi
+            if [ "$RUNNER_OS" = "Windows" ]; then file="$(cygpath -w "$file")"; fi
+            echo "${label}_file=$file" >> "$GITHUB_ENV"
+          done
+          if [ "$RUNNER_OS" = "Windows" ]; then download="$(cygpath -w "$download")"; fi
+          echo "download=$download" >> "$GITHUB_ENV"
+
+      - name: Install the .deb
+        if: runner.os == 'Linux'
+        shell: bash
+        env:
+          PACKAGE: ${{ env.deb_file }}
+        run: |
+          sudo apt-get update -q
+          sudo apt-get install -y "$PACKAGE"
+          test "$(cat /opt/ZCode/resources/package-type)" = deb
+          test "$(readlink -f /usr/bin/zcode)" = /opt/ZCode/zcode
+
+      # The runner's own Node runs the test inside each container, so only the package differs.
+      - name: Install the .rpm and the pacman package in containers
+        if: runner.os == 'Linux' && runner.arch == 'X64'
+        shell: bash
+        env:
+          DOWNLOAD: ${{ env.download }}
+          RPM_FILE: ${{ env.rpm_file }}
+          PACMAN_FILE: ${{ env.pacman_file }}
+          VERSION: ${{ steps.manifest.outputs.version }}
+        run: |
+          node_root="$(cd "$(dirname "$(command -v node)")/.." && pwd)"
+          common=(
+            --rm
+            -v "$PWD:/work"
+            -v "$node_root:$node_root:ro"
+            -v "$DOWNLOAD:/package:ro"
+            -w /work
+            -e "PATH=$node_root/bin:$PATH"
+            -e ZCODE_TEST_INSTALL_ROOT=/opt/ZCode/resources
+            -e ZCODE_TEST_INSTALL_VERSION="$VERSION"
+          )
+          docker run "${common[@]}" -e "NAME=$(basename "$RPM_FILE")" fedora:42 bash -euc '
+            dnf install -y "/package/rpm/$NAME"
+            test "$(cat /opt/ZCode/resources/package-type)" = rpm
+            node node_modules/vitest/vitest.mjs run server/install.e2e.test.ts
+          '
+          docker run "${common[@]}" -e "NAME=$(basename "$PACMAN_FILE")" archlinux:base-devel bash -euc '
+            pacman -Syu --noconfirm
+            pacman -U --noconfirm "/package/pacman/$NAME"
+            test "$(cat /opt/ZCode/resources/package-type)" = pacman
+            node node_modules/vitest/vitest.mjs run server/install.e2e.test.ts
+          '
+
+      - name: Install ZCode silently
+        if: runner.os == 'Windows'
+        shell: pwsh
+        env:
+          INSTALLER: ${{ env.exe_file }}
+          INSTALLER_ARGUMENTS: ${{ matrix.installer-arguments }}
+          INSTALL_DIRECTORY: ${{ matrix.install-directory }}
+        run: |
+          $arguments = @($env:INSTALLER_ARGUMENTS -split ' ' | Where-Object { $_ })
+          if ($env:INSTALL_DIRECTORY) {
+            # NSIS takes the rest of the line after /D= as the directory, unquoted even with spaces.
+            $arguments += "/D=$env:INSTALL_DIRECTORY"
+          }
+          $process = Start-Process -FilePath $env:INSTALLER -ArgumentList $arguments -Wait -PassThru
+          if ($process.ExitCode -ne 0) { throw "The installer exited with $($process.ExitCode)" }
+
+      - name: Show InstallLocation in both registry views
+        if: runner.os == 'Windows'
+        shell: pwsh
+        env:
+          EXPECTED_DIRECTORY: ${{ matrix.install-directory }}
+          VERSION: ${{ steps.manifest.outputs.version }}
+        run: |
+          $seen = $false
+          foreach ($hive in 'HKCU', 'HKLM') {
+            foreach ($view in 64, 32) {
+              $answer = reg.exe query "$hive\$env:ZCODE_INSTALL_KEY" /v InstallLocation /reg:$view
+              $code = $LASTEXITCODE
+              Write-Host "reg.exe query $hive /reg:$view exited with $code"
+              $answer | ForEach-Object { Write-Host "  $_" }
+              if ($code -eq 0 -and $view -eq 64) { $seen = $true }
+            }
+          }
+          if (-not $seen) { throw "InstallLocation is missing from the 64-bit registry view" }
+          $location = $null
+          foreach ($hive in 'HKCU', 'HKLM') {
+            $location = (Get-ItemProperty -Path "$($hive.ToLower()):\$env:ZCODE_INSTALL_KEY" -ErrorAction SilentlyContinue).InstallLocation
+            if ($location) { break }
+          }
+          if (-not $location) { throw "The installer wrote no InstallLocation" }
+          if ($env:EXPECTED_DIRECTORY -and $location -ne $env:EXPECTED_DIRECTORY) {
+            throw "InstallLocation is '$location', not '$env:EXPECTED_DIRECTORY'"
+          }
+          Add-Content -Path $env:GITHUB_ENV -Value "ZCODE_TEST_INSTALL_ROOT=$location\resources"
+          Add-Content -Path $env:GITHUB_ENV -Value "ZCODE_TEST_INSTALL_VERSION=$env:VERSION"
+
+      - name: Put ZCode.app in /Applications from the zip and compare it with the dmg
+        if: runner.os == 'macOS'
+        shell: bash
+        env:
+          ZIP: ${{ env.zip_file }}
+          DMG: ${{ env.dmg_file }}
+          VERSION: ${{ steps.manifest.outputs.version }}
+        run: |
+          sudo unzip -q "$ZIP" -d /Applications
+          test -f /Applications/ZCode.app/Contents/Resources/glm/zcode.cjs
+          test "$(/usr/libexec/PlistBuddy -c 'Print CFBundleShortVersionString' /Applications/ZCode.app/Contents/Info.plist)" = "$VERSION"
+          mount="$(mktemp -d "${TMPDIR:-/tmp}/zcode-dmg-XXXXXX")"
+          hdiutil attach -nobrowse -readonly -quiet -mountpoint "$mount" "$DMG"
+          trap 'hdiutil detach -quiet "$mount"' EXIT
+          for file in glm/zcode.cjs config/provider/zcode-builtin.json app.asar; do
+            cmp "/Applications/ZCode.app/Contents/Resources/$file" "$mount/ZCode.app/Contents/Resources/$file"
+          done
+
+      - name: Name the resources directory that was installed
+        if: runner.os != 'Windows'
+        shell: bash
+        env:
+          VERSION: ${{ steps.manifest.outputs.version }}
+        run: |
+          echo "ZCODE_TEST_INSTALL_VERSION=$VERSION" >> "$GITHUB_ENV"
+          case "$RUNNER_OS" in
+            Linux) echo "ZCODE_TEST_INSTALL_ROOT=/opt/ZCode/resources" >> "$GITHUB_ENV" ;;
+            macOS) echo "ZCODE_TEST_INSTALL_ROOT=/Applications/ZCode.app/Contents/Resources" >> "$GITHUB_ENV" ;;
+          esac
+
+      - name: Check that the plugin finds the installation
+        shell: bash
+        run: npx vitest run server/install.e2e.test.ts
