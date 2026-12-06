@@ -4,6 +4,7 @@ import { join } from "node:path";
 import type { ProviderLaunch } from "@getpaseo/plugin/server/provider";
 import { resolveAccountProviderAuth, detectEntitledCodingPlanFamilies } from "./auth/account";
 import {
+  createCredentialCipher,
   createDefaultCredentialStoreDependencies,
   defaultCredentialsFilePath,
   readCredentialStore,
@@ -11,12 +12,11 @@ import {
 import { createDefaultFetchJson, createProjectTokenResolver } from "./auth/project-token";
 import { buildAccountProviderConfig, readBuiltinProviderConfigFile } from "./auth/provider-config";
 import { attachHostReverseRpcResponders } from "./auth/runtime-headers";
-import { resolveBuiltinConfig } from "./builtin-config";
+import { type BuiltinConfig, resolveBuiltinConfig } from "./builtin-config";
+import { installationForLaunch } from "./install";
 import { forwardStderrLines } from "./transport/stderr";
 import { spawnZCodeProcessChannel } from "./transport/process-channel";
 import { createStdioTransport, type ZCodeTransport } from "./transport/stdio";
-
-export { DEFAULT_ZCODE_COMMAND } from "./builtin-config";
 
 export function personalProviderConfigFilePath(
   env: Readonly<Record<string, string | undefined>>,
@@ -27,24 +27,26 @@ export function personalProviderConfigFilePath(
   );
 }
 
-export function withBuiltinProviderConfigEnv(launch: ProviderLaunch, path: string): ProviderLaunch {
+export function withBuiltinProviderConfigEnv(
+  launch: ProviderLaunch,
+  config: BuiltinConfig,
+): ProviderLaunch {
   return {
     ...launch,
     env: {
       ...launch.env,
       // ZCode uses the supplied builtin path for its revision only when both paths are explicit.
-      ZCODE_BUILTIN_PROVIDER_CONFIG_FILE: path,
+      ZCODE_BUILTIN_PROVIDER_CONFIG_FILE: config.path,
       ZCODE_PERSONAL_PROVIDER_CONFIG_FILE: personalProviderConfigFilePath(launch.env),
+      // Desktop labels its model requests with this version; without it the CLI names its own.
+      ...(config.appVersion ? { ZCODE_APP_VERSION: config.appVersion } : {}),
     },
   };
 }
 
-export function pinBuiltinConfig(
-  launch: ProviderLaunch,
-  config: ReturnType<typeof resolveBuiltinConfig>,
-) {
+export function pinBuiltinConfig(launch: ProviderLaunch, config: BuiltinConfig) {
   if (config.cachedContent === undefined) {
-    return { launch: withBuiltinProviderConfigEnv(launch, config.path), dispose() {} };
+    return { launch: withBuiltinProviderConfigEnv(launch, config), dispose() {} };
   }
 
   // app-server locks and watches this path. Keep Desktop's cache read-only and pin this revision.
@@ -53,7 +55,10 @@ export function pinBuiltinConfig(
   const path = join(directory, "zcode-builtin.json");
   try {
     writeFileSync(path, config.cachedContent, { mode: 0o600 });
-    return { launch: withBuiltinProviderConfigEnv(launch, path), dispose };
+    return {
+      launch: withBuiltinProviderConfigEnv(launch, { ...config, path }),
+      dispose,
+    };
   } catch (error) {
     dispose();
     throw error;
@@ -75,7 +80,10 @@ export async function defaultPrepareTransport(
   launch: ProviderLaunch,
 ): Promise<void> {
   const credentialsPath = defaultCredentialsFilePath(launch.env);
-  const storeDeps = createDefaultCredentialStoreDependencies(launch.env);
+  const storeDeps = createDefaultCredentialStoreDependencies(
+    launch.env,
+    installationForLaunch(launch),
+  );
   const readStore = () => readCredentialStore(credentialsPath, storeDeps);
 
   const tokenResolver = createProjectTokenResolver({
@@ -83,14 +91,22 @@ export async function defaultPrepareTransport(
     fetchJson: createDefaultFetchJson(),
   });
 
+  function warn(message: string): void {
+    console.warn(`[zcode] ${message}`);
+  }
+  const credentialCipher = createCredentialCipher(credentialsPath, storeDeps, warn);
   attachHostReverseRpcResponders(transport, {
-    resolveAccountAuth: (providerId) => resolveAccountProviderAuth(providerId, readStore()),
+    resolveAccountAuth: async (providerId) =>
+      resolveAccountProviderAuth(providerId, await readStore()),
     resolveProjectToken: (family, options) => tokenResolver.resolve(family, options),
+    runCredentialCipher: ({ operation, value }) => credentialCipher.run(operation, value),
+    warn,
   });
 
   const builtinPath = resolveBuiltinConfig(launch).path;
   const builtinRaw = readBuiltinProviderConfigFile(builtinPath);
-  const entitledFamilies = detectEntitledCodingPlanFamilies(readStore());
+  // This read loads the key that the catalog of the models is read with later on.
+  const entitledFamilies = detectEntitledCodingPlanFamilies(await readStore());
   const accountConfig = buildAccountProviderConfig(builtinRaw, builtinPath, entitledFamilies);
   if (accountConfig) {
     try {

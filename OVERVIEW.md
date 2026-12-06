@@ -4,7 +4,7 @@ Run ZCode agents in Paseo using your existing ZCode Desktop sign-in. The plugin 
 
 Install ZCode Desktop and sign in on the same host that runs the Paseo daemon. Enable plugins for that daemon, then select ZCode as the provider when creating an agent.
 
-The plugin requires Paseo 0.19.0 or later, Node.js 22.16.0 or later, npm for dependency setup, and ZCode CLI 0.18.3 or later bundled with ZCode Desktop. It has been tested on Arch Linux with Paseo 0.19.1 and the AUR `zcode-bin` package at version 4.1.2-1. The default launch path comes from that package. Other Linux distributions, macOS, and Windows are untested.
+The plugin requires Paseo 0.19.0 or later and ZCode CLI 0.18.3 or later bundled with ZCode Desktop. It runs ZCode with the Node that runs the Paseo daemon, so Node.js does not need to be installed separately. It has been tested on Arch Linux with Paseo 0.19.1 and the AUR `zcode-bin` package at version 4.1.2-1. The plugin finds ZCode Desktop in the standard location of each platform, and the README lists those locations and explains how to name another installation.
 
 ## Features
 
@@ -14,7 +14,7 @@ The plugin requires Paseo 0.19.0 or later, Node.js 22.16.0 or later, npm for dep
 
 ## Data access
 
-The plugin runs with the Paseo daemon user's permissions. It reads local ZCode session history for listing and import, reads ZCode configuration for provider and MCP setup, and uses ZCode's stored credentials and the OS keyring to authenticate the local ZCode process. It reads those credential and configuration files without modifying them and keeps credentials out of the Paseo client.
+The plugin runs with the Paseo daemon user's permissions. It reads local ZCode session history for listing and import, reads ZCode configuration for provider and MCP setup, and uses ZCode's stored credentials, the OS keyring, and the private secret file `credential-secret` that ZCode Desktop writes where no keyring is usable to authenticate the local ZCode process and to seal and open that process's credential values, as ZCode Desktop does. It reads those credential and configuration files without modifying them, never writes the keyring or that file, and keeps credentials out of the Paseo client.
 
 Prompts and attachments go to the local ZCode process. ZCode can send them and tool results to the selected model provider. Invoked MCP servers receive their tool inputs. The plugin makes authenticated requests to Z.ai or BigModel for Coding Plan authentication and to Z.ai for usage reporting.
 

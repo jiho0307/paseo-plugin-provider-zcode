@@ -10,10 +10,23 @@ permissions:
 
 jobs:
   check:
-    runs-on: ubuntu-latest
+    name: check (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest, macos-latest]
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
+      - name: Show the runner's default Git line-ending setting
+        shell: bash
+        run: git config --show-origin --all core.autocrlf || echo "core.autocrlf is unset"
+      # A CRLF working tree on Windows breaks format:check and fixtures that embed line breaks.
+      - run: git config --global core.autocrlf false
+      - uses: actions/checkout@v7
+      - name: List files that were checked out with CRLF
+        shell: bash
+        run: git ls-files --eol | grep "w/crlf" || echo "no file was checked out with CRLF"
+      - uses: actions/setup-node@v7
         with:
           node-version: 22.16.0
           cache: npm
@@ -21,5 +34,8 @@ jobs:
       - run: npm run format:check
       - run: npm run lint
       - run: npm run typecheck
-      # E2E tests need a local ZCode install, which CI runners do not have.
+      # E2E tests need a local ZCode install, which CI runners do not have. The process channel
+      # runs plain Node children, which every runner has, and how a process reports a broken pipe
+      # differs by platform.
       - run: npm run test:unit
+      - run: npx vitest run server/transport/process-channel.e2e.test.ts

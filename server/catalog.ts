@@ -9,8 +9,9 @@ import { detectEntitledCodingPlanFamilies } from "./auth/account";
 import {
   createDefaultCredentialStoreDependencies,
   defaultCredentialsFilePath,
-  readCredentialStore,
+  readCredentialStoreWithOsKey,
 } from "./auth/credential-store";
+import { installationForLaunch } from "./install";
 import {
   readBuiltinProviderConfigFile,
   readPersonalProviderConfigFile,
@@ -69,9 +70,16 @@ export function defaultResolveCatalog(launch: ProviderLaunch): ProviderCatalog {
   const builtinPath = resolveBuiltinConfig(launch).path;
   const builtinRaw = readBuiltinProviderConfigFile(builtinPath);
   const credentialsPath = defaultCredentialsFilePath(launch.env);
-  const store = readCredentialStore(
+  const storeDeps = createDefaultCredentialStoreDependencies(
+    launch.env,
+    installationForLaunch(launch),
+  );
+  // Preparing a transport reads the key before a catalog is asked for, so the key is on hand here.
+  // A catalog never waits on the OS keyring, which may be waiting for a person.
+  const store = readCredentialStoreWithOsKey(
     credentialsPath,
-    createDefaultCredentialStoreDependencies(launch.env),
+    storeDeps,
+    storeDeps.resolvedOsKey(credentialsPath) ?? null,
   );
   const entitled = detectEntitledCodingPlanFamilies(store);
   const builtinModels = resolveBuiltinModelCatalog(

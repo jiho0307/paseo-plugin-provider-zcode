@@ -1,10 +1,10 @@
 import type { ProviderInput } from "@getpaseo/plugin/server/provider";
 import { describe, expect, it } from "vitest";
-import { DEFAULT_ZCODE_COMMAND } from "./launch";
 import { createZCodeProvider } from "./provider";
 import {
   createFakeZCodeTransport,
   DEFAULT_SESSION_CONFIG,
+  desktopLaunch,
   flushMicrotasks,
   keepBuiltinConfigInPlace,
   openConfiguredSession,
@@ -177,7 +177,7 @@ describe("ZCode provider queue", () => {
       provider.connect({
         versions: [1],
         capabilities: ["prompt.message", "session.persistence"],
-        launch: { command: DEFAULT_ZCODE_COMMAND[0], args: [], env: {} },
+        launch: desktopLaunch(),
       });
     const open: Extract<ProviderInput, { type: "session.open" }> = {
       type: "session.open",

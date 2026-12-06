@@ -14,9 +14,11 @@ not be passed as it is.
 
 ## Decision
 
-- An explicit `ZCODE_BUILTIN_PROVIDER_CONFIG_FILE` wins. Otherwise, on the default installation,
-  the cache release for the installed Desktop version, platform, and endpoint is selected when it
-  is valid and newer than the bundled file.
+- An explicit `ZCODE_BUILTIN_PROVIDER_CONFIG_FILE` wins. Otherwise, when the entry that the
+  launch names belongs to a Desktop installation
+  ([12](0012-locate-the-installation-once-and-run-zcode-with-the-paseo-runtime.md)), the cache
+  release for the Desktop version of that installation, the platform, and the endpoint is
+  selected when it is valid and newer than the bundled file.
 - A selected cache release is copied to a temporary path per connection. The `app-server`, the
   account overlay, and the catalog read that copy, which is removed with the connection.
 - The launch names both the built-in and the personal config path. ZCode uses a given built-in

@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { createProjectTokenResolver } from "./project-token";
+import { createProjectTokenResolver, transportFailureCode } from "./project-token";
 
 describe("project-token", () => {
   it("exchanges an OAuth login token for a cached project access token", async () => {
@@ -7,7 +7,7 @@ describe("project-token", () => {
     let nowMs = 1_700_000_000_000;
 
     const resolver = createProjectTokenResolver({
-      readStore: () => ({
+      readStore: async () => ({
         "oauth:zai:access_token": "zai-login-jwt",
       }),
       now: () => nowMs,
@@ -69,5 +69,32 @@ describe("project-token", () => {
       "Bearer zai-login-jwt",
       "Bearer zai-login-jwt",
     ]);
+  });
+});
+
+describe("transportFailureCode", () => {
+  it.each<[string, unknown, string | undefined]>([
+    [
+      "a request that ran out of time",
+      new DOMException("The operation was aborted due to timeout", "TimeoutError"),
+      "project_token_timeout",
+    ],
+    [
+      "a request that was aborted",
+      Object.assign(new Error("This operation was aborted"), { name: "AbortError" }),
+      "project_token_timeout",
+    ],
+    [
+      "a connection that failed",
+      Object.assign(new TypeError("fetch failed"), {
+        cause: Object.assign(new Error("connect ECONNREFUSED 127.0.0.1:443"), {
+          code: "ECONNREFUSED",
+        }),
+      }),
+      "project_token_network_error",
+    ],
+    ["any other failure", new Error("redirect count exceeded"), undefined],
+  ])("names %s the way ZCode does", (_, error, code) => {
+    expect(transportFailureCode(error)).toBe(code);
   });
 });

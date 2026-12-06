@@ -13,7 +13,7 @@ keeps a session's background work and queued input running after its last subscr
 creates or resumes a ZCode conversation and subscribes to its frames. `session.close` unsubscribes
 and leaves the process running.
 
-Three consequences are relied upon elsewhere:
+Four consequences are relied upon elsewhere:
 
 - `session.launch_wrap` is not advertised. Paseo applies a wrapper when it starts a process for one
   session, which this shape never does.
@@ -21,6 +21,10 @@ Three consequences are relied upon elsewhere:
   does not release a runtime that still has unfinished work.
 - A transport-level failure ends every session of the connection at once, so the transport must not
   close for a reason that concerns a single line.
+- The channel leaves no error of the process unhandled, whether a command cannot start or a frame
+  reaches a child that is already gone. An unhandled one ends the plugin process, and with it every
+  session the daemon runs through the plugin. A command that cannot start closes the transport
+  with its error, as nothing else would end what waits on that process.
 
 ## Alternatives considered
 

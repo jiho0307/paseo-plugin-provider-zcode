@@ -33,14 +33,91 @@ The plugin uses the ZCode Desktop runtime and sign-in on the host that runs the 
 | -------------------------------------- | --------------- |
 | Paseo                                  | 0.19.0          |
 | ZCode CLI (bundled with ZCode Desktop) | 0.18.3          |
-| Node.js                                | 22.16.0         |
 
 > [!NOTE]
-> Verified on Arch Linux with Paseo 0.19.1 and AUR `zcode-bin` 4.1.2-1 (ZCode CLI 0.18.3).
-> The default launch path comes from that package. Other distributions, macOS, and Windows are untested.
+> Verified on Arch Linux with Paseo 0.19.1 and AUR `zcode-bin` 4.1.2-1 (ZCode CLI 0.18.3), including model sessions under the Paseo Desktop runtime. The official .deb, .rpm, and pacman packages for Linux x64 were installed in containers and found in `/opt/ZCode`. The [Install check](https://github.com/jiho0307/paseo-plugin-provider-zcode/actions/workflows/install-check.yml) workflow installs the official packages on GitHub runners, where the plugin also reads a key from the keyring of Windows and macOS. A sign-in by ZCode Desktop on Windows and macOS has not been tried through Paseo on a real machine yet.
+
+The plugin runs ZCode with the Node that runs the Paseo daemon, so Node.js does not need to be installed separately.
 
 If ZCode is missing from the provider list, run `paseo plugin ls` to check that the plugin is
 running on the target daemon. Also check that you are signed in to ZCode Desktop on that host.
+
+If you are signed in but no account model is listed, the plugin could not read the key that ZCode
+Desktop sealed the sign-in with. That key sits in the OS keyring, or in the private file
+`credential-secret` next to `credentials.json` when ZCode Desktop found no usable keyring at the
+first sign-in. `paseo plugin logs paseo-plugin-provider-zcode` names a keyring that could not be
+read, and a secret file or a launch that ZCode refuses. On macOS under Paseo Desktop the plugin
+reads the key with the `security` tool of the system
+instead, so macOS may ask whether that tool may use the keychain item "ZCode Credential
+Encryption". Choose **Always Allow** to stop the prompts. That allowance belongs to the `security`
+tool, so it also lets any other process of your user read the key by name. See the
+[known limitation](docs/known-limitations/macos-keychain-read-with-security-tool.md).
+
+### Where the plugin looks for ZCode
+
+ZCode Desktop is found without configuration when it is installed in a standard location.
+
+| Platform | Locations, in order                                                                                                          |
+| -------- | ---------------------------------------------------------------------------------------------------------------------------- |
+| macOS    | `/Applications/ZCode.app`, `~/Applications/ZCode.app`                                                                        |
+| Windows  | `%LOCALAPPDATA%\Programs\ZCode`, `%ProgramFiles%\ZCode`, then the install directory that the installer wrote to the registry |
+| Linux    | `/opt/ZCode` (official .deb, .rpm, and pacman packages), `/usr/share/zcode`, `/usr/lib/zcode` (AUR `zcode-bin`)              |
+
+The search happens once, when the plugin loads. After installing ZCode, run
+`paseo plugin reload paseo-plugin-provider-zcode`.
+
+### Another installation
+
+For anything outside those locations, such as an AppImage, the standalone CLI, or ZCode Preview,
+replace the command in `~/.paseo/config.json`. The setting replaces the whole command, so write
+every argument.
+
+```json
+{
+  "agents": {
+    "providers": {
+      "zcode": {
+        "command": ["node", "/path/to/ZCode/resources/glm/zcode.cjs", "app-server", "--stdio"]
+      }
+    }
+  }
+}
+```
+
+The plugin reads the bundled provider configuration, the Desktop version, and the keyring binding from the directory that holds the `glm` folder of that entry, so point the command at the `zcode.cjs` of a ZCode Desktop installation. A command that names no JavaScript file needs `ZCODE_BUILTIN_PROVIDER_CONFIG_FILE` in `env`.
+
+### Environment variables
+
+`agents.providers.zcode.env` is passed to the ZCode process. Use it to keep tests or a second account apart from your own ZCode data.
+
+```json
+{
+  "agents": {
+    "providers": {
+      "zcode": {
+        "env": { "ZCODE_DATA_BASE_DIR": "/path/to/isolated/data" }
+      }
+    }
+  }
+}
+```
+
+| Variable                              | Effect                                                                                                                                                                                                        |
+| ------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `ZCODE_DATA_BASE_DIR`                 | The directory that holds `.zcode`, instead of the home directory.                                                                                                                                             |
+| `ZCODE_BUILTIN_PROVIDER_CONFIG_FILE`  | The built-in provider configuration, instead of the one next to the entry.                                                                                                                                    |
+| `ZCODE_PERSONAL_PROVIDER_CONFIG_FILE` | The personal provider configuration, instead of `.zcode/v2/provider_config.json`.                                                                                                                             |
+| `ZCODE_CREDENTIAL_SECRET`             | The managed secret of ZCode, which seals `enc:v2:env:` entries. `enc:v1:` entries are opened with it, and then with the secret derived from the user and the home directory.                                  |
+| `ZCODE_CREDENTIAL_SECRET_FILE`        | A file that holds the managed secret, instead of `credential-secret` next to the credentials file. ZCode refuses the store when both variables are set, or when the file holds no secret of 32 to 4096 bytes. |
+
+With the CLI, `paseo daemon config set` reads a value as JSON first. It cannot address one
+provider, because each name under `agents.providers` is a dynamic key, so pass the object that
+holds it. That command replaces the object as a whole: read it first with
+`paseo daemon config get agents.providers` and keep the entries of your other providers.
+
+```bash
+paseo daemon config set agents.providers '{"zcode":{"command":["node","/path/to/zcode.cjs","app-server","--stdio"]}}'
+```
 
 ### Update and view logs
 
@@ -125,15 +202,26 @@ ZCode tool calls appear in the Paseo timeline as follows.
 
 ## Development
 
-The plugin launches `/usr/lib/zcode/glm/zcode.cjs app-server --stdio` by default and communicates
-over stdio, primarily using ZCode Protocol V4. It uses V3 `session/resume` to
+The plugin launches the `zcode.cjs` of the installed ZCode Desktop as `app-server --stdio` with the
+runtime of the daemon process and communicates over stdio, primarily using ZCode Protocol V4. It
+uses V3 `session/resume` to
 [restore MCP servers before subscribing](docs/decisions/0010-restore-mcp-before-v4-subscription.md)
 and V3 `session/compact` to [pass custom compaction instructions](docs/decisions/0011-forward-custom-compaction-instructions.md).
 On installation, Paseo runs `npm ci` on the daemon host to install runtime dependencies.
 
 The plugin runs unsandboxed with the daemon user's permissions. It uses read-only access to
-local ZCode credentials and settings to authenticate the `app-server` subprocess. Tokens stay on
-the daemon host.
+local ZCode credentials and settings to authenticate the `app-server` subprocess, and it
+[seals and opens](docs/decisions/0013-serve-the-credential-cipher-that-app-server-delegates-to-its-host.md)
+that subprocess's credential values with the key ZCode Desktop would use, which is the key of the
+OS keyring or the secret of the private file `credential-secret`
+([Record 16](docs/decisions/0016-take-the-key-of-enc-v2-env-values-from-the-managed-secret-of-zcode.md)).
+A store that ZCode refuses is refused as well, and the plugin log names the reason. It writes
+neither the keyring, nor that file, nor the credential files. Tokens stay on the daemon
+host. The OS keyring is
+asked asynchronously, and what it answered is remembered for the process
+([Record 14](docs/decisions/0014-ask-the-os-keyring-asynchronously-and-remember-its-key.md)). On
+macOS under Paseo Desktop the key comes from the `security` tool
+([Record 15](docs/decisions/0015-read-the-macos-keychain-with-the-security-tool-when-the-binding-cannot-be-loaded.md)).
 
 Clone and install the plugin from the local checkout.
 
