@@ -98,10 +98,10 @@ AppImage, 독립 CLI, ZCode Preview처럼 위 위치에 없는 설치본은 `~/.
 | `ZCODE_CREDENTIAL_SECRET`             | `enc:v2:env:` 항목을 봉인하는 ZCode의 관리 비밀입니다. `enc:v1:` 항목도 이 비밀로 먼저 열고, 이어서 사용자와 홈 디렉터리에서 만든 값으로 엽니다.                                                                              |
 | `ZCODE_CREDENTIAL_SECRET_FILE`        | 관리 비밀이 든 파일입니다. 자격 증명 파일 옆의 `credential-secret` 대신 이 파일을 읽습니다. 두 변수를 모두 설정했거나 이 파일에 32바이트에서 4096바이트 사이의 비밀이 들어 있지 않으면 ZCode는 자격 증명 저장소를 거부합니다. |
 
-CLI에서 `paseo daemon config set`은 값을 먼저 JSON으로 읽으므로 명령은 JSON 배열로 넘깁니다.
+CLI에서 `paseo daemon config set`은 값을 먼저 JSON으로 읽습니다. 다만 `agents.providers` 아래의 각 프로바이더 이름은 동적 키라서 이 명령으로 프로바이더 하나를 지정할 수 없으므로, 그 프로바이더를 담는 객체를 넘기세요. 이 명령은 객체를 통째로 바꾸므로 먼저 `paseo daemon config get agents.providers`로 읽은 뒤 다른 프로바이더의 항목을 그대로 남기세요.
 
 ```bash
-paseo daemon config set agents.providers.zcode.command '["node", "/path/to/zcode.cjs", "app-server", "--stdio"]'
+paseo daemon config set agents.providers '{"zcode":{"command":["node","/path/to/zcode.cjs","app-server","--stdio"]}}'
 ```
 
 ### 업데이트와 로그 확인

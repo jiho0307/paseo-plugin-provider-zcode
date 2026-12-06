@@ -110,10 +110,13 @@ The plugin reads the bundled provider configuration, the Desktop version, and th
 | `ZCODE_CREDENTIAL_SECRET`             | The managed secret of ZCode, which seals `enc:v2:env:` entries. `enc:v1:` entries are opened with it, and then with the secret derived from the user and the home directory.                                  |
 | `ZCODE_CREDENTIAL_SECRET_FILE`        | A file that holds the managed secret, instead of `credential-secret` next to the credentials file. ZCode refuses the store when both variables are set, or when the file holds no secret of 32 to 4096 bytes. |
 
-With the CLI, `paseo daemon config set` reads a value as JSON first, so pass the command as a JSON array.
+With the CLI, `paseo daemon config set` reads a value as JSON first. It cannot address one
+provider, because each name under `agents.providers` is a dynamic key, so pass the object that
+holds it. That command replaces the object as a whole: read it first with
+`paseo daemon config get agents.providers` and keep the entries of your other providers.
 
 ```bash
-paseo daemon config set agents.providers.zcode.command '["node", "/path/to/zcode.cjs", "app-server", "--stdio"]'
+paseo daemon config set agents.providers '{"zcode":{"command":["node","/path/to/zcode.cjs","app-server","--stdio"]}}'
 ```
 
 ### Update and view logs
