@@ -18,7 +18,8 @@ fails for installed executables. ZCode Desktop ships one layout everywhere: `glm
   ZCode path is derived from the directory two levels above it.
 - The registration looks for that entry in the fixed locations of the platform, then in the
   Windows registry for a directory chosen in the installer, and registers
-  `[process.execPath, entry, "app-server", "--stdio"]`. It never looks again.
+  `[process.execPath, entry, "app-server", "--stdio"]`. It never looks again. The registry is read
+  from a file that `reg.exe` exports, which is Unicode in every system locale.
 - A plugin process that is Electron adds `ELECTRON_RUN_AS_NODE=1` for `app-server`.
 - A launch that names no JavaScript entry fails with a message that names
   `ZCODE_BUILTIN_PROVIDER_CONFIG_FILE`. Presence, not `X_OK`, decides that an entry exists.
@@ -30,8 +31,9 @@ fails for installed executables. ZCode Desktop ships one layout everywhere: `glm
 - The `resolveCommand` hook of Paseo PR #8281: unmerged, and nothing here waits for it.
 - A system `node` found on `PATH`: the environment of the daemon need not have one, and the
   plugin must not merge its own environment into the launch.
-- `reg.exe` output decoded as UTF-8: the tool writes the system code page, which corrupts a
-  non-ASCII install directory.
+- `reg.exe query` output decoded in a code page: the tool names none for what it writes to a
+  pipe, and one that is guessed wrong corrupts a non-ASCII install directory. `reg export` writes
+  UTF-16LE with a byte order mark instead.
 
 ## Revisit when
 

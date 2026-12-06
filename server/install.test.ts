@@ -5,12 +5,11 @@ import {
   installationFromEntry,
   installationForLaunch,
   installationFromLaunch,
+  installLocationFromRegFile,
   searchZCodeInstallation,
   type WindowsRegistryRoot,
   type ZCodeInstallSources,
 } from "./install";
-
-const registryKey = "Software\\268ce9e6-a30b-5890-ad18-d4b3ebba5377";
 
 function sources(
   overrides: Partial<ZCodeInstallSources> = {},
@@ -147,6 +146,41 @@ describe("entryFromArgs", () => {
   });
 });
 
+describe("installLocationFromRegFile", () => {
+  // reg.exe writes an exported file as UTF-16LE with a byte order mark.
+  function regFile(text: string): Buffer {
+    return Buffer.concat([Buffer.from([0xff, 0xfe]), Buffer.from(text, "utf16le")]);
+  }
+  const exported =
+    "Windows Registry Editor Version 5.00\r\n\r\n" +
+    "[HKEY_CURRENT_USER\\Software\\268ce9e6-a30b-5890-ad18-d4b3ebba5377]\r\n" +
+    '"KeepShortcuts"="yes"\r\n' +
+    '"InstallLocation"="C:\\\\ZCode 설정"\r\n' +
+    '"ShortcutName"="ZCode.lnk"\r\n';
+
+  it("reads the install directory of the file, in any system locale", () => {
+    expect(installLocationFromRegFile(regFile(exported))).toBe("C:\\ZCode 설정");
+  });
+
+  it("returns undefined when the file names no install directory", () => {
+    expect(
+      installLocationFromRegFile(
+        regFile("Windows Registry Editor Version 5.00\r\n\r\n[HKEY_CURRENT_USER\\Software]"),
+      ),
+    ).toBeUndefined();
+  });
+
+  it("returns undefined for a file that is not one reg.exe writes as Unicode", () => {
+    // Windows 2000 wrote the REGEDIT4 format in the ANSI code page.
+    expect(
+      installLocationFromRegFile(
+        Buffer.from('REGEDIT4\r\n"InstallLocation"="C:\\\\ZCode"\r\n', "latin1"),
+      ),
+    ).toBeUndefined();
+    expect(installLocationFromRegFile(Buffer.alloc(0))).toBeUndefined();
+  });
+});
+
 describe("searchZCodeInstallation", () => {
   const linuxCandidates = [
     "/opt/ZCode/resources/glm/zcode.cjs",
@@ -231,17 +265,6 @@ describe("searchZCodeInstallation", () => {
     return sources({ platform: "win32", env: windowsEnv, readInstallLocation }, existing);
   }
 
-  function regOutput(location: string | Buffer): Buffer {
-    return Buffer.concat([
-      Buffer.from(
-        `\r\nHKEY_CURRENT_USER\\${registryKey}\r\n    InstallLocation    REG_SZ    `,
-        "latin1",
-      ),
-      typeof location === "string" ? Buffer.from(location, "latin1") : location,
-      Buffer.from("\r\n\r\n", "latin1"),
-    ]);
-  }
-
   it("reads the fixed Windows locations from the environment without touching the registry", () => {
     const reads: WindowsRegistryRoot[] = [];
     const search = searchZCodeInstallation(
@@ -277,7 +300,7 @@ describe("searchZCodeInstallation", () => {
       windowsSources(
         (root) => {
           reads.push(root);
-          return root === "HKCU" ? regOutput("D:\\Apps\\ZCode") : undefined;
+          return root === "HKCU" ? "D:\\Apps\\ZCode" : undefined;
         },
         [custom],
       ),
@@ -293,41 +316,26 @@ describe("searchZCodeInstallation", () => {
     expect(reads).toEqual(["HKCU"]);
   });
 
-  it("decodes a Korean install directory written in the system code page", () => {
-    const reads: WindowsRegistryRoot[] = [];
-    // `C:\Users\사용자\AppData\Local\Programs\ZCode` encoded in CP949.
-    const cp949 = Buffer.from(
-      "433a5c55736572735cbbe7bfebc0da5c417070446174615c4c6f63616c5c50726f6772616d735c5a436f6465",
-      "hex",
-    );
-    const korean = "C:\\Users\\사용자\\AppData\\Local\\Programs\\ZCode\\resources\\glm\\zcode.cjs";
-    const search = searchZCodeInstallation(
-      windowsSources(
-        (root) => {
-          reads.push(root);
-          return root === "HKLM" ? regOutput(cp949) : undefined;
-        },
-        [korean],
-      ),
-    );
-    expect(search.installation?.entry).toBe(korean);
-    expect(search.candidates).toEqual([perUser, perMachine, korean]);
-    expect(reads).toEqual(["HKCU", "HKLM"]);
-  });
-
   it("falls back to the per-machine registry key when the per-user key is absent", () => {
+    // A directory that the system code page of an English Windows cannot write at all.
+    const korean = "C:\\Users\\사용자\\AppData\\Local\\Programs\\ZCode";
     const search = searchZCodeInstallation(
       windowsSources(
-        (root) => (root === "HKLM" ? regOutput("E:\\Tools\\ZCode") : undefined),
-        ["E:\\Tools\\ZCode\\resources\\glm\\zcode.cjs"],
+        (root) => (root === "HKLM" ? korean : undefined),
+        [`${korean}\\resources\\glm\\zcode.cjs`],
       ),
     );
-    expect(search.installation?.root).toBe("E:\\Tools\\ZCode\\resources");
+    expect(search.installation?.entry).toBe(`${korean}\\resources\\glm\\zcode.cjs`);
+    expect(search.candidates).toEqual([
+      perUser,
+      perMachine,
+      `${korean}\\resources\\glm\\zcode.cjs`,
+    ]);
   });
 
   it("records a registry directory as a candidate even when its entry is missing", () => {
     const search = searchZCodeInstallation(
-      windowsSources((root) => (root === "HKCU" ? regOutput("D:\\Removed\\ZCode") : undefined)),
+      windowsSources((root) => (root === "HKCU" ? "D:\\Removed\\ZCode" : undefined)),
     );
     expect(search.installation).toBeUndefined();
     expect(search.candidates).toEqual([
@@ -338,9 +346,7 @@ describe("searchZCodeInstallation", () => {
   });
 
   it("does not list a registry directory twice when it matches a fixed location", () => {
-    const search = searchZCodeInstallation(
-      windowsSources(() => regOutput("C:\\Program Files\\ZCode")),
-    );
+    const search = searchZCodeInstallation(windowsSources(() => "C:\\Program Files\\ZCode"));
     expect(search.installation).toBeUndefined();
     expect(search.candidates).toEqual([perUser, perMachine]);
   });

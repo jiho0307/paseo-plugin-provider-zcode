@@ -1,7 +1,7 @@
 import { execFileSync } from "node:child_process";
-import { existsSync } from "node:fs";
-import { homedir } from "node:os";
-import { posix, win32 } from "node:path";
+import { existsSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { homedir, tmpdir } from "node:os";
+import { join, posix, win32 } from "node:path";
 import type { ProviderLaunch } from "@getpaseo/plugin/server/provider";
 
 const ENTRY_PATTERN = /\.(?:cjs|mjs|js)$/u;
@@ -18,10 +18,11 @@ export type WindowsRegistryRoot = "HKCU" | "HKLM";
 // `InstallLocation` there, so the key survives an upgrade and filters out ZCode Preview by itself.
 const WINDOWS_INSTALL_KEY = "Software\\268ce9e6-a30b-5890-ad18-d4b3ebba5377";
 const WINDOWS_REGISTRY_ROOTS: readonly WindowsRegistryRoot[] = ["HKCU", "HKLM"];
-const REG_QUERY_TIMEOUT_MS = 5_000;
-const REG_VALUE_PATTERN = /^\s*InstallLocation\s+REG_SZ\s+(.*?)\s*$/u;
-// reg.exe writes the ANSI code page of the system locale, not UTF-8.
-const REG_OUTPUT_LABELS = ["utf-8", "windows-949", "gbk", "shift_jis", "big5", "windows-1252"];
+const REG_EXPORT_TIMEOUT_MS = 5_000;
+// reg.exe writes a file it exports as UTF-16LE with a byte order mark, in every system locale.
+const REG_FILE_BOM = Buffer.from([0xff, 0xfe]);
+// The file writes a backslash of a path twice.
+const REG_FILE_LOCATION_PATTERN = /^"InstallLocation"="((?:\\\\|[^"\\\r\n])*)"\r?$/mu;
 
 export interface ZCodeInstallation {
   /** The directory that holds `glm`, `config`, `app.asar`, and `app.asar.unpacked`. */
@@ -37,8 +38,11 @@ export interface ZCodeInstallSources {
   env: Readonly<Record<string, string | undefined>>;
   homedir: string;
   exists(path: string): boolean;
-  /** The raw `reg.exe query` bytes for `InstallLocation`, or undefined when they cannot be read. */
-  readInstallLocation(root: WindowsRegistryRoot): Buffer | undefined;
+  /**
+   * The directory that the registry of `root` names, or undefined when the key or the value is
+   * absent or cannot be read.
+   */
+  readInstallLocation(root: WindowsRegistryRoot): string | undefined;
 }
 
 export interface ZCodeInstallSearch {
@@ -99,34 +103,23 @@ export function installationFromLaunch(
 }
 
 /**
- * Every directory that `reg.exe` reported, once per distinct decoding. A label is used only when
- * it accepts all the bytes, so a directory in the system code page yields one real candidate
- * next to a few unreadable ones, and existence picks the real one.
+ * The install directory of a file that `reg export` wrote, or undefined when the file is not one
+ * or names none. reg.exe names no code page for what it writes to a pipe, so the value is taken
+ * from a file it exports, which is Unicode in every system locale.
  */
-function installLocationsFromRegOutput(output: Buffer): string[] {
-  const locations = new Set<string>();
-  for (const label of REG_OUTPUT_LABELS) {
-    let text: string;
-    try {
-      text = new TextDecoder(label, { fatal: true }).decode(output);
-    } catch {
-      continue;
-    }
-    for (const line of text.split("\n")) {
-      const location = REG_VALUE_PATTERN.exec(line)?.[1];
-      if (location) {
-        locations.add(location);
-        break;
-      }
-    }
+export function installLocationFromRegFile(file: Buffer): string | undefined {
+  if (!file.subarray(0, 2).equals(REG_FILE_BOM)) {
+    return undefined;
   }
-  return [...locations];
+  const location = REG_FILE_LOCATION_PATTERN.exec(file.subarray(2).toString("utf16le"))?.[1];
+  return location?.replace(/\\\\/gu, "\\");
 }
 
 export function searchZCodeInstallation(sources: ZCodeInstallSources): ZCodeInstallSearch {
   const candidates: string[] = [];
   const seen = new Set<string>();
-  const check = (candidate: string): ZCodeInstallation | undefined => {
+
+  function check(candidate: string): ZCodeInstallation | undefined {
     const key = candidate.toLowerCase();
     if (!seen.has(key)) {
       seen.add(key);
@@ -135,7 +128,7 @@ export function searchZCodeInstallation(sources: ZCodeInstallSources): ZCodeInst
     return sources.exists(candidate)
       ? installationFromEntry(candidate, sources.platform)
       : undefined;
-  };
+  }
 
   for (const candidate of entryCandidates(sources)) {
     const installation = check(candidate);
@@ -145,12 +138,10 @@ export function searchZCodeInstallation(sources: ZCodeInstallSources): ZCodeInst
 
   // The registry matters only for a directory chosen in the installer, which the fixed paths miss.
   for (const root of WINDOWS_REGISTRY_ROOTS) {
-    const output = sources.readInstallLocation(root);
-    if (!output) continue;
-    for (const location of installLocationsFromRegOutput(output)) {
-      const installation = check(win32.join(location, "resources", "glm", "zcode.cjs"));
-      if (installation) return { installation, candidates };
-    }
+    const location = sources.readInstallLocation(root);
+    if (!location) continue;
+    const installation = check(win32.join(location, "resources", "glm", "zcode.cjs"));
+    if (installation) return { installation, candidates };
   }
   return { installation: undefined, candidates };
 }
@@ -187,15 +178,22 @@ export function installationForLaunch(
   );
 }
 
-function readLocalInstallLocation(root: WindowsRegistryRoot): Buffer | undefined {
+function readLocalInstallLocation(root: WindowsRegistryRoot): string | undefined {
+  let directory: string | undefined;
   try {
-    return execFileSync(
-      "reg.exe",
-      ["query", `${root}\\${WINDOWS_INSTALL_KEY}`, "/v", "InstallLocation"],
-      { encoding: "buffer", timeout: REG_QUERY_TIMEOUT_MS, windowsHide: true },
-    );
+    directory = mkdtempSync(join(tmpdir(), "paseo-zcode-registry-"));
+    const file = join(directory, "install-location.reg");
+    execFileSync("reg.exe", ["export", `${root}\\${WINDOWS_INSTALL_KEY}`, file, "/y"], {
+      timeout: REG_EXPORT_TIMEOUT_MS,
+      windowsHide: true,
+    });
+    return installLocationFromRegFile(readFileSync(file));
   } catch {
-    // reg.exe exits with code 1 when the key or the value is absent.
+    // reg.exe exits with code 1 when the key is absent. Nothing found leaves the fixed locations.
     return undefined;
+  } finally {
+    if (directory !== undefined) {
+      rmSync(directory, { recursive: true, force: true });
+    }
   }
 }
