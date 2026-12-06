@@ -13,8 +13,10 @@ again. Choose **Always Allow** to stop the prompts.
 That allowance belongs to the `security` tool and not to Paseo, so it also lets any other process
 running as your user read the key by name.
 
-This path has unit tests and has not run on a Mac. Signing in through the OS keyring on Windows
-has not been tried on a real machine either. A daemon that `paseo start` runs from a terminal is
-not a hardened app and is expected to load the module instead.
+On the macOS runners of GitHub Actions the `security` tool stored a key and the plugin read it,
+with no prompt. A prompt, and a session that has no window server in which to show one, have not
+been tried on a Mac. Signing in through the OS keyring on Windows has not been tried on a real
+machine either. A daemon that `paseo start` runs from a terminal is not a hardened app and is
+expected to load the module instead.
 
 Revisit when this has been tried on a Mac, or Paseo Desktop turns library validation off.
