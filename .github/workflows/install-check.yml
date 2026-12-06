@@ -51,6 +51,13 @@ jobs:
             manifest-platform: windows-aarch64
             installer-arguments: /S /currentuser
             install-directory: C:\ZCode Custom
+          # Characters outside ASCII in the directory name. A registry read that guesses a code
+          # page can corrupt them, so only the file reg.exe exports holds the name exactly.
+          - name: windows-x64 directory beyond the code page
+            os: windows-2025
+            manifest-platform: windows-x86_64
+            installer-arguments: /S /currentuser
+            install-directory: C:\ZCode 설정
           - name: macos-arm64 zip and dmg
             os: macos-26
             manifest-platform: darwin-aarch64
