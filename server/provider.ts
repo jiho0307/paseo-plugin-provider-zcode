@@ -106,8 +106,11 @@ export function createZCodeProvider(deps: ZCodeProviderDependencies = {}): Provi
     "--stdio",
   ];
   // Paseo strips ELECTRON_RUN_AS_NODE from every launch, and Electron runs a script only with it.
-  const withRuntime = (launch: ProviderLaunch): ProviderLaunch =>
-    runtime.electron ? { ...launch, env: { ...launch.env, ELECTRON_RUN_AS_NODE: "1" } } : launch;
+  function withRuntime(launch: ProviderLaunch): ProviderLaunch {
+    return runtime.electron
+      ? { ...launch, env: { ...launch.env, ELECTRON_RUN_AS_NODE: "1" } }
+      : launch;
+  }
 
   const selectBuiltinConfig = deps.selectBuiltinConfig ?? resolveBuiltinConfig;
   const pin = deps.pinBuiltinConfig ?? pinBuiltinConfig;

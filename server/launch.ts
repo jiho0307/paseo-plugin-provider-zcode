@@ -91,7 +91,9 @@ export async function defaultPrepareTransport(
     fetchJson: createDefaultFetchJson(),
   });
 
-  const warn = (message: string) => console.warn(`[zcode] ${message}`);
+  function warn(message: string): void {
+    console.warn(`[zcode] ${message}`);
+  }
   const credentialCipher = createCredentialCipher(credentialsPath, storeDeps, warn);
   attachHostReverseRpcResponders(transport, {
     resolveAccountAuth: async (providerId) =>
