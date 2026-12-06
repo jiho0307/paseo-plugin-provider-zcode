@@ -37,46 +37,21 @@ describe("ZCode process channel", () => {
     expect(exits).toEqual([]);
   });
 
-  it("raises no unhandled error for a frame written to a child that closed its input", async () => {
-    // The exit of a child is reported a moment after the child is gone. A frame written in that
-    // moment fails to reach it, and the failure comes back as an error of the input stream.
+  it("raises no unhandled error for a frame written to a child that already exited", async () => {
+    // The exit of a child is reported a moment after the child is gone, and a frame written in
+    // that moment fails with EPIPE on the input of the child. The loop is held still until the
+    // child is gone, so that the write lands in that moment.
     const channel = spawnZCodeProcessChannel(
-      {
-        command: process.execPath,
-        args: [
-          "-e",
-          [
-            // The child keeps running after it closed its input, wherever that fails its reads.
-            "process.stdin.on('error', () => {});",
-            "require('node:fs').closeSync(0);",
-            "process.stdout.write('input closed\\n');",
-            "setInterval(() => {}, 1000);",
-          ].join(" "),
-        ],
-        env,
-      },
+      { command: process.execPath, args: ["-e", "process.exit(0)"], env },
       { gracefulCloseMs: 100 },
     );
-    await new Promise<void>((resolve) => {
-      const off = channel.onStdout((chunk) => {
-        if (chunk.toString("utf8").includes("input closed\n")) {
-          off();
-          resolve();
-        }
-      });
+    const exit = new Promise<[number | null, NodeJS.Signals | null]>((resolve) => {
+      channel.onExit((code, signal) => resolve([code, signal]));
     });
+    // A child that only exits is gone long before this hold ends, on the slowest runner as well.
+    Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 2_000);
 
-    // How a runner ends a process differs by platform, so what is counted here is its report.
-    let exitReports = 0;
-    const exited = new Promise<void>((resolve) => {
-      channel.onExit(() => {
-        exitReports += 1;
-        resolve();
-      });
-    });
     channel.writeStdin(`${JSON.stringify({ id: 1, method: "probe" })}\n`);
-    await channel.terminate();
-    await exited;
-    expect(exitReports).toBe(1);
+    expect(await exit).toEqual([0, null]);
   });
 });
