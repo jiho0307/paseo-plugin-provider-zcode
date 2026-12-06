@@ -125,7 +125,10 @@ describe("createZCodeProvider", () => {
       }),
     ).resolves.toEqual({
       available: false,
-      diagnostic: `Cannot read ZCode built-in provider configuration: ${configPath}`,
+      diagnostic:
+        `Cannot read ZCode built-in provider configuration: ${configPath}. ` +
+        "Set ZCODE_BUILTIN_PROVIDER_CONFIG_FILE in agents.providers.zcode.env to the " +
+        "zcode-builtin.json of a ZCode Desktop installation.",
     });
   });
 

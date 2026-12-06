@@ -166,7 +166,10 @@ export function createZCodeProvider(deps: ZCodeProviderDependencies = {}): Provi
       } catch {
         return {
           available: false,
-          diagnostic: `Cannot read ZCode built-in provider configuration: ${config.path}`,
+          diagnostic:
+            `Cannot read ZCode built-in provider configuration: ${config.path}. ` +
+            "Set ZCODE_BUILTIN_PROVIDER_CONFIG_FILE in agents.providers.zcode.env to the " +
+            "zcode-builtin.json of a ZCode Desktop installation.",
         };
       }
       return entry === undefined
