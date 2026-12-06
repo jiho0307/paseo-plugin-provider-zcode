@@ -1,8 +1,15 @@
 import { z } from "zod";
-import type { ZCodeTransport } from "../transport/stdio";
+import type { ZCodeServerRequest } from "../transport/protocol";
+import { ZCodeTransportClosedError, type ZCodeTransport } from "../transport/stdio";
 import { familyForProviderId, type AccountProviderAuth, type CodingPlanFamily } from "./account";
 import type { CredentialCipherResult } from "./credential-store";
-import type { ProjectTokenMaterial, ProjectTokenResolveOptions } from "./project-token";
+import {
+  isProjectTokenTransportFailureCode,
+  ProjectTokenError,
+  type ProjectTokenMaterial,
+  type ProjectTokenResolveOptions,
+  type ProjectTokenTransportCode,
+} from "./project-token";
 
 const runtimeHeadersParamsSchema = z.object({
   providerId: z.string().optional(),
@@ -60,15 +67,58 @@ export interface HostReverseRpcResponderOptions {
   warn?: (message: string) => void;
 }
 
+// The error ZCode's host answers a project token exchange that brought no HTTP response with. Its
+// agent retries that error within the budget it keeps for network failures, and ends the turn on
+// any answer that applies no headers.
+const PROJECT_TOKEN_NETWORK_ERROR = -32033;
+
 type RuntimeHeadersAnswer =
   | { headersApplied: false; errorMessage: string }
   | {
       headersApplied: true;
       requestAuth: { apiKey: string; apiKeyId?: string; accountScope?: string };
-    };
+    }
+  | { transportFailure: ProjectTokenTransportCode };
+
+function writeAnswer(
+  transport: ZCodeTransport,
+  id: ZCodeServerRequest["id"],
+  answer: RuntimeHeadersAnswer,
+): void {
+  if ("transportFailure" in answer) {
+    transport.respondError(id, PROJECT_TOKEN_NETWORK_ERROR, answer.transportFailure);
+    return;
+  }
+  transport.respond(id, answer);
+}
 
 function failureMessage(error: unknown, fallback: string): string {
   return error instanceof Error ? error.message : fallback;
+}
+
+/** What the agent of ZCode should do about a project token exchange that failed. */
+function tokenFailureAnswer(error: unknown): RuntimeHeadersAnswer {
+  if (error instanceof ProjectTokenError && isProjectTokenTransportFailureCode(error.code)) {
+    return { transportFailure: error.code };
+  }
+  return {
+    headersApplied: false,
+    errorMessage: failureMessage(error, "Failed to resolve ZCode runtime auth"),
+  };
+}
+
+/**
+ * Writes an answer that was waited for. The OS keyring can hold one until a person answers a
+ * prompt, and a session may close the transport in the meantime. Nobody reads an answer then, so
+ * writing it throws, and the rejection that leaves behind ends the plugin process, with every
+ * session the daemon runs through it. Any other failure is still a fault to report.
+ */
+function answerLate(transport: ZCodeTransport, write: () => void): void {
+  try {
+    write();
+  } catch (error) {
+    if (!(error instanceof ZCodeTransportClosedError)) throw error;
+  }
 }
 
 export function attachHostReverseRpcResponders(
@@ -135,10 +185,7 @@ export function attachHostReverseRpcResponders(
                   accountScope: material.accountScope,
                 },
               }),
-              (error: unknown): RuntimeHeadersAnswer => ({
-                headersApplied: false,
-                errorMessage: failureMessage(error, "Failed to resolve ZCode runtime auth"),
-              }),
+              tokenFailureAnswer,
             );
           },
           (error: unknown): RuntimeHeadersAnswer => ({
@@ -146,7 +193,7 @@ export function attachHostReverseRpcResponders(
             errorMessage: failureMessage(error, "Failed to read the ZCode credential store"),
           }),
         )
-        .then((answer) => transport.respond(request.id, answer));
+        .then((answer) => answerLate(transport, () => writeAnswer(transport, request.id, answer)));
       return;
     }
 
@@ -161,8 +208,14 @@ export function attachHostReverseRpcResponders(
       // A cipher that fails is answered with an error too, which app-server reports as an
       // unavailable store and never as a corrupt value.
       void options.runCredentialCipher(parsed.data).then(
-        (result) => transport.respond(request.id, { requestId: parsed.data.requestId, result }),
-        () => transport.respondError(request.id, -32603, "Credential cipher is unavailable"),
+        (result) =>
+          answerLate(transport, () =>
+            transport.respond(request.id, { requestId: parsed.data.requestId, result }),
+          ),
+        () =>
+          answerLate(transport, () =>
+            transport.respondError(request.id, -32603, "Credential cipher is unavailable"),
+          ),
       );
       return;
     }

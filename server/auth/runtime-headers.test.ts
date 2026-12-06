@@ -1,21 +1,42 @@
 import { describe, expect, it } from "vitest";
 import type { AccountProviderAuth } from "./account";
+import type { CredentialCipherResult } from "./credential-store";
+import type { ProjectTokenMaterial } from "./project-token";
+import { ProjectTokenError } from "./project-token";
 import {
   attachHostReverseRpcResponders,
   type HostReverseRpcResponderOptions,
 } from "./runtime-headers";
 import type { ZCodeNotification, ZCodeRequestId, ZCodeServerRequest } from "../transport/protocol";
-import type { ZCodeTransport } from "../transport/stdio";
+import { ZCodeTransportClosedError, type ZCodeTransport } from "../transport/stdio";
 
 /** Lets every answer that is pending settle before the test looks at what was sent. */
 function flush(): Promise<void> {
   return new Promise<void>((resolve) => setImmediate(resolve));
 }
 
+interface Deferred<T> {
+  readonly promise: Promise<T>;
+  settle(value: T): void;
+  fail(error: Error): void;
+}
+
+/** A promise the test settles or fails by hand, the way a person answers a keychain prompt. */
+function deferred<T>(): Deferred<T> {
+  let settle: (value: T) => void = () => {};
+  let fail: (error: Error) => void = () => {};
+  const promise = new Promise<T>((resolvePromise, rejectPromise) => {
+    settle = resolvePromise;
+    fail = rejectPromise;
+  });
+  return { promise, settle: (value) => settle(value), fail: (error) => fail(error) };
+}
+
 function createFakeTransport() {
   const responses: Array<{ id: ZCodeRequestId; result: unknown }> = [];
   const errors: Array<{ id: ZCodeRequestId; code: number; message: string }> = [];
   const serverRequestListeners: Array<(req: ZCodeServerRequest) => void> = [];
+  let closed = false;
 
   const transport: ZCodeTransport = {
     async request() {
@@ -23,9 +44,12 @@ function createFakeTransport() {
     },
     notify() {},
     respond(id, result) {
+      // The real transport throws once it closed, because nobody is left to read an answer.
+      if (closed) throw new ZCodeTransportClosedError();
       responses.push({ id, result });
     },
     respondError(id, code, message) {
+      if (closed) throw new ZCodeTransportClosedError();
       errors.push({ id, code, message });
     },
     onNotification(_listener: (notification: ZCodeNotification) => void) {
@@ -46,7 +70,9 @@ function createFakeTransport() {
     onClose() {
       return () => {};
     },
-    async close() {},
+    async close() {
+      closed = true;
+    },
   };
 
   function emitServerRequest(request: ZCodeServerRequest): void {
@@ -256,6 +282,58 @@ describe("runtime-headers", () => {
     ]);
   });
 
+  it("answers a project token exchange that brought no HTTP response with the code the agent of ZCode retries", async () => {
+    const { transport, responses, errors, emitServerRequest } = createFakeTransport();
+    attachHostReverseRpcResponders(transport, {
+      resolveAccountAuth: async () => ({ type: "oauth", family: "zai" }),
+      resolveProjectToken: async () => {
+        throw new ProjectTokenError("project_token_network_error", "project_token_network_error");
+      },
+    });
+
+    emitServerRequest({
+      id: 50,
+      method: "interaction/requestProviderRuntimeHeaders",
+      params: { providerId: "account:zai-individual-coding-plan" },
+    });
+    await flush();
+
+    // Any other answer makes the agent end the turn, as it retries only this code.
+    expect(responses).toEqual([]);
+    expect(errors).toEqual([{ id: 50, code: -32033, message: "project_token_network_error" }]);
+  });
+
+  it("answers any other failure of a project token exchange with no headers applied", async () => {
+    const { transport, responses, errors, emitServerRequest } = createFakeTransport();
+    attachHostReverseRpcResponders(transport, {
+      resolveAccountAuth: async () => ({ type: "oauth", family: "zai" }),
+      resolveProjectToken: async () => {
+        throw new ProjectTokenError(
+          "project_token_http_error",
+          "ZCode token exchange failed with HTTP 403",
+        );
+      },
+    });
+
+    emitServerRequest({
+      id: 51,
+      method: "interaction/requestProviderRuntimeHeaders",
+      params: { providerId: "account:zai-individual-coding-plan" },
+    });
+    await flush();
+
+    expect(responses).toEqual([
+      {
+        id: 51,
+        result: {
+          headersApplied: false,
+          errorMessage: "ZCode token exchange failed with HTTP 403",
+        },
+      },
+    ]);
+    expect(errors).toEqual([]);
+  });
+
   it("applies no headers and names the reason when the credential store cannot be read", async () => {
     const { transport, responses, errors, emitServerRequest } = createFakeTransport();
     attachHostReverseRpcResponders(transport, {
@@ -459,6 +537,95 @@ describe("credential cipher requests", () => {
 
     expect(responses).toEqual([]);
     expect(errors).toEqual([{ id: 1, code: -32603, message: "Credential cipher is unavailable" }]);
+  });
+
+  // The OS keyring may hold an answer until a person answers a prompt. A session that closes in
+  // the meantime closes the transport, and an answer written to it throws.
+  describe("a transport that closed while an answer was pending", () => {
+    const headersRequest = (id: number): ZCodeServerRequest => ({
+      id,
+      method: "interaction/requestProviderRuntimeHeaders",
+      params: { providerId: "account:zai-individual-coding-plan" },
+    });
+    const unexpectedToken = async (): Promise<ProjectTokenMaterial> => {
+      throw new Error("Unexpected project token request");
+    };
+
+    it("gets no runtime headers after the credential store answered", async () => {
+      const { transport, responses, errors, emitServerRequest } = createFakeTransport();
+      const store = deferred<AccountProviderAuth | null>();
+      attachHostReverseRpcResponders(transport, {
+        resolveAccountAuth: () => store.promise,
+        resolveProjectToken: unexpectedToken,
+      });
+
+      emitServerRequest(headersRequest(40));
+      await transport.close();
+      store.settle({ type: "api-key", apiKey: "sk-manual" });
+      await flush();
+
+      expect(responses).toEqual([]);
+      expect(errors).toEqual([]);
+    });
+
+    it("gets no answer to a credential store that failed after it closed", async () => {
+      const { transport, responses, errors, emitServerRequest } = createFakeTransport();
+      const store = deferred<AccountProviderAuth | null>();
+      attachHostReverseRpcResponders(transport, {
+        resolveAccountAuth: () => store.promise,
+        resolveProjectToken: unexpectedToken,
+      });
+
+      emitServerRequest(headersRequest(41));
+      await transport.close();
+      store.fail(new Error("The user canceled the keychain prompt"));
+      await flush();
+
+      expect(responses).toEqual([]);
+      expect(errors).toEqual([]);
+    });
+
+    it("gets no project token that arrived after it closed", async () => {
+      const { transport, responses, errors, emitServerRequest } = createFakeTransport();
+      const token = deferred<ProjectTokenMaterial>();
+      attachHostReverseRpcResponders(transport, {
+        resolveAccountAuth: async () => ({ type: "oauth", family: "zai" }),
+        resolveProjectToken: () => token.promise,
+      });
+
+      emitServerRequest(headersRequest(42));
+      await transport.close();
+      token.settle({ token: "project-token", apiKeyId: "k", accountScope: "s" });
+      await flush();
+
+      expect(responses).toEqual([]);
+      expect(errors).toEqual([]);
+    });
+
+    it.each<[string, (cipher: Deferred<CredentialCipherResult>) => void]>([
+      ["a value", (cipher) => cipher.settle({ ok: true, value: "plain" })],
+      ["a failure", (cipher) => cipher.fail(new Error("The user canceled the keychain prompt"))],
+    ])("gets no cipher result after it closed, neither from %s", async (_, settle) => {
+      const { transport, responses, errors, emitServerRequest } = createFakeTransport();
+      const cipher = deferred<CredentialCipherResult>();
+      attachHostReverseRpcResponders(transport, {
+        resolveAccountAuth: async () => null,
+        resolveProjectToken: unexpectedToken,
+        runCredentialCipher: () => cipher.promise,
+      });
+
+      emitServerRequest({
+        id: 43,
+        method: "interaction/requestCredentialCipher",
+        params: { requestId, operation: "decrypt", value: "enc:v2:os:abc:def" },
+      });
+      await transport.close();
+      settle(cipher);
+      await flush();
+
+      expect(responses).toEqual([]);
+      expect(errors).toEqual([]);
+    });
   });
 
   it("stays an unsupported request when no cipher is wired", () => {

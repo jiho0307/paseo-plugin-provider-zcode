@@ -1,6 +1,6 @@
 # 14. Ask the OS keyring asynchronously and remember its key
 
-Verified against ZCode Desktop 4.1.2 (ZCode CLI 0.18.3) and Paseo 0.19.1 on Linux with Secret Service.
+Verified against ZCode Desktop 4.1.2 (ZCode CLI 0.18.3), Paseo 0.19.1, and Secret Service on Linux.
 
 ## Context
 
@@ -15,16 +15,17 @@ record each reader opened the keyring on the thread of the plugin, once per conn
 
 - `createDefaultCredentialStoreDependencies` owns every read of the key. The read is asynchronous
   and uses the `AsyncEntry` of the keyring binding that ZCode ships.
-- The answer is remembered for the rest of the process, per credentials file: a key, or the absence
-  of one for as long as the file is unchanged, because ZCode Desktop writes it when an account
-  signs in.
+- The answer is remembered for the rest of the process, per file: a key, or none for as long as
+  the file is unchanged, because ZCode Desktop writes it when an account signs in.
 - A keyring that refused is not asked again by the connection that asked. The next connection asks.
 - `defaultResolveCatalog` never waits on the keyring. It reads the store with the remembered key,
   and preparing a transport loads that key first.
-- A value that names another key makes the reader ask once more, once per file state. ZCode
-  Desktop makes a new key when it resets a store whose key it could not read.
-- A binding that cannot be loaded is named in a warning, so account models do not go missing
-  without a reason.
+- A value that names another key makes the reader ask once more, per file state: ZCode Desktop
+  makes a new key when it resets a store whose key it could not read.
+- A binding that cannot be loaded is named in a warning, so a missing account model has a reason.
+- A request that waited on the keyring is answered only while its transport is open. Writing to
+  a closed transport throws, and Paseo's plugin process has no handler for the rejection, which
+  would then end the process and every session the daemon runs through this plugin.
 
 ## Alternatives considered
 
@@ -36,5 +37,4 @@ record each reader opened the keyring on the thread of the plugin, once per conn
 
 ## Revisit when
 
-- Paseo lets a provider answer the catalog asynchronously, or ZCode stops keeping the key in the
-  OS keyring.
+- Paseo lets a provider answer the catalog asynchronously, or ZCode stops using the OS keyring.
