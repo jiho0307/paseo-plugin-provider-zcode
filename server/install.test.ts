@@ -317,7 +317,7 @@ describe("searchZCodeInstallation", () => {
   });
 
   it("falls back to the per-machine registry key when the per-user key is absent", () => {
-    // A directory that the system code page of an English Windows cannot write at all.
+    // A name in Hangul, which the code pages 1252 and 437 of an English Windows cannot write.
     const korean = "C:\\Users\\사용자\\AppData\\Local\\Programs\\ZCode";
     const search = searchZCodeInstallation(
       windowsSources(
