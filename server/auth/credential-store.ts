@@ -1,6 +1,6 @@
 import { execFile } from "node:child_process";
 import { createCipheriv, createDecipheriv, createHash, randomBytes } from "node:crypto";
-import { readFileSync, statSync } from "node:fs";
+import { readFileSync, statSync, type Stats } from "node:fs";
 import { createRequire } from "node:module";
 import { homedir, platform, userInfo } from "node:os";
 import path from "node:path";
@@ -12,7 +12,6 @@ const V1_PREFIX = "enc:v1:";
 const V2_PREFIX = "enc:v2:";
 const V2_OS_PREFIX = "enc:v2:os:";
 const V2_ENV_PREFIX = "enc:v2:env:";
-const V2_SOURCES = ["os", "env"];
 const V2_FINGERPRINT_PATTERN = /^[a-f0-9]{24}$/u;
 const KEYRING_SERVICE = "ZCode Credential Encryption";
 const KEYRING_PASSWORD_PATTERN = /^[A-Za-z0-9_-]{43}$/u;
@@ -46,10 +45,12 @@ export interface CredentialStoreDependencies {
   /** The key that an earlier load settled on in this process, or undefined when none did. */
   resolvedOsKey(filePath: string): Buffer | null | undefined;
   /**
-   * The secret ZCode manages for `filePath`, which seals enc:v2:env values, or null when there is
-   * none. It is the one the launch names, or else the one of the private file next to the file.
+   * The secret ZCode manages for `filePath`, which seals enc:v2:env values, null when there is
+   * none, or the reason ZCode refuses it. It is the one the launch names, or else the one of the
+   * private file next to the file.
    */
-  resolveManagedSecret(filePath: string): ManagedSecret | null;
+  resolveManagedSecret(filePath: string): ManagedSecretResolution;
+  /** The secret ZCode derives from the platform, the home directory, and the user. */
   resolveFallbackSecret(): string;
 }
 
@@ -62,6 +63,23 @@ export interface ManagedSecret {
   /** Whether the launch named the secret, which ZCode puts before every key of the OS keyring. */
   readonly configured: boolean;
 }
+
+/** Why ZCode takes no key at all for a credentials directory, and answers an unavailable store. */
+interface RefusedDirectory {
+  readonly refused: string;
+}
+
+/** The managed secret ZCode takes no key from at all, and answers an unavailable store for. */
+export interface ManagedSecretRefusal extends RefusedDirectory {
+  /**
+   * Whether the launch named the secret. ZCode decides what it refuses there before it looks at
+   * the directory, and asks for a private file it found on its own only while the directory is
+   * bound to no key of the OS keyring.
+   */
+  readonly configured: boolean;
+}
+
+export type ManagedSecretResolution = ManagedSecret | ManagedSecretRefusal | null;
 
 /** What a file that may hold a managed secret looks like. */
 export interface PrivateSecretFile {
@@ -91,11 +109,8 @@ export function defaultCredentialsFilePath(
   return path.join(baseDir, ".zcode", "v2", "credentials.json");
 }
 
-export function defaultFallbackSecret(env: Readonly<Record<string, string | undefined>>): string {
-  const explicit = env.ZCODE_CREDENTIAL_SECRET?.trim();
-  if (explicit) {
-    return explicit;
-  }
+/** The secret ZCode derives from the platform, the home directory, and the user. */
+export function defaultFallbackSecret(): string {
   let username = "unknown";
   try {
     username = userInfo().username;
@@ -103,6 +118,17 @@ export function defaultFallbackSecret(env: Readonly<Record<string, string | unde
     // Sandboxed runtimes may not expose passwd entries.
   }
   return `zcode-credential-fallback:${platform()}:${homedir()}:${username}`;
+}
+
+/**
+ * The keys ZCode tries for a value of its first format, in its order: the managed secret as it
+ * is, that secret without the whitespace around it, and the derived secret, which sealed values
+ * from before a secret was configured.
+ */
+function legacyKeys(secret: string | undefined, derived: string): Buffer[] {
+  return [...new Set([secret || derived, secret?.trim() || derived, derived])].map((candidate) =>
+    createHash("sha256").update(candidate).digest(),
+  );
 }
 
 interface KeyringEntry {
@@ -128,7 +154,10 @@ export interface KeyringSources {
   load(id: string): unknown;
   /** Names the current content of a file, or undefined when the file does not exist. */
   fileState(filePath: string): string | undefined;
-  /** Reads a file that may hold ZCode's managed secret, or null when it cannot be read. */
+  /**
+   * Reads a file that may hold ZCode's managed secret, or null when there is none. It throws when
+   * the file cannot be looked at or read, because ZCode refuses the store for that.
+   */
   readSecretFile(filePath: string): PrivateSecretFile | null;
   /** Reads a generic password from the macOS keychain, or null when it holds none. */
   readKeychain(service: string, account: string): Promise<string | null>;
@@ -234,12 +263,21 @@ function localFileState(filePath: string): string | undefined {
 }
 
 function localSecretFile(filePath: string): PrivateSecretFile | null {
+  let stats: Stats;
   try {
-    const stats = statSync(filePath);
-    return { isFile: stats.isFile(), mode: stats.mode, content: readFileSync(filePath, "utf8") };
-  } catch {
-    return null;
+    stats = statSync(filePath);
+  } catch (error) {
+    // ZCode takes no secret from a file that is absent, and refuses one it cannot look at.
+    if (isEnoent(error)) {
+      return null;
+    }
+    throw error;
   }
+  // ZCode asks for a regular file before it reads anything, so nothing else is read here.
+  if (!stats.isFile()) {
+    return { isFile: false, mode: stats.mode, content: "" };
+  }
+  return { isFile: true, mode: stats.mode, content: readFileSync(filePath, "utf8") };
 }
 
 /**
@@ -476,27 +514,55 @@ export function createDefaultCredentialStoreDependencies(
       const namedFile = env.ZCODE_CREDENTIAL_SECRET_FILE;
       // ZCode refuses a launch that names the secret both ways.
       if (named && namedFile) {
-        return null;
+        return {
+          refused:
+            "ZCODE_CREDENTIAL_SECRET and ZCODE_CREDENTIAL_SECRET_FILE name the secret both ways",
+          configured: true,
+        };
       }
       if (named) {
         return { secret: named, configured: true };
       }
       const secretPath =
         namedFile || path.join(path.dirname(path.resolve(filePath)), CREDENTIAL_SECRET_FILE);
-      const secret = secretFromFile(
-        sources.readSecretFile(secretPath),
-        Boolean(namedFile),
-        sources.platform,
-      );
-      return secret === null ? null : { secret, configured: Boolean(namedFile) };
+      let file: PrivateSecretFile | null;
+      try {
+        file = sources.readSecretFile(secretPath);
+      } catch (error) {
+        // ZCode refuses a file it cannot look at, and takes none from one that is absent.
+        return {
+          refused: `The managed secret of ZCode cannot be read: ${failureOf(error)}`,
+          configured: Boolean(namedFile),
+        };
+      }
+      const secret = secretFromFile(file, Boolean(namedFile), sources.platform);
+      if (secret !== null) {
+        return { secret, configured: Boolean(namedFile) };
+      }
+      // ZCode refuses the rest. A file the launch named has to hold the secret, and one it found
+      // on its own has to be a private regular file of the size it asks.
+      if (namedFile) {
+        return {
+          refused: "The file ZCODE_CREDENTIAL_SECRET_FILE names holds no managed secret",
+          configured: true,
+        };
+      }
+      return file === null
+        ? null
+        : {
+            refused:
+              "The file credential-secret next to the credentials file is no secret ZCode takes",
+            configured: false,
+          };
     },
     resolveFallbackSecret() {
-      return defaultFallbackSecret(env);
+      return defaultFallbackSecret();
     },
   };
 }
 
-export function decryptV1Value(value: string, secret: string): string {
+/** Opens a value of ZCode's first format with the first of the keys that sealed it. */
+export function decryptV1Value(value: string, keys: readonly Buffer[]): string {
   if (!value.startsWith(V1_PREFIX)) {
     return value;
   }
@@ -508,8 +574,14 @@ export function decryptV1Value(value: string, secret: string): string {
   if (!ivRaw || !tagRaw || !cipherRaw) {
     throw new CredentialDecryptError("Malformed enc:v1 credential entry");
   }
-  const key = createHash("sha256").update(secret).digest();
-  return decryptAesGcm(key, ivRaw, tagRaw, cipherRaw);
+  for (const key of keys) {
+    try {
+      return decryptAesGcm(key, ivRaw, tagRaw, cipherRaw);
+    } catch {
+      // The next key may be the one that sealed the value.
+    }
+  }
+  throw new CredentialDecryptError("Failed to decrypt credential entry");
 }
 
 function keyFingerprint(key: Buffer): string {
@@ -519,18 +591,6 @@ function keyFingerprint(key: Buffer): string {
 /** The key ZCode makes of its managed secret. */
 function keyOfSecret(secret: string): Buffer {
   return createHash("sha256").update(secret).digest();
-}
-
-/** The key a managed secret holds for a value that names `fingerprint`, or null when it is another. */
-function managedKeyFor(
-  managed: ManagedSecret | null,
-  fingerprint: string | undefined,
-): Buffer | null {
-  if (managed === null || fingerprint === undefined) {
-    return null;
-  }
-  const key = keyOfSecret(managed.secret);
-  return keyFingerprint(key) === fingerprint ? key : null;
 }
 
 export function decryptV2OsValue(value: string, key: Buffer): string {
@@ -632,11 +692,12 @@ const storageUnavailable: CredentialCipherResult = {
   },
 };
 // ZCode also names a failed decrypt by the prefix of this message, wherever the code got lost.
+// The prefix ends in a full-width colon, and another one would not be recognized.
 const decryptFailed: CredentialCipherResult = {
   ok: false,
   error: {
     code: "ZCODE_CREDENTIAL_DECRYPT_FAILED",
-    message: "凭据解密失败:Invalid encrypted credential",
+    message: "凭据解密失败：Invalid encrypted credential",
   },
 };
 
@@ -658,57 +719,175 @@ function opened(decrypt: () => string): CredentialCipherResult {
 }
 
 /**
- * The cipher that app-server delegates to its host, bound to one credentials file. It reads the
- * OS keyring and the managed secret of ZCode and creates no key, so a first sign-in stays a job
- * for ZCode Desktop.
+ * Where ZCode takes the key of a credentials file: from its managed secret, along with that
+ * secret for values of its first format, or from the OS keyring. A directory it refuses is named
+ * by the reason it answers an unavailable store there.
+ */
+type KeySource =
+  | { readonly source: "env"; readonly key: Buffer; readonly secret: string }
+  | { readonly source: "os" }
+  | RefusedDirectory;
+
+function keyFromSecret(secret: string): KeySource {
+  return { source: "env", key: keyOfSecret(secret), secret };
+}
+
+/** What the directory of a credentials file says about its key, from its marker and its values. */
+type Binding = { readonly os: boolean; readonly values: string } | RefusedDirectory;
+
+/** The text of the credentials file, null when there is none. A file that cannot be read throws. */
+function readCredentialText(filePath: string, deps: CredentialStoreDependencies): string | null {
+  try {
+    return deps.readFile(filePath);
+  } catch (error) {
+    if (isEnoent(error)) {
+      return null;
+    }
+    throw error;
+  }
+}
+
+function readBinding(filePath: string, deps: CredentialStoreDependencies): Binding {
+  const markerPath = path.join(path.dirname(path.resolve(filePath)), CREDENTIAL_SOURCE_FILE);
+  let marker: string | null;
+  try {
+    marker = deps.readFile(markerPath);
+  } catch (error) {
+    // ZCode refuses a marker it cannot read, and takes no marker from one that is absent.
+    if (!isEnoent(error)) {
+      return {
+        refused: `The file ${CREDENTIAL_SOURCE_FILE} next to the credentials file cannot be read: ${failureOf(error)}`,
+      };
+    }
+    marker = null;
+  }
+  if (marker !== null && marker !== OS_SOURCE_MARKER) {
+    return {
+      refused: `The file ${CREDENTIAL_SOURCE_FILE} next to the credentials file names a source other than the OS keyring`,
+    };
+  }
+  let values: string;
+  try {
+    values = readCredentialText(filePath, deps) ?? "";
+  } catch (error) {
+    return { refused: `The credentials file cannot be read: ${failureOf(error)}` };
+  }
+  return { os: marker !== null || values.includes(V2_OS_PREFIX), values };
+}
+
+/**
+ * The key ZCode takes for a credentials file, in the order of its own choice. It decides the
+ * secret the launch names before it looks at the directory. Then the directory is bound to the
+ * key of the OS keyring by its marker or by a value that key sealed, and only a directory that is
+ * bound to none takes the key of the private file ZCode found on its own. Each state ZCode
+ * refuses on the way is returned by name, because it answers an unavailable store for the whole
+ * directory there and seals with no key of another source.
+ */
+function resolveKeySource(filePath: string, deps: CredentialStoreDependencies): KeySource {
+  const managed = deps.resolveManagedSecret(filePath);
+  if (managed?.configured) {
+    return "refused" in managed ? managed : keyFromSecret(managed.secret);
+  }
+  const binding = readBinding(filePath, deps);
+  if ("refused" in binding) {
+    return binding;
+  }
+  if (binding.os) {
+    return { source: "os" };
+  }
+  if (managed) {
+    return "refused" in managed ? managed : keyFromSecret(managed.secret);
+  }
+  // ZCode writes no value of another source beside values that a managed secret sealed.
+  if (binding.values.includes(V2_ENV_PREFIX)) {
+    return {
+      refused:
+        "The credentials file holds values that a managed secret sealed, and ZCode finds none",
+    };
+  }
+  return { source: "os" };
+}
+
+/** The source and the fingerprint that a well-formed enc:v2 value names. */
+interface SealedHeader {
+  readonly source: "os" | "env";
+  readonly fingerprint: string;
+}
+
+function sealedHeader(value: string): SealedHeader | undefined {
+  const [source, fingerprint, payload, ...rest] = value.slice(V2_PREFIX.length).split(":");
+  if (
+    (source !== "os" && source !== "env") ||
+    fingerprint === undefined ||
+    !V2_FINGERPRINT_PATTERN.test(fingerprint) ||
+    !payload ||
+    rest.length > 0
+  ) {
+    return undefined;
+  }
+  return { source, fingerprint };
+}
+
+/**
+ * The cipher that app-server delegates to its host, bound to one credentials file. It takes the
+ * key ZCode would take, from the OS keyring or from the managed secret, and creates no key, so a
+ * first sign-in stays a job for ZCode Desktop. `warn` hears why ZCode would answer an unavailable
+ * store the first time that the cipher has to.
  */
 export function createCredentialCipher(
   filePath: string,
   deps: CredentialStoreDependencies,
+  warn?: (message: string) => void,
 ): CredentialCipher {
-  async function openV2(value: string): Promise<CredentialCipherResult> {
-    const [source, fingerprint, payload, ...rest] = value.slice(V2_PREFIX.length).split(":");
-    if (
-      source === undefined ||
-      !V2_SOURCES.includes(source) ||
-      fingerprint === undefined ||
-      !V2_FINGERPRINT_PATTERN.test(fingerprint) ||
-      !payload ||
-      rest.length > 0
-    ) {
-      return decryptFailed;
+  let warned = false;
+
+  function unavailableFor(reason: string): CredentialCipherResult {
+    if (warn && !warned) {
+      warned = true;
+      warn(`ZCode answers an unavailable store, so this cipher does: ${reason}`);
     }
-    // ZCode keeps its managed secret out of the OS keyring, so the keyring is asked only about os values.
-    if (source === "env") {
-      const key = managedKeyFor(deps.resolveManagedSecret(filePath), fingerprint);
-      return key ? opened(() => decryptV2EnvValue(value, key)) : storageUnavailable;
+    return storageUnavailable;
+  }
+
+  async function openV2(value: string, header: SealedHeader): Promise<CredentialCipherResult> {
+    const source = resolveKeySource(filePath, deps);
+    if ("refused" in source) {
+      return unavailableFor(source.refused);
     }
-    const current = await keyForFingerprint(filePath, deps, fingerprint);
-    if (!current || keyFingerprint(current) !== fingerprint) {
+    // ZCode takes one key for a credentials file, and refuses a value that names another source.
+    if (header.source !== source.source) {
+      return storageUnavailable;
+    }
+    if (source.source === "env") {
+      return header.fingerprint === keyFingerprint(source.key)
+        ? opened(() => decryptV2EnvValue(value, source.key))
+        : storageUnavailable;
+    }
+    const current = await keyForFingerprint(filePath, deps, header.fingerprint);
+    if (!current || keyFingerprint(current) !== header.fingerprint) {
       return storageUnavailable;
     }
     return opened(() => decryptV2OsValue(value, current));
   }
 
-  // ZCode seals with the secret the launch names, then with the private file of a directory that
-  // is bound to no key of the OS keyring, and only then with the key of the OS keyring.
-  async function sealingKey(): Promise<SealingKey | null> {
-    const managed = deps.resolveManagedSecret(filePath);
-    if (managed?.configured) {
-      return { key: keyOfSecret(managed.secret), source: "env" };
-    }
-    if (managed && !isBoundToOsKeyring(filePath, deps)) {
-      return { key: keyOfSecret(managed.secret), source: "env" };
-    }
-    const osKey = await deps.loadOsKey(filePath);
-    return osKey ? { key: osKey, source: "os" } : null;
-  }
-
   async function open(value: string): Promise<CredentialCipherResult> {
-    if (value.startsWith(V2_PREFIX)) return openV2(value);
+    if (value.startsWith(V2_PREFIX)) {
+      const header = sealedHeader(value);
+      return header ? openV2(value, header) : decryptFailed;
+    }
     if (value.startsWith("enc:") && !value.startsWith(V1_PREFIX)) return decryptFailed;
+    // ZCode takes its key before it opens a value of its first format as well, and takes the
+    // secret of that key there only where the keyring keeps none for the directory.
+    const source = resolveKeySource(filePath, deps);
+    if ("refused" in source) {
+      return unavailableFor(source.refused);
+    }
+    const keys = legacyKeys(
+      source.source === "env" ? source.secret : undefined,
+      deps.resolveFallbackSecret(),
+    );
     try {
-      return { ok: true, value: decryptV1Value(value, deps.resolveFallbackSecret()) };
+      return { ok: true, value: decryptV1Value(value, keys) };
     } catch {
       return decryptFailed;
     }
@@ -717,10 +896,16 @@ export function createCredentialCipher(
   return {
     async run(operation, value) {
       if (operation === "decrypt") return open(value);
-      const sealing = await sealingKey();
-      return sealing
-        ? { ok: true, value: encryptV2Sealed(value, sealing.source, sealing.key) }
-        : storageUnavailable;
+      const source = resolveKeySource(filePath, deps);
+      if ("refused" in source) {
+        return unavailableFor(source.refused);
+      }
+      if (source.source === "env") {
+        return { ok: true, value: encryptV2Sealed(value, "env", source.key) };
+      }
+      // The cipher creates no key, so a directory that holds none stays a job for ZCode Desktop.
+      const osKey = await deps.loadOsKey(filePath);
+      return osKey ? { ok: true, value: encryptV2Sealed(value, "os", osKey) } : storageUnavailable;
     },
   };
 }
@@ -737,14 +922,9 @@ function readCredentialRecord(
   filePath: string,
   deps: CredentialStoreDependencies,
 ): Record<string, unknown> | null {
-  let rawText: string;
-  try {
-    rawText = deps.readFile(filePath);
-  } catch (error) {
-    if (isEnoent(error)) {
-      return null;
-    }
-    throw error;
+  const rawText = readCredentialText(filePath, deps);
+  if (rawText === null) {
+    return null;
   }
 
   let parsedJson: unknown;
@@ -758,59 +938,50 @@ function readCredentialRecord(
   return parsedRecord.success ? parsedRecord.data : null;
 }
 
-/** The key ZCode seals a value with, and the source that names where it keeps that key. */
-interface SealingKey {
-  readonly key: Buffer;
-  readonly source: "os" | "env";
-}
-
-/**
- * Whether ZCode bound the directory of a credentials file to the key of the OS keyring. It marks
- * that with a file and keeps it by writing enc:v2:os values. Such a directory never takes the key
- * of a private file, because the values that are already there need the other key.
- */
-function isBoundToOsKeyring(filePath: string, deps: CredentialStoreDependencies): boolean {
-  const record = readCredentialRecord(filePath, deps);
-  const boundByValue = Object.values(record ?? {}).some(
-    (value) => typeof value === "string" && value.startsWith(V2_OS_PREFIX),
-  );
-  if (boundByValue) {
-    return true;
-  }
-  try {
-    const marker = deps.readFile(
-      path.join(path.dirname(path.resolve(filePath)), CREDENTIAL_SOURCE_FILE),
-    );
-    return marker === OS_SOURCE_MARKER;
-  } catch (error) {
-    // A marker that cannot be read may bind the directory, so the private file is left alone.
-    return !isEnoent(error);
-  }
-}
-
-/** The keys a credentials file names, each offered for the values that name its fingerprint. */
+/** The keys ZCode offers the entries of a credentials file, which are those of the one key it takes. */
 interface StoreKeys {
   /** The key of the OS keyring. */
   os(fingerprint: string | undefined): Buffer | null;
   /** The key ZCode made of its managed secret. */
   env(fingerprint: string | undefined): Buffer | null;
+  /** The keys ZCode tries for a value of its first format, in its order. */
+  legacy(): readonly Buffer[];
 }
 
-/** The key of the managed secret of `filePath` for a value that names `fingerprint`. */
-function managedKeyForFile(
-  filePath: string,
+/**
+ * The one key ZCode takes for a credentials file, offered beside `os` for the values the keyring
+ * key sealed. A directory ZCode refuses opens no sealed entry, as none opens in ZCode there.
+ */
+function storeKeys(
+  source: KeySource,
   deps: CredentialStoreDependencies,
-  fingerprint: string | undefined,
-): Buffer | null {
-  return managedKeyFor(deps.resolveManagedSecret(filePath), fingerprint);
+  os: StoreKeys["os"],
+): StoreKeys {
+  if ("refused" in source) {
+    return { os: () => null, env: () => null, legacy: () => [] };
+  }
+  if (source.source === "os") {
+    // Where the keyring keeps the key, ZCode seals a value of its first format with the secret it
+    // derives from the platform, the home directory, and the user alone.
+    return {
+      os,
+      env: () => null,
+      legacy: () => legacyKeys(undefined, deps.resolveFallbackSecret()),
+    };
+  }
+  const { key } = source;
+  return {
+    os: () => null,
+    env: (fingerprint) => (fingerprint === keyFingerprint(key) ? key : null),
+    legacy: () => legacyKeys(source.secret, deps.resolveFallbackSecret()),
+  };
 }
 
 function decryptCredentialRecord(
   record: Record<string, unknown>,
-  deps: CredentialStoreDependencies,
   keys: StoreKeys,
 ): Record<string, string> {
-  let fallbackSecret: string | undefined;
+  let legacy: readonly Buffer[] | undefined;
   const decrypted: Record<string, string> = {};
 
   // An entry that its key does not open is skipped, rather than exposing ciphertext as plaintext.
@@ -842,8 +1013,7 @@ function decryptCredentialRecord(
     }
 
     if (rawValue.startsWith(V1_PREFIX)) {
-      const secret = (fallbackSecret ??= deps.resolveFallbackSecret());
-      keep(entryKey, () => decryptV1Value(rawValue, secret));
+      keep(entryKey, () => decryptV1Value(rawValue, (legacy ??= keys.legacy())));
       continue;
     }
 
@@ -867,22 +1037,28 @@ export async function readCredentialStore(
   if (record === null) {
     return {};
   }
+  const source = resolveKeySource(filePath, deps);
 
+  // ZCode asks the keyring only for a directory that is bound to its key.
   const osKeys = new Map<string, Buffer | null>();
-  for (const rawValue of Object.values(record)) {
-    if (typeof rawValue !== "string" || !rawValue.startsWith(V2_OS_PREFIX)) {
-      continue;
-    }
-    const fingerprint = v2Fingerprint(rawValue, V2_OS_PREFIX);
-    if (fingerprint !== undefined && !osKeys.has(fingerprint)) {
-      osKeys.set(fingerprint, await keyForFingerprint(filePath, deps, fingerprint));
+  if (!("refused" in source) && source.source === "os") {
+    for (const rawValue of Object.values(record)) {
+      if (typeof rawValue !== "string" || !rawValue.startsWith(V2_OS_PREFIX)) {
+        continue;
+      }
+      const fingerprint = v2Fingerprint(rawValue, V2_OS_PREFIX);
+      if (fingerprint !== undefined && !osKeys.has(fingerprint)) {
+        osKeys.set(fingerprint, await keyForFingerprint(filePath, deps, fingerprint));
+      }
     }
   }
 
-  return decryptCredentialRecord(record, deps, {
-    os: (fingerprint) => (fingerprint === undefined ? null : (osKeys.get(fingerprint) ?? null)),
-    env: (fingerprint) => managedKeyForFile(filePath, deps, fingerprint),
-  });
+  return decryptCredentialRecord(
+    record,
+    storeKeys(source, deps, (fingerprint) =>
+      fingerprint === undefined ? null : (osKeys.get(fingerprint) ?? null),
+    ),
+  );
 }
 
 /**
@@ -897,8 +1073,8 @@ export function readCredentialStoreWithOsKey(
   const record = readCredentialRecord(filePath, deps);
   return record === null
     ? {}
-    : decryptCredentialRecord(record, deps, {
-        os: () => osKey,
-        env: (fingerprint) => managedKeyForFile(filePath, deps, fingerprint),
-      });
+    : decryptCredentialRecord(
+        record,
+        storeKeys(resolveKeySource(filePath, deps), deps, () => osKey),
+      );
 }

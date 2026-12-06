@@ -91,13 +91,14 @@ export async function defaultPrepareTransport(
     fetchJson: createDefaultFetchJson(),
   });
 
-  const credentialCipher = createCredentialCipher(credentialsPath, storeDeps);
+  const warn = (message: string) => console.warn(`[zcode] ${message}`);
+  const credentialCipher = createCredentialCipher(credentialsPath, storeDeps, warn);
   attachHostReverseRpcResponders(transport, {
     resolveAccountAuth: async (providerId) =>
       resolveAccountProviderAuth(providerId, await readStore()),
     resolveProjectToken: (family, options) => tokenResolver.resolve(family, options),
     runCredentialCipher: ({ operation, value }) => credentialCipher.run(operation, value),
-    warn: (message) => console.warn(`[zcode] ${message}`),
+    warn,
   });
 
   const builtinPath = resolveBuiltinConfig(launch).path;
