@@ -1,7 +1,8 @@
 name: Install check
 
 # Runs the install detection against real ZCode Desktop packages. `workflow_dispatch` works only
-# once this file is on the default branch, so pull requests that change the detection run it too.
+# once this file is on the default branch, so pull requests that change the detection, or the code
+# its test reads the keyring and the credential store with, run it too.
 on:
   workflow_dispatch:
   pull_request:
@@ -10,6 +11,9 @@ on:
       - "server/install.ts"
       - "server/install.e2e.test.ts"
       - "server/builtin-config.ts"
+      - "server/auth/credential-store.ts"
+      - "server/transport/process-channel.ts"
+      - "server/transport/stdio.ts"
 
 permissions:
   contents: read
