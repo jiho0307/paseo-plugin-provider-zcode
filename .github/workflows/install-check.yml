@@ -130,7 +130,9 @@ jobs:
             sha512="${!sha512_var}"
             mkdir "$download/$label"
             file="$download/$label/${url##*/}"
-            curl -fsSL --retry 3 -o "$file" "$url"
+            # A Windows runner now and then cannot reach the server that revoked a certificate,
+            # which curl retries only when told to retry every error. The sha512 below decides.
+            curl -fsSL --retry 5 --retry-all-errors --retry-delay 5 -o "$file" "$url"
             actual="$(node -e '
               const { createHash } = require("node:crypto");
               const { readFileSync } = require("node:fs");
