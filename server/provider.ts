@@ -96,11 +96,12 @@ export function createZCodeProvider(deps: ZCodeProviderDependencies = {}): Provi
   const installSources = deps.installSources ?? localZCodeInstallSources();
   const runtime = deps.runtime ?? localZCodeRuntime();
   // Paseo reads `command` once at registration, so the installation is located here and never
-  // again. A missing one still registers the first candidate for status() to explain.
+  // again. A missing one still registers the first candidate, or a bare entry name where a
+  // platform named none, for status() to explain.
   const search = searchZCodeInstallation(installSources);
   const command: readonly [string, ...string[]] = [
     runtime.execPath,
-    search.installation?.entry ?? search.candidates[0],
+    search.installation?.entry ?? search.candidates[0] ?? "zcode.cjs",
     "app-server",
     "--stdio",
   ];

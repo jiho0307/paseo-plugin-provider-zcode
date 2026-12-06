@@ -1,3 +1,4 @@
+import { win32 } from "node:path";
 import type { ProviderEvent, ProviderLaunch } from "@getpaseo/plugin/server/provider";
 import { describe, expect, it } from "vitest";
 import { DEFAULT_ZCODE_MODES } from "./catalog";
@@ -76,6 +77,33 @@ describe("createZCodeProvider", () => {
       "app-server",
       "--stdio",
     ]);
+  });
+
+  it("registers an entry to explain when a platform names no candidate at all", async () => {
+    // Windows names no fixed directory without LOCALAPPDATA and ProgramFiles, and its registry
+    // may hold no install directory either.
+    const provider = createZCodeProvider({
+      installSources: {
+        platform: "win32",
+        env: {},
+        homedir: "C:\\Users\\user",
+        exists: () => false,
+        readInstallLocation: () => undefined,
+      },
+      runtime: NODE_RUNTIME,
+    });
+
+    expect(provider.command).toEqual(["/runtime/node", "zcode.cjs", "app-server", "--stdio"]);
+    await expect(
+      provider.status?.({
+        launch: { command: "/runtime/node", args: ["zcode.cjs", "app-server", "--stdio"], env: {} },
+      }),
+    ).resolves.toEqual({
+      available: false,
+      diagnostic:
+        `ZCode was not found at ${win32.resolve("zcode.cjs")}\n` +
+        "Install ZCode Desktop, or point agents.providers.zcode.command at its zcode.cjs.",
+    });
   });
 
   it("reports an unreadable built-in configuration from the effective launch", async () => {
