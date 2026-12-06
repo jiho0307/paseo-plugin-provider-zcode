@@ -146,6 +146,7 @@ export function createStdioTransport(
     offStdout();
     offStderr();
     offExit();
+    offError();
     failAllPending(error ?? new ZCodeTransportClosedError());
     for (const listener of Array.from(closeListeners)) {
       listener(error);
@@ -276,6 +277,11 @@ export function createStdioTransport(
         ? `ZCode process exited with signal ${signal}`
         : `ZCode process exited with code ${code ?? "unknown"}`;
     finalizeClose(new ZCodeTransportClosedError(reason));
+  });
+
+  // The error names a process that never ran, so what waited on it would wait for a timeout.
+  const offError = channel.onError((error) => {
+    finalizeClose(new ZCodeTransportClosedError(`ZCode process failed: ${error.message}`));
   });
 
   function sendRequest<TResult>(

@@ -308,6 +308,7 @@ function createFaultChannel(real: ProcessChannel) {
     },
     onStderr: (listener) => real.onStderr(listener),
     onExit: (listener) => real.onExit(listener),
+    onError: (listener) => real.onError(listener),
     terminate: () => real.terminate(),
   };
 
