@@ -25,6 +25,29 @@ export class ProjectTokenError extends Error {
   }
 }
 
+/** The two codes ZCode gives a token request that brought no HTTP response. */
+export type ProjectTokenTransportCode = "project_token_network_error" | "project_token_timeout";
+
+/**
+ * Whether the agent of ZCode retries a project token failure with this code. It does so within the
+ * budget it keeps for network failures, and ends the turn on every other failure.
+ */
+export function isProjectTokenTransportFailureCode(
+  code: string,
+): code is ProjectTokenTransportCode {
+  return code === "project_token_network_error" || code === "project_token_timeout";
+}
+
+/** What fetch throws for a request that brought no HTTP response, named the way ZCode names it. */
+export function transportFailureCode(error: unknown): ProjectTokenTransportCode | undefined {
+  const name = error instanceof Error ? error.name : "";
+  if (name === "TimeoutError" || name === "AbortError") {
+    return "project_token_timeout";
+  }
+  // fetch reports a connection that failed, a name that did not resolve, or a broken pipe this way.
+  return error instanceof TypeError ? "project_token_network_error" : undefined;
+}
+
 export interface ProjectTokenMaterial {
   token: string;
   apiKeyId: string;
@@ -89,10 +112,21 @@ const accessTokenResponseSchema = z.object({
 
 export function createDefaultFetchJson(): (url: string, init: RequestInit) => Promise<unknown> {
   return async function fetchJson(url: string, init: RequestInit): Promise<unknown> {
-    const response = await fetch(url, {
-      ...init,
-      signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS),
-    });
+    let response: Response;
+    try {
+      response = await fetch(url, {
+        ...init,
+        signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS),
+      });
+    } catch (error) {
+      // ZCode keeps neither the message nor the cause of a transport failure, because either may
+      // carry a credential. Its agent retries only the two codes such a failure gets here.
+      const code = transportFailureCode(error);
+      if (code === undefined) {
+        throw error;
+      }
+      throw new ProjectTokenError(code, code);
+    }
     if (!response.ok) {
       throw new ProjectTokenError(
         "project_token_http_error",

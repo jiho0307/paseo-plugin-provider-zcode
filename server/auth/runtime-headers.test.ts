@@ -289,6 +289,27 @@ describe("runtime-headers", () => {
     expect(errors).toEqual([]);
   });
 
+  it("answers a project token exchange that brought no HTTP response with the code the agent of ZCode retries", async () => {
+    const { transport, responses, errors, emitServerRequest } = createFakeTransport();
+    attachHostReverseRpcResponders(transport, {
+      resolveAccountAuth: async () => ({ type: "oauth", family: "zai" }),
+      resolveProjectToken: async () => {
+        throw new ProjectTokenError("project_token_network_error", "project_token_network_error");
+      },
+    });
+
+    emitServerRequest({
+      id: 50,
+      method: "interaction/requestProviderRuntimeHeaders",
+      params: { providerId: "account:zai-individual-coding-plan" },
+    });
+    await flush();
+
+    // Any other answer makes the agent end the turn, as it retries only this code.
+    expect(responses).toEqual([]);
+    expect(errors).toEqual([{ id: 50, code: -32033, message: "project_token_network_error" }]);
+  });
+
   it("answers any other failure of a project token exchange with no headers applied", async () => {
     const { transport, responses, errors, emitServerRequest } = createFakeTransport();
     attachHostReverseRpcResponders(transport, {

@@ -1,7 +1,14 @@
 import { z } from "zod";
+import type { ZCodeServerRequest } from "../transport/protocol";
 import { ZCodeTransportClosedError, type ZCodeTransport } from "../transport/stdio";
 import { familyForProviderId, type AccountProviderAuth, type CodingPlanFamily } from "./account";
-import type { ProjectTokenMaterial, ProjectTokenResolveOptions } from "./project-token";
+import {
+  isProjectTokenTransportFailureCode,
+  ProjectTokenError,
+  type ProjectTokenMaterial,
+  type ProjectTokenResolveOptions,
+  type ProjectTokenTransportCode,
+} from "./project-token";
 
 const runtimeHeadersParamsSchema = z.object({
   providerId: z.string().optional(),
@@ -23,18 +30,40 @@ export interface HostReverseRpcResponderOptions {
   replyLanguage?: string;
 }
 
+// The error ZCode's host answers a project token exchange that brought no HTTP response with. Its
+// agent retries that error within the budget it keeps for network failures, and ends the turn on
+// any answer that applies no headers.
+const PROJECT_TOKEN_NETWORK_ERROR = -32033;
+
 type RuntimeHeadersAnswer =
   | { headersApplied: false; errorMessage: string }
   | {
       headersApplied: true;
       requestAuth: { apiKey: string; apiKeyId?: string; accountScope?: string };
-    };
+    }
+  | { transportFailure: ProjectTokenTransportCode };
+
+function writeAnswer(
+  transport: ZCodeTransport,
+  id: ZCodeServerRequest["id"],
+  answer: RuntimeHeadersAnswer,
+): void {
+  if ("transportFailure" in answer) {
+    transport.respondError(id, PROJECT_TOKEN_NETWORK_ERROR, answer.transportFailure);
+    return;
+  }
+  transport.respond(id, answer);
+}
 
 function failureMessage(error: unknown, fallback: string): string {
   return error instanceof Error ? error.message : fallback;
 }
 
+/** What the agent of ZCode should do about a project token exchange that failed. */
 function tokenFailureAnswer(error: unknown): RuntimeHeadersAnswer {
+  if (error instanceof ProjectTokenError && isProjectTokenTransportFailureCode(error.code)) {
+    return { transportFailure: error.code };
+  }
   return {
     headersApplied: false,
     errorMessage: failureMessage(error, "Failed to resolve ZCode runtime auth"),
@@ -126,7 +155,7 @@ export function attachHostReverseRpcResponders(
             errorMessage: failureMessage(error, "Failed to read the ZCode credential store"),
           }),
         )
-        .then((answer) => answerLate(transport, () => transport.respond(request.id, answer)));
+        .then((answer) => answerLate(transport, () => writeAnswer(transport, request.id, answer)));
       return;
     }
 
