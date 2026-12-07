@@ -43,8 +43,10 @@ If ZCode is missing from the provider list, run `paseo plugin ls` to check that 
 running on the target daemon. Also check that you are signed in to ZCode Desktop on that host.
 
 If you are signed in but no account model is listed, the plugin could not read the key that ZCode
-Desktop sealed the sign-in with. That key sits in the OS keyring.
-`paseo plugin logs paseo-plugin-provider-zcode` names a keyring that could not be read.
+Desktop sealed the sign-in with. That key sits in the OS keyring, or in the private file
+`credential-secret` next to `credentials.json` when ZCode Desktop found no usable keyring at the
+first sign-in. `paseo plugin logs paseo-plugin-provider-zcode` names a keyring that could not be
+read, and a secret file or a launch that ZCode refuses.
 
 ### Where the plugin looks for ZCode
 
@@ -95,12 +97,17 @@ The plugin takes the first JavaScript file that `command` names as the entry of 
 }
 ```
 
-| Variable                              | Effect                                                                                                                      |
-| ------------------------------------- | --------------------------------------------------------------------------------------------------------------------------- |
-| `ZCODE_DATA_BASE_DIR`                 | The directory that holds `.zcode`, instead of the home directory.                                                           |
-| `ZCODE_BUILTIN_PROVIDER_CONFIG_FILE`  | The built-in provider configuration, instead of the `config/provider/zcode-builtin.json` that the ZCode installation ships. |
-| `ZCODE_PERSONAL_PROVIDER_CONFIG_FILE` | The personal provider configuration, instead of `.zcode/v2/provider_config.json`.                                           |
-| `ZCODE_APP_VERSION`                   | The version that labels model requests, instead of the version of the ZCode Desktop installation.                           |
+| Variable                              | Effect                                                                                                                                                                                                        |
+| ------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `ZCODE_DATA_BASE_DIR`                 | The directory that holds `.zcode`, instead of the home directory.                                                                                                                                             |
+| `ZCODE_BUILTIN_PROVIDER_CONFIG_FILE`  | The built-in provider configuration, instead of the `config/provider/zcode-builtin.json` that the ZCode installation ships.                                                                                   |
+| `ZCODE_PERSONAL_PROVIDER_CONFIG_FILE` | The personal provider configuration, instead of `.zcode/v2/provider_config.json`.                                                                                                                             |
+| `ZCODE_APP_VERSION`                   | The version that labels model requests, instead of the version of the ZCode Desktop installation.                                                                                                             |
+| `ZCODE_CREDENTIAL_SECRET`             | The managed secret of ZCode, which seals `enc:v2:env:` entries. `enc:v1:` entries are opened with it, and then with the secret derived from the platform, the home directory, and the user.                   |
+| `ZCODE_CREDENTIAL_SECRET_FILE`        | A file that holds the managed secret, instead of `credential-secret` next to the credentials file. ZCode refuses the store when both variables are set, or when the file holds no secret of 32 to 4096 bytes. |
+
+> [!WARNING]
+> ZCode passes the environment of its process on to the MCP servers it starts and to the shells its tools run in, and it removes `ZCODE_CREDENTIAL_SECRET` and `ZCODE_CREDENTIAL_SECRET_FILE` from neither. Every MCP server and tool of an agent whose launch names the secret can read it. Name it in `agents.providers.zcode.env` only where that is acceptable.
 
 With the CLI, `paseo daemon config set` reads a value as JSON first. It cannot address one
 provider, because each name under `agents.providers` is a dynamic key, so pass the object that
@@ -202,9 +209,13 @@ and V3 `session/compact` to [pass custom compaction instructions](docs/decisions
 On installation, Paseo runs `npm ci` on the daemon host to install runtime dependencies.
 
 The plugin runs unsandboxed with the daemon user's permissions. It uses read-only access to
-local ZCode credentials and settings to authenticate the `app-server` subprocess, with the key of
-the OS keyring that ZCode Desktop would use. It writes neither the keyring nor the credential
-files. Tokens stay on the daemon host. The OS keyring is
+local ZCode credentials and settings to authenticate the `app-server` subprocess, with the key
+ZCode Desktop would use, which is the key of the OS keyring or the secret of the private file
+`credential-secret`
+([Record 16](docs/decisions/0016-take-the-key-of-enc-v2-env-values-from-the-managed-secret-of-zcode.md)).
+A store that ZCode refuses is refused as well, and the plugin log names the reason. It writes
+neither the keyring, nor that file, nor the credential files. Tokens stay on the daemon
+host. The OS keyring is
 asked asynchronously, and what it answered is remembered for the process
 ([Record 14](docs/decisions/0014-ask-the-os-keyring-asynchronously-and-remember-its-key.md)).
 

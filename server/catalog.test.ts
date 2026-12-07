@@ -138,6 +138,7 @@ function keyringHolding(key: Buffer): CountingKeyring {
     }),
     fileState: () => undefined,
     recoveryGeneration: () => "",
+    readSecretFile: () => null,
     warn() {},
   };
   return { sources, asked: () => asked };

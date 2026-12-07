@@ -42,7 +42,7 @@
 ZCode가 프로바이더 목록에 보이지 않으면 `paseo plugin ls`로 대상 데몬에서 플러그인이
 실행 중인지 확인하세요. 같은 호스트에서 ZCode Desktop에 로그인했는지도 확인하세요.
 
-로그인했는데도 계정 모델이 목록에 보이지 않으면, 플러그인이 ZCode Desktop이 로그인을 봉인할 때 쓴 키를 읽지 못한 것입니다. 이 키는 OS 키링에 있습니다. `paseo plugin logs paseo-plugin-provider-zcode` 명령으로 읽지 못한 키링을 확인할 수 있습니다.
+로그인했는데도 계정 모델이 목록에 보이지 않으면, 플러그인이 ZCode Desktop이 로그인을 봉인할 때 쓴 키를 읽지 못한 것입니다. 이 키는 OS 키링에 있고, ZCode Desktop이 첫 로그인 때 쓸 수 있는 키링을 찾지 못했으면 `credentials.json` 옆의 비공개 파일 `credential-secret`에 있습니다. `paseo plugin logs paseo-plugin-provider-zcode` 명령으로 읽지 못한 키링과 ZCode가 거부하는 비밀 파일이나 실행 설정을 확인할 수 있습니다.
 
 ### 플러그인이 ZCode를 찾는 위치
 
@@ -90,12 +90,17 @@ AppImage, 독립 CLI, ZCode Preview처럼 위 위치에 없는 설치본은 `~/.
 }
 ```
 
-| 변수                                  | 역할                                                                                     |
-| ------------------------------------- | ---------------------------------------------------------------------------------------- |
-| `ZCODE_DATA_BASE_DIR`                 | 홈 디렉터리 대신 `.zcode`가 들어 있는 디렉터리                                           |
-| `ZCODE_BUILTIN_PROVIDER_CONFIG_FILE`  | ZCode 설치에 들어 있는 `config/provider/zcode-builtin.json` 대신 읽을 내장 provider 설정 |
-| `ZCODE_PERSONAL_PROVIDER_CONFIG_FILE` | `.zcode/v2/provider_config.json` 대신 읽을 personal provider 설정                        |
-| `ZCODE_APP_VERSION`                   | ZCode Desktop 설치본의 버전 대신 모델 요청에 붙일 버전                                   |
+| 변수                                  | 역할                                                                                                                                                                                                                          |
+| ------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `ZCODE_DATA_BASE_DIR`                 | 홈 디렉터리 대신 `.zcode`가 들어 있는 디렉터리                                                                                                                                                                                |
+| `ZCODE_BUILTIN_PROVIDER_CONFIG_FILE`  | ZCode 설치에 들어 있는 `config/provider/zcode-builtin.json` 대신 읽을 내장 provider 설정                                                                                                                                      |
+| `ZCODE_PERSONAL_PROVIDER_CONFIG_FILE` | `.zcode/v2/provider_config.json` 대신 읽을 personal provider 설정                                                                                                                                                             |
+| `ZCODE_APP_VERSION`                   | ZCode Desktop 설치본의 버전 대신 모델 요청에 붙일 버전                                                                                                                                                                        |
+| `ZCODE_CREDENTIAL_SECRET`             | `enc:v2:env:` 항목을 봉인하는 ZCode의 관리 비밀입니다. `enc:v1:` 항목도 이 비밀로 먼저 열고, 이어서 플랫폼과 홈 디렉터리, 사용자에서 만든 값으로 엽니다.                                                                      |
+| `ZCODE_CREDENTIAL_SECRET_FILE`        | 관리 비밀이 든 파일입니다. 자격 증명 파일 옆의 `credential-secret` 대신 이 파일을 읽습니다. 두 변수를 모두 설정했거나 이 파일에 32바이트에서 4096바이트 사이의 비밀이 들어 있지 않으면 ZCode는 자격 증명 저장소를 거부합니다. |
+
+> [!WARNING]
+> ZCode는 자기 프로세스의 환경 변수를 실행하는 MCP 서버와 도구 셸에 그대로 넘기며, 이때 `ZCODE_CREDENTIAL_SECRET`이나 `ZCODE_CREDENTIAL_SECRET_FILE`을 제거하지 않습니다. 실행 설정에 비밀을 지정한 에이전트의 MCP 서버와 도구는 모두 그 값을 읽을 수 있습니다. 이를 감당할 수 있는 경우에만 `agents.providers.zcode.env`에 지정하세요.
 
 CLI에서 `paseo daemon config set`은 값을 먼저 JSON으로 읽습니다. 다만 `agents.providers` 아래의 각 프로바이더 이름은 동적 키라서 이 명령으로 프로바이더 하나를 지정할 수 없으므로, 그 프로바이더를 담는 객체를 넘기세요. 이 명령은 객체를 통째로 바꾸므로 먼저 `paseo daemon config get agents.providers`로 읽은 뒤 다른 프로바이더의 항목을 그대로 남기세요.
 
@@ -193,8 +198,10 @@ V3의 `session/compact`를 사용합니다.
 Paseo는 설치 시 데몬 호스트에서 `npm ci`로 런타임 의존성을 설치합니다.
 
 플러그인은 샌드박스 없이 데몬 사용자 권한으로 실행됩니다. `app-server` 인증에 사용하는 ZCode 로컬
-자격 증명과 설정은 읽기 전용으로 접근합니다. 자격 증명은 ZCode Desktop이 쓰는 OS 키링의 키로 엽니다.
-키링과 자격 증명 파일은 쓰지 않습니다. 토큰은 데몬 호스트에 머뭅니다. OS 키링은 비동기로 요청하고, 키링이 답한 내용은 프로세스가 종료될 때까지 기억합니다([결정 기록 14](docs/decisions/0014-ask-the-os-keyring-asynchronously-and-remember-its-key.md)).
+자격 증명과 설정은 읽기 전용으로 접근합니다. 자격 증명은 ZCode Desktop이 쓰는 키, 즉 OS 키링의 키나 비공개 파일 `credential-secret`의 비밀로
+엽니다([결정 기록 16](docs/decisions/0016-take-the-key-of-enc-v2-env-values-from-the-managed-secret-of-zcode.md)).
+ZCode가 거부하는 저장소는 플러그인도 거부하며, 그 이유는 플러그인 로그에 남습니다.
+키링과 그 파일, 자격 증명 파일은 쓰지 않습니다. 토큰은 데몬 호스트에 머뭅니다. OS 키링은 비동기로 요청하고, 키링이 답한 내용은 프로세스가 종료될 때까지 기억합니다([결정 기록 14](docs/decisions/0014-ask-the-os-keyring-asynchronously-and-remember-its-key.md)).
 
 저장소를 클론한 뒤 체크아웃 경로에서 설치하세요.
 

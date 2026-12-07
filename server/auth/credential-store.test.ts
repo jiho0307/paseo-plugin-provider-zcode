@@ -1,5 +1,5 @@
 import { createCipheriv, createHash, randomBytes } from "node:crypto";
-import { join, resolve } from "node:path";
+import { dirname, join, resolve } from "node:path";
 import { describe, expect, it } from "vitest";
 import { installationFromEntry, type ZCodeInstallation } from "../install";
 import {
@@ -9,11 +9,21 @@ import {
   keyringBindingPath,
   readCredentialStore,
   readCredentialStoreWithOsKey,
+  secretFromFile,
   type CredentialStoreDependencies,
   type KeyringModule,
   type KeyringSources,
+  type ManagedSecret,
+  type ManagedSecretRefusal,
+  type ManagedSecretResolution,
   type OsKeyMemory,
+  type PrivateSecretFile,
 } from "./credential-store";
+
+/** The key ZCode makes of its managed secret, which seals `enc:v2:env:` values. */
+function keyOfSecret(secret: string): Buffer {
+  return createHash("sha256").update(secret).digest();
+}
 
 function sealV2ForTest(plaintext: string, key: Buffer, source: "os" | "env"): string {
   const fingerprint = createHash("sha256").update(key).digest("hex").slice(0, 24);
@@ -26,6 +36,10 @@ function sealV2ForTest(plaintext: string, key: Buffer, source: "os" | "env"): st
 
 function encryptV2OsForTest(plaintext: string, key: Buffer): string {
   return sealV2ForTest(plaintext, key, "os");
+}
+
+function encryptV2EnvForTest(plaintext: string, secret: string): string {
+  return sealV2ForTest(plaintext, keyOfSecret(secret), "env");
 }
 
 function encryptV1ForTest(plaintext: string, secret: string): string {
@@ -87,12 +101,36 @@ function storeDependencies(osKey: Buffer | null, answers: KeyAnswers = {}) {
       return answers.reload ? answers.reload() : osKey;
     },
     resolvedOsKey: () => undefined,
+    resolveManagedSecret: () => null,
     resolveFallbackSecret: () => "test-secret",
   };
   return { deps, asked };
 }
 
+/** The same dependencies with ZCode's managed secret resolved the way the test needs it. */
+function withManagedSecret(deps: CredentialStoreDependencies, managed: ManagedSecretResolution) {
+  return { ...deps, resolveManagedSecret: () => managed };
+}
+
+/** The secret of a private file ZCode may have written next to a credentials file. */
+const fileSecret = "f".repeat(64);
+const discoveredSecret: ManagedSecret = { secret: fileSecret, configured: false };
+/** What ZCode refuses a launch that names its secret in both ways at once. */
+const refusedBothWays: ManagedSecretRefusal = {
+  refused: "ZCODE_CREDENTIAL_SECRET and ZCODE_CREDENTIAL_SECRET_FILE name the secret both ways",
+  configured: true,
+};
+/** What ZCode refuses a private file it found on its own, which is no secret it takes. */
+const refusedDiscoveredFile: ManagedSecretRefusal = {
+  refused: "The file credential-secret next to the credentials file is no secret ZCode takes",
+  configured: false,
+};
+
 const credentialsFile = resolve("/fake/home", ".zcode", "v2", "credentials.json");
+/** The file whose content binds a credentials directory to the key of the OS keyring. */
+const sourceFile = join(dirname(credentialsFile), "credential-source");
+const keyringKey = randomBytes(32);
+const sealedForKeyring = JSON.stringify({ kept: encryptV2OsForTest("kept-value", keyringKey) });
 
 /** The same dependencies, in a directory that holds the given files and no others. */
 function inDirectory(deps: CredentialStoreDependencies, files: Record<string, string | Error>) {
@@ -199,6 +237,207 @@ describe("readCredentialStore", () => {
     ).toEqual({ kept: "kept-value" });
     expect(asked.reloaded).toBe(1);
   });
+
+  it("opens a value the keyring key sealed in a directory bound to the keyring beside a file ZCode refuses", async () => {
+    // ZCode asks for the private file of a directory only while no key of the keyring binds it.
+    const { deps, asked } = storeDependencies(keyringKey);
+
+    expect(
+      await readCredentialStore(
+        credentialsFile,
+        inDirectory(withManagedSecret(deps, refusedDiscoveredFile), {
+          [sourceFile]: "os\n",
+          [credentialsFile]: sealedForKeyring,
+        }),
+      ),
+    ).toEqual({ kept: "kept-value" });
+    expect(asked.loaded).toEqual([credentialsFile]);
+  });
+
+  it("leaves every sealed entry out, and asks no keyring, in a directory ZCode refuses", async () => {
+    const rawFile = JSON.stringify({
+      plainKey: "plain-value",
+      v1Key: encryptV1ForTest("v1-secret", "test-secret"),
+      v2Key: encryptV2OsForTest("v2-os-secret", keyringKey),
+    });
+    const { deps, asked } = storeDependencies(keyringKey);
+
+    expect(
+      await readCredentialStore(
+        credentialsFile,
+        inDirectory(deps, { [sourceFile]: "file\n", [credentialsFile]: rawFile }),
+      ),
+    ).toEqual({ plainKey: "plain-value" });
+    expect(asked.loaded).toEqual([]);
+  });
+
+  it("decrypts enc:v2:env entries with the managed secret and never asks the keyring for them", async () => {
+    const rawFile = JSON.stringify({
+      plainKey: "plain-value",
+      v2Key: encryptV2EnvForTest("v2-env-secret", fileSecret),
+    });
+    const { deps, asked } = storeDependencies(null);
+
+    expect(
+      await readCredentialStore(
+        credentialsFile,
+        inDirectory(withManagedSecret(deps, discoveredSecret), { [credentialsFile]: rawFile }),
+      ),
+    ).toEqual({ plainKey: "plain-value", v2Key: "v2-env-secret" });
+    expect(asked.loaded).toEqual([]);
+  });
+
+  it("leaves an enc:v2:env entry out in a directory bound to the keyring", async () => {
+    // ZCode takes one key for a credentials file, and answers an unavailable store for a value
+    // that names another source, even beside the secret that sealed it.
+    const rawFile = JSON.stringify({
+      plainKey: "plain-value",
+      v2Key: encryptV2EnvForTest("v2-env-secret", fileSecret),
+    });
+    const { deps, asked } = storeDependencies(null);
+
+    expect(
+      await readCredentialStore(
+        credentialsFile,
+        inDirectory(withManagedSecret(deps, discoveredSecret), {
+          [sourceFile]: "os\n",
+          [credentialsFile]: rawFile,
+        }),
+      ),
+    ).toEqual({ plainKey: "plain-value" });
+    expect(asked.loaded).toEqual([]);
+  });
+
+  it.each<[string, ManagedSecretResolution]>([
+    ["no managed secret resolves", null],
+    [
+      "another secret sealed the entry",
+      { secret: "0".repeat(64), configured: false } satisfies ManagedSecret,
+    ],
+    ["ZCode refuses the managed secret", refusedBothWays],
+  ])("leaves enc:v2:env entries out when %s", async (_, managed) => {
+    const rawFile = JSON.stringify({
+      plainKey: "plain-value",
+      v2Key: encryptV2EnvForTest("v2-env-secret", fileSecret),
+    });
+    const { deps } = storeDependencies(null);
+
+    expect(
+      await readCredentialStore(
+        credentialsFile,
+        inDirectory(withManagedSecret(deps, managed), { [credentialsFile]: rawFile }),
+      ),
+    ).toEqual({ plainKey: "plain-value" });
+  });
+
+  it("opens an enc:v1 entry with each key ZCode tries for its first format", async () => {
+    // Old ZCode sealed with the secret as it was named, with that secret without the whitespace
+    // around it, and, from before a secret was configured, with the one it derives.
+    const named = "  configured-secret  ";
+    const rawFile = JSON.stringify({
+      asNamed: encryptV1ForTest("named-value", named),
+      trimmed: encryptV1ForTest("trimmed-value", named.trim()),
+      derived: encryptV1ForTest("derived-value", "test-secret"),
+      another: encryptV1ForTest("other-value", "another-secret"),
+    });
+    const { deps } = storeDependencies(null);
+
+    expect(
+      await readCredentialStore(
+        credentialsFile,
+        inDirectory(withManagedSecret(deps, { secret: named, configured: true }), {
+          [credentialsFile]: rawFile,
+        }),
+      ),
+    ).toEqual({ asNamed: "named-value", trimmed: "trimmed-value", derived: "derived-value" });
+  });
+
+  it("opens an enc:v1 entry that the secret of the private file sealed", async () => {
+    const rawFile = JSON.stringify({
+      fromFile: encryptV1ForTest("file-value", fileSecret),
+      derived: encryptV1ForTest("derived-value", "test-secret"),
+    });
+    const { deps } = storeDependencies(null);
+
+    expect(
+      await readCredentialStore(
+        credentialsFile,
+        inDirectory(withManagedSecret(deps, discoveredSecret), { [credentialsFile]: rawFile }),
+      ),
+    ).toEqual({ fromFile: "file-value", derived: "derived-value" });
+  });
+
+  it("opens an enc:v1 entry in a directory bound to the keyring with the derived secret only", async () => {
+    // Where the keyring keeps the key, ZCode takes no secret from a private file, so only the
+    // secret it derives from the platform, the home directory, and the user sealed such a value.
+    const rawFile = JSON.stringify({
+      fromFile: encryptV1ForTest("file-value", fileSecret),
+      derived: encryptV1ForTest("derived-value", "test-secret"),
+    });
+    const { deps } = storeDependencies(null);
+
+    expect(
+      await readCredentialStore(
+        credentialsFile,
+        inDirectory(withManagedSecret(deps, discoveredSecret), {
+          [sourceFile]: "os\n",
+          [credentialsFile]: rawFile,
+        }),
+      ),
+    ).toEqual({ derived: "derived-value" });
+  });
+});
+
+describe("secretFromFile", () => {
+  function secretFile(mode: number, content = fileSecret): PrivateSecretFile {
+    return { isFile: true, mode, content };
+  }
+
+  it("takes the secret of a private regular file that ZCode discovered", () => {
+    expect(secretFromFile(secretFile(0o100600), false, "linux")).toBe(fileSecret);
+    expect(secretFromFile(secretFile(0o100400), false, "linux")).toBe(fileSecret);
+  });
+
+  it.each([
+    ["group may read it", 0o100640],
+    ["others may read it", 0o100604],
+    ["anyone may write it", 0o100646],
+  ])("takes no secret from a discovered file that %s", (_, mode) => {
+    expect(secretFromFile(secretFile(mode), false, "linux")).toBeNull();
+    expect(secretFromFile(secretFile(mode), false, "darwin")).toBeNull();
+  });
+
+  it("asks no private mode on Windows, where ZCode asks none either", () => {
+    expect(secretFromFile(secretFile(0o100666), false, "win32")).toBe(fileSecret);
+  });
+
+  it("takes a file the launch named as it is", () => {
+    expect(secretFromFile(secretFile(0o100644), true, "linux")).toBe(fileSecret);
+  });
+
+  it("takes nothing from what is not a regular file, or from no file at all", () => {
+    expect(
+      secretFromFile({ isFile: false, mode: 0o100600, content: fileSecret }, false, "linux"),
+    ).toBeNull();
+    expect(secretFromFile(null, false, "linux")).toBeNull();
+    expect(secretFromFile(null, true, "linux")).toBeNull();
+  });
+
+  it.each([
+    ["31 bytes", "x".repeat(31)],
+    ["4097 bytes", "x".repeat(4097)],
+    ["30 bytes written as ten three-byte characters", "한".repeat(10)],
+  ])("takes no secret of %s", (_, content) => {
+    expect(secretFromFile(secretFile(0o100600, content), false, "linux")).toBeNull();
+  });
+
+  it.each([
+    ["32 bytes", "x".repeat(32)],
+    ["4096 bytes", "x".repeat(4096)],
+    ["33 bytes written as eleven three-byte characters", "한".repeat(11)],
+  ])("takes a secret of %s", (_, content) => {
+    expect(secretFromFile(secretFile(0o100600, content), false, "linux")).toBe(content);
+  });
 });
 
 describe("readCredentialStoreWithOsKey", () => {
@@ -248,6 +487,22 @@ describe("readCredentialStoreWithOsKey", () => {
     const { deps } = storeDependencies(osKey);
 
     expect(readCredentialStoreWithOsKey("/missing/credentials.json", deps, osKey)).toEqual({});
+  });
+
+  it("decrypts enc:v2:env entries with the managed secret and never offers the key it was given", () => {
+    const rawFile = JSON.stringify({
+      v2EnvKey: encryptV2EnvForTest("v2-env-secret", fileSecret),
+    });
+    const { deps, asked } = storeDependencies(osKey);
+
+    expect(
+      readCredentialStoreWithOsKey(
+        credentialsFile,
+        inDirectory(withManagedSecret(deps, discoveredSecret), { [credentialsFile]: rawFile }),
+        randomBytes(32),
+      ),
+    ).toEqual({ v2EnvKey: "v2-env-secret" });
+    expect(asked.loaded).toEqual([]);
   });
 });
 
@@ -312,6 +567,10 @@ interface FakeSourcesOptions {
   fileState?: () => string | undefined;
   /** The content of the file ZCode changes whenever it resets a credentials directory. */
   recoveryGeneration?: () => string | undefined;
+  /** The private file ZCode falls back to, when the machine has one. */
+  secretFile?: PrivateSecretFile;
+  /** Makes looking at that file fail, the way a directory nobody may search does. */
+  secretFileError?: Error;
 }
 
 /** Sources whose keyring and file state are variables, recording what they were asked. */
@@ -324,6 +583,7 @@ function fakeSources(options: FakeSourcesOptions = {}) {
   const asked = {
     loaded: [] as string[],
     constructed: [] as unknown[][],
+    secretFiles: [] as string[],
   };
   const warnings: string[] = [];
   const keyring: KeyringModule = {
@@ -354,6 +614,11 @@ function fakeSources(options: FakeSourcesOptions = {}) {
     },
     fileState: () => options.fileState?.(),
     recoveryGeneration: () => (options.recoveryGeneration ? options.recoveryGeneration() : ""),
+    readSecretFile(secretPath) {
+      asked.secretFiles.push(secretPath);
+      if (options.secretFileError) throw options.secretFileError;
+      return options.secretFile ?? null;
+    },
     warn: (message) => warnings.push(message),
   };
   return { sources, asked, warnings };
@@ -770,5 +1035,105 @@ describe("createDefaultCredentialStoreDependencies", () => {
     failing = false;
     expect(await deps.reloadOsKey(filePath)).toEqual(rotated);
     expect(fake.asked.constructed).toHaveLength(2);
+  });
+
+  it("resolves the managed secret from the private file next to the credentials file", () => {
+    const fake = fakeSources({ secretFile: { isFile: true, mode: 0o100600, content: fileSecret } });
+
+    expect(dependencies(fake).resolveManagedSecret(filePath)).toEqual(discoveredSecret);
+    expect(fake.asked.secretFiles).toEqual([join(dirname(filePath), "credential-secret")]);
+  });
+
+  it("resolves no managed secret when there is no file and the launch names none", () => {
+    const fake = fakeSources();
+
+    expect(dependencies(fake).resolveManagedSecret(filePath)).toBeNull();
+    expect(fake.asked.secretFiles).toEqual([join(dirname(filePath), "credential-secret")]);
+  });
+
+  it("refuses a discovered file that others may read, as ZCode refuses that store", () => {
+    const fake = fakeSources({ secretFile: { isFile: true, mode: 0o100644, content: fileSecret } });
+
+    expect(dependencies(fake).resolveManagedSecret(filePath)).toEqual(refusedDiscoveredFile);
+  });
+
+  it("refuses a discovered file that is no regular file", () => {
+    const fake = fakeSources({ secretFile: { isFile: false, mode: 0o40700, content: "" } });
+
+    expect(dependencies(fake).resolveManagedSecret(filePath)).toEqual(refusedDiscoveredFile);
+  });
+
+  it("refuses a secret file that cannot be looked at", () => {
+    const fake = fakeSources({
+      secretFileError: Object.assign(new Error("EACCES: permission denied"), { code: "EACCES" }),
+    });
+
+    expect(dependencies(fake).resolveManagedSecret(filePath)).toEqual({
+      refused: "The managed secret of ZCode cannot be read: EACCES: permission denied",
+      configured: false,
+    });
+  });
+
+  it("refuses a file the launch names that cannot be looked at", () => {
+    const fake = fakeSources({
+      secretFileError: Object.assign(new Error("EACCES: permission denied"), { code: "EACCES" }),
+    });
+
+    expect(
+      dependencies(fake, installation, {
+        ZCODE_CREDENTIAL_SECRET_FILE: "/etc/zcode/secret",
+      }).resolveManagedSecret(filePath),
+    ).toEqual({
+      refused: "The managed secret of ZCode cannot be read: EACCES: permission denied",
+      configured: true,
+    });
+  });
+
+  it("puts a secret the launch names before the file, and reads no file for it", () => {
+    const fake = fakeSources({ secretFile: { isFile: true, mode: 0o100600, content: fileSecret } });
+
+    expect(
+      dependencies(fake, installation, {
+        ZCODE_CREDENTIAL_SECRET: "configured-secret",
+      }).resolveManagedSecret(filePath),
+    ).toEqual({ secret: "configured-secret", configured: true });
+    expect(fake.asked.secretFiles).toEqual([]);
+  });
+
+  it("reads the file the launch names at its path, without asking for a private mode", () => {
+    const fake = fakeSources({ secretFile: { isFile: true, mode: 0o100644, content: fileSecret } });
+
+    expect(
+      dependencies(fake, installation, {
+        ZCODE_CREDENTIAL_SECRET_FILE: "/etc/zcode/secret",
+      }).resolveManagedSecret(filePath),
+    ).toEqual({ secret: fileSecret, configured: true });
+    expect(fake.asked.secretFiles).toEqual(["/etc/zcode/secret"]);
+  });
+
+  it("refuses a file the launch names that holds no secret", () => {
+    const fake = fakeSources();
+
+    expect(
+      dependencies(fake, installation, {
+        ZCODE_CREDENTIAL_SECRET_FILE: "/etc/zcode/secret",
+      }).resolveManagedSecret(filePath),
+    ).toEqual({
+      refused: "The file ZCODE_CREDENTIAL_SECRET_FILE names holds no managed secret",
+      configured: true,
+    });
+    expect(fake.asked.secretFiles).toEqual(["/etc/zcode/secret"]);
+  });
+
+  it("refuses the secret when the launch names it both ways, as ZCode refuses that launch", () => {
+    const fake = fakeSources({ secretFile: { isFile: true, mode: 0o100600, content: fileSecret } });
+
+    expect(
+      dependencies(fake, installation, {
+        ZCODE_CREDENTIAL_SECRET: "configured-secret",
+        ZCODE_CREDENTIAL_SECRET_FILE: "/etc/zcode/secret",
+      }).resolveManagedSecret(filePath),
+    ).toEqual(refusedBothWays);
+    expect(fake.asked.secretFiles).toEqual([]);
   });
 });

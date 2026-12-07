@@ -45,6 +45,7 @@ function keyringWithoutKey(loaded: string[]): KeyringSources {
     },
     fileState: () => undefined,
     recoveryGeneration: () => "",
+    readSecretFile: () => null,
     warn() {},
   };
 }
@@ -71,6 +72,7 @@ function storeIn(files: Record<string, string>): CredentialStoreDependencies {
       return null;
     },
     resolvedOsKey: () => undefined,
+    resolveManagedSecret: () => null,
     resolveFallbackSecret: () => "test-secret",
   };
 }
