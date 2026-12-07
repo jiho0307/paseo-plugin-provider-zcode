@@ -8,7 +8,7 @@ import {
   useSubscription,
   useTranslation,
 } from "@getpaseo/plugin/client";
-import { Icon } from "@getpaseo/plugin/client/ui";
+import { Icon, ScrollView } from "@getpaseo/plugin/client/ui";
 import { useEffect, useState } from "react";
 import { Pressable, StyleSheet, Text, View } from "react-native";
 import { cancelBackgroundWork, watchBackgroundWork } from "../shared/background-work";
@@ -122,11 +122,26 @@ function BackgroundWorkList({
   const [works, setWorks] = useState<BackgroundWork[]>([]);
   const subscription = useSubscription(watchBackgroundWork, { agentId }, setWorks);
   if (subscription.status === "error") {
-    return <Text style={{ color: theme.colors.statusDanger }}>{t("loadError")}</Text>;
+    return (
+      <Text style={[styles.message, { color: theme.colors.statusDanger }]}>{t("loadError")}</Text>
+    );
   }
-  return works.map((work) => (
-    <BackgroundWorkRow key={work.workId} agentId={agentId} work={work} now={now} theme={theme} />
-  ));
+  // Since Paseo 0.20.0 a popover body comes without host padding or scrolling.
+  return (
+    <View style={styles.list}>
+      <ScrollView style={styles.scroll} contentContainerStyle={styles.rows}>
+        {works.map((work) => (
+          <BackgroundWorkRow
+            key={work.workId}
+            agentId={agentId}
+            work={work}
+            now={now}
+            theme={theme}
+          />
+        ))}
+      </ScrollView>
+    </View>
+  );
 }
 
 function RunningIcon({ size }: PluginButtonIconProps) {
@@ -134,6 +149,10 @@ function RunningIcon({ size }: PluginButtonIconProps) {
 }
 
 const styles = StyleSheet.create({
+  list: { flex: 1, minHeight: 0 },
+  scroll: { flex: 1 },
+  rows: { padding: 12, gap: 8 },
+  message: { padding: 12 },
   row: { flexDirection: "row", alignItems: "center", gap: 12 },
   details: { flex: 1, minWidth: 0 },
   title: { fontSize: 14, fontWeight: "500" },
