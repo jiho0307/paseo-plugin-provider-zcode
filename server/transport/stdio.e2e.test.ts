@@ -5,7 +5,8 @@ import { join } from "node:path";
 import { describe, expect, it } from "vitest";
 import { z } from "zod";
 import { attachHostReverseRpcResponders } from "../auth/runtime-headers";
-import { DEFAULT_ZCODE_COMMAND, personalProviderConfigFilePath } from "../launch";
+import { personalProviderConfigFilePath } from "../launch";
+import { localDesktopLaunch } from "../provider-fixtures";
 import { spawnZCodeProcessChannel } from "./process-channel";
 import { createStdioTransport } from "./stdio";
 
@@ -37,8 +38,7 @@ describe("ZCode stdio transport E2E", () => {
       mkdirSync(dataDir, { recursive: true });
       const channel = spawnZCodeProcessChannel(
         {
-          command: DEFAULT_ZCODE_COMMAND[0],
-          args: DEFAULT_ZCODE_COMMAND.slice(1),
+          ...localDesktopLaunch(),
           env: {
             ...process.env,
             // The shell of a running agent exports the plugin's pinned copy of the built-in

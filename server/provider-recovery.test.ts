@@ -1,11 +1,11 @@
 import type { ProviderEvent } from "@getpaseo/plugin/server/provider";
 import { describe, expect, it } from "vitest";
 import { DEFAULT_ZCODE_MODES } from "./catalog";
-import { DEFAULT_ZCODE_COMMAND } from "./launch";
 import { createZCodeProvider } from "./provider";
 import {
   createFakeZCodeTransport,
   DEFAULT_SESSION_CONFIG,
+  desktopLaunch,
   flushMicrotasks,
   keepBuiltinConfigInPlace,
 } from "./provider-fixtures";
@@ -89,7 +89,7 @@ describe("ZCode provider recovery", () => {
     const connection = await provider.connect({
       versions: [1],
       capabilities: ["prompt.message"],
-      launch: { command: DEFAULT_ZCODE_COMMAND[0], args: [], env: {} },
+      launch: desktopLaunch(),
     });
     const events: ProviderEvent[] = [];
     connection.onEvent((event) => events.push(event));
@@ -180,7 +180,7 @@ describe("ZCode provider recovery", () => {
     const connection = await provider.connect({
       versions: [1],
       capabilities: ["prompt.message"],
-      launch: { command: DEFAULT_ZCODE_COMMAND[0], args: [], env: {} },
+      launch: desktopLaunch(),
     });
     const events: ProviderEvent[] = [];
     connection.onEvent((event) => events.push(event));
@@ -292,7 +292,7 @@ describe("ZCode provider recovery", () => {
     const connection = await provider.connect({
       versions: [1],
       capabilities: ["prompt.message"],
-      launch: { command: DEFAULT_ZCODE_COMMAND[0], args: [], env: {} },
+      launch: desktopLaunch(),
     });
     const events: ProviderEvent[] = [];
     connection.onEvent((event) => events.push(event));
@@ -411,7 +411,7 @@ describe("ZCode provider recovery", () => {
     const connection = await provider.connect({
       versions: [1],
       capabilities: ["prompt.message"],
-      launch: { command: DEFAULT_ZCODE_COMMAND[0], args: [], env: {} },
+      launch: desktopLaunch(),
     });
     const events: ProviderEvent[] = [];
     connection.onEvent((event) => events.push(event));

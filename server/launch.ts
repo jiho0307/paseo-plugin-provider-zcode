@@ -11,12 +11,10 @@ import {
 import { createDefaultFetchJson, createProjectTokenResolver } from "./auth/project-token";
 import { buildAccountProviderConfig, readBuiltinProviderConfigFile } from "./auth/provider-config";
 import { attachHostReverseRpcResponders } from "./auth/runtime-headers";
-import { resolveBuiltinConfig } from "./builtin-config";
+import { type BuiltinConfig, resolveBuiltinConfig } from "./builtin-config";
 import { forwardStderrLines } from "./transport/stderr";
 import { spawnZCodeProcessChannel } from "./transport/process-channel";
 import { createStdioTransport, type ZCodeTransport } from "./transport/stdio";
-
-export { DEFAULT_ZCODE_COMMAND } from "./builtin-config";
 
 export function personalProviderConfigFilePath(
   env: Readonly<Record<string, string | undefined>>,
@@ -27,24 +25,24 @@ export function personalProviderConfigFilePath(
   );
 }
 
-export function withBuiltinProviderConfigEnv(launch: ProviderLaunch, path: string): ProviderLaunch {
+export function withBuiltinProviderConfigEnv(
+  launch: ProviderLaunch,
+  config: BuiltinConfig,
+): ProviderLaunch {
   return {
     ...launch,
     env: {
       ...launch.env,
       // ZCode uses the supplied builtin path for its revision only when both paths are explicit.
-      ZCODE_BUILTIN_PROVIDER_CONFIG_FILE: path,
+      ZCODE_BUILTIN_PROVIDER_CONFIG_FILE: config.path,
       ZCODE_PERSONAL_PROVIDER_CONFIG_FILE: personalProviderConfigFilePath(launch.env),
     },
   };
 }
 
-export function pinBuiltinConfig(
-  launch: ProviderLaunch,
-  config: ReturnType<typeof resolveBuiltinConfig>,
-) {
+export function pinBuiltinConfig(launch: ProviderLaunch, config: BuiltinConfig) {
   if (config.cachedContent === undefined) {
-    return { launch: withBuiltinProviderConfigEnv(launch, config.path), dispose() {} };
+    return { launch: withBuiltinProviderConfigEnv(launch, config), dispose() {} };
   }
 
   // app-server locks and watches this path. Keep Desktop's cache read-only and pin this revision.
@@ -53,7 +51,10 @@ export function pinBuiltinConfig(
   const path = join(directory, "zcode-builtin.json");
   try {
     writeFileSync(path, config.cachedContent, { mode: 0o600 });
-    return { launch: withBuiltinProviderConfigEnv(launch, path), dispose };
+    return {
+      launch: withBuiltinProviderConfigEnv(launch, { ...config, path }),
+      dispose,
+    };
   } catch (error) {
     dispose();
     throw error;

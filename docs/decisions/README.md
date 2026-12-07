@@ -21,6 +21,7 @@ record is an event, not a step: most commits need none.
 - [9. Replicate Paseo formatters](0009-replicate-paseo-formatters.md)
 - [10. Restore MCP before V4 subscription](0010-restore-mcp-before-v4-subscription.md)
 - [11. Forward custom compaction instructions](0011-forward-custom-compaction-instructions.md)
+- [12. Locate the installation once and run ZCode with the Paseo runtime](0012-locate-the-installation-once-and-run-zcode-with-the-paseo-runtime.md)
 
 ## Writing a record
 

@@ -3,9 +3,10 @@ import type {
   ProviderLaunch,
   ProviderSessionConfig,
 } from "@getpaseo/plugin/server/provider";
-import type { resolveBuiltinConfig } from "./builtin-config";
+import type { BuiltinConfig } from "./builtin-config";
 import { z } from "zod";
-import { DEFAULT_ZCODE_COMMAND, withBuiltinProviderConfigEnv } from "./launch";
+import { withBuiltinProviderConfigEnv } from "./launch";
+import { localZCodeInstallSources, searchZCodeInstallation } from "./install";
 import { createZCodeProvider } from "./provider";
 import { createBackgroundWork } from "./session/background-work";
 import type { ZCodeNotification, ZCodeServerRequest } from "./transport/protocol";
@@ -271,12 +272,29 @@ export function settingsFrame(seq: number, ...deltas: unknown[]): ZCodeNotificat
   };
 }
 
+/** A Desktop launch whose entry sits in the AUR layout, so path derivation needs no real install. */
+export function desktopLaunch(): ProviderLaunch {
+  return {
+    command: "/runtime/node",
+    args: ["/usr/lib/zcode/glm/zcode.cjs", "app-server", "--stdio"],
+    env: {},
+  };
+}
+
+/** The launch that runs the ZCode Desktop installed on this machine, for the e2e tests. */
+export function localDesktopLaunch(): ProviderLaunch {
+  const { installation } = searchZCodeInstallation(localZCodeInstallSources());
+  if (!installation) throw new Error("ZCode Desktop is not installed on this machine");
+  return {
+    command: process.execPath,
+    args: [installation.entry, "app-server", "--stdio"],
+    env: {},
+  };
+}
+
 /** Answers connect() as pinBuiltinConfig does when there is no cache to pin, so no file is written. */
-export function keepBuiltinConfigInPlace(
-  launch: ProviderLaunch,
-  config: ReturnType<typeof resolveBuiltinConfig>,
-) {
-  return { launch: withBuiltinProviderConfigEnv(launch, config.path), dispose() {} };
+export function keepBuiltinConfigInPlace(launch: ProviderLaunch, config: BuiltinConfig) {
+  return { launch: withBuiltinProviderConfigEnv(launch, config), dispose() {} };
 }
 
 export async function openConfiguredSession(config: ProviderSessionConfig, resume = false) {
@@ -299,7 +317,7 @@ export async function openConfiguredSession(config: ProviderSessionConfig, resum
       "prompt.message",
       "prompt.command",
     ],
-    launch: { command: DEFAULT_ZCODE_COMMAND[0], args: [], env: {} },
+    launch: desktopLaunch(),
   });
   const events: ProviderEvent[] = [];
   connection.onEvent((event) => events.push(event));
@@ -326,7 +344,7 @@ export async function openImageSession() {
   const connection = await provider.connect({
     versions: [1],
     capabilities: ["prompt.message", "prompt.image", "prompt.steer"],
-    launch: { command: DEFAULT_ZCODE_COMMAND[0], args: [], env: {} },
+    launch: desktopLaunch(),
   });
   await connection.send({
     type: "session.open",
