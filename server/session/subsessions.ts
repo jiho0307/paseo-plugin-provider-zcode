@@ -317,16 +317,25 @@ export async function closeDescendants(
   parent: ActiveSession,
   context: SubsessionContext,
 ): Promise<void> {
-  for (const childId of Array.from(parent.childSessionIds)) {
-    parent.childSessionIds.delete(childId);
-    const child = context.sessions.get(childId);
-    if (!child) {
-      continue;
+  // Forgotten before anything is awaited, so that a session Paseo opened again meanwhile is not
+  // taken for one of them.
+  const descendants: ActiveSession[] = [];
+  function forget(session: ActiveSession): void {
+    for (const childId of Array.from(session.childSessionIds)) {
+      session.childSessionIds.delete(childId);
+      const child = context.sessions.get(childId);
+      if (!child) {
+        continue;
+      }
+      forget(child);
+      context.sessions.delete(childId);
+      context.sessionsByTopic.delete(child.topic);
+      descendants.push(child);
     }
-    await closeDescendants(child, context);
-    context.sessions.delete(childId);
-    context.sessionsByTopic.delete(child.topic);
+  }
+  forget(parent);
+  for (const child of descendants) {
     await unsubscribeV4(context.transport, child.topic, context.connectionId, child.subscriptionId);
-    context.emit({ type: "session.closed", sessionId: childId });
+    context.emit({ type: "session.closed", sessionId: child.paseoSessionId });
   }
 }

@@ -31,6 +31,13 @@ export interface ActiveSession {
   thinkingOption?: string;
   /** The last ZCode session config seen in frames, to detect changes made inside ZCode. */
   zcodeConfig: V4SessionConfig | null;
+  /**
+   * True once a user message of the session was seen. ZCode stores a session from its first input
+   * on, and none before.
+   */
+  hasUserInput?: boolean;
+  /** True for a session Paseo asked not to persist, which has nothing to be opened again from. */
+  notPersisted?: boolean;
 }
 
 export interface SessionFrame {
