@@ -28,6 +28,7 @@ record is an event, not a step: most commits need none.
 - [16. Take the key of enc:v2:env values from the managed secret of ZCode](0016-take-the-key-of-enc-v2-env-values-from-the-managed-secret-of-zcode.md)
 - [17. Start a new ZCode process for a connection whose process ended](0017-start-a-new-zcode-process-for-a-connection-whose-process-ended.md)
 - [18. End an idle session for Paseo to open again](0018-end-an-idle-session-for-paseo-to-open-again.md)
+- [19. Stand in for ZCode Desktop in the token exchange, and create no API key](0019-stand-in-for-zcode-desktop-in-the-token-exchange-and-create-no-api-key.md)
 
 ## Writing a record
 

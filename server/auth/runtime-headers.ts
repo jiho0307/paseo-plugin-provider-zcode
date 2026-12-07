@@ -19,6 +19,7 @@ const runtimeHeadersParamsSchema = z.object({
     })
     .optional(),
   rejectedProjectTokenFingerprint: z.string().optional(),
+  expectedAccountScope: z.string().optional(),
 });
 
 // The limits ZCode puts on the cipher bridge. A sealed value carries its plaintext in base64,
@@ -158,9 +159,14 @@ export function attachHostReverseRpcResponders(
         return;
       }
 
-      const rejectedFingerprint = parsed.success
-        ? parsed.data.rejectedProjectTokenFingerprint
-        : undefined;
+      // ZCode names both of a retry after the model rejected a token: the token, and the account
+      // it was minted for.
+      const retry = parsed.success
+        ? {
+            rejectedFingerprint: parsed.data.rejectedProjectTokenFingerprint,
+            expectedAccountScope: parsed.data.expectedAccountScope,
+          }
+        : {};
 
       // The OS keyring may still be waiting for a person, so nothing is answered before it did.
       // Every step reports a failure as an answer: a request left without one stalls the model
@@ -178,7 +184,7 @@ export function attachHostReverseRpcResponders(
             if (auth.type === "api-key") {
               return { headersApplied: true, requestAuth: { apiKey: auth.apiKey } };
             }
-            return options.resolveProjectToken(family, { rejectedFingerprint }).then(
+            return options.resolveProjectToken(family, retry).then(
               (material): RuntimeHeadersAnswer => ({
                 headersApplied: true,
                 requestAuth: {

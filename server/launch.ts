@@ -86,10 +86,14 @@ export async function defaultPrepareTransport(
     startupDeadline = AbortSignal.timeout(15_000),
     readStore: readCredentials,
     readBuiltin = readBuiltinProviderConfigFile,
+    resolveBuiltin = resolveBuiltinConfig,
+    fetchJson = createDefaultFetchJson(),
   }: {
     startupDeadline?: AbortSignal;
     readStore?: () => Promise<Record<string, string>>;
     readBuiltin?: typeof readBuiltinProviderConfigFile;
+    resolveBuiltin?: typeof resolveBuiltinConfig;
+    fetchJson?: (url: string, init: RequestInit) => Promise<unknown>;
   } = {},
 ): Promise<void> {
   const credentialsPath = defaultCredentialsFilePath(launch.env);
@@ -101,9 +105,12 @@ export async function defaultPrepareTransport(
     return readCredentials ? readCredentials() : readCredentialStore(credentialsPath, storeDeps);
   }
 
+  const builtin = resolveBuiltin(launch);
   const tokenResolver = createProjectTokenResolver({
     readStore,
-    fetchJson: createDefaultFetchJson(),
+    fetchJson,
+    // ZCode Desktop names its own version when it asks for a token, which is asked for in its place.
+    clientVersion: builtin.appVersion,
   });
 
   function warn(message: string): void {
@@ -118,7 +125,7 @@ export async function defaultPrepareTransport(
     warn,
   });
 
-  const builtinPath = resolveBuiltinConfig(launch).path;
+  const builtinPath = builtin.path;
   const builtinRaw = readBuiltin(builtinPath);
 
   async function prepareAccountConfig(): Promise<void> {

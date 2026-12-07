@@ -44,6 +44,8 @@ ZCode가 프로바이더 목록에 보이지 않으면 `paseo plugin ls`로 대�
 
 로그인했는데도 계정 모델이 목록에 보이지 않으면, 플러그인이 ZCode Desktop이 로그인을 봉인할 때 쓴 키를 읽지 못한 것입니다. 이 키는 OS 키링에 있고, ZCode Desktop이 첫 로그인 때 쓸 수 있는 키링을 찾지 못했으면 `credentials.json` 옆의 비공개 파일 `credential-secret`에 있습니다. `paseo plugin logs paseo-plugin-provider-zcode` 명령으로 읽지 못한 키링과 ZCode가 거부하는 비밀 파일이나 실행 설정을 확인할 수 있습니다. macOS에서 Paseo Desktop을 쓸 때는 시스템 `security` 도구의 "ZCode Credential Encryption" 키체인 항목 접근 허용을 물을 수 있습니다. 자세한 동작과 보안 영향은 [알려진 제한 문서](docs/known-limitations/macos-keychain-read-with-security-tool.md)를 참고하세요.
 
+턴이 `No zcode-api-key found`로 끝나면 로그인한 뒤 ZCode Desktop에서 프롬프트를 아직 한 번도 보내지 않았기 때문입니다. ZCode Desktop은 첫 프롬프트로 토큰을 요청할 때 그 키를 만들며, 플러그인은 그 키로 토큰만 요청할 뿐 키를 새로 만들지 않습니다. ZCode Desktop에서 프롬프트를 한 번 보낸 뒤 다시 시도하세요. 자세한 내용은 [알려진 제약사항](docs/known-limitations/account-models-need-a-prompt-in-zcode-desktop.md)을 참고하세요.
+
 ### 플러그인이 ZCode를 찾는 위치
 
 표준 위치에 설치한 ZCode Desktop은 설정 없이 찾습니다.

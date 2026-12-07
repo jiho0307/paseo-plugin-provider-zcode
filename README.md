@@ -51,6 +51,12 @@ ask whether the system `security` tool may use the keychain item "ZCode Credenti
 see the [known limitation](docs/known-limitations/macos-keychain-read-with-security-tool.md) for
 details and security implications.
 
+If a turn ends with `No zcode-api-key found`, no prompt was sent in ZCode Desktop since the
+sign-in. ZCode Desktop creates that key when it first asks ZCode for a token, which its first
+prompt makes it do; the plugin asks for a token for that key and creates none. Send a prompt in
+ZCode Desktop, then the turn again; see the
+[known limitation](docs/known-limitations/account-models-need-a-prompt-in-zcode-desktop.md).
+
 ### Where the plugin looks for ZCode
 
 ZCode Desktop is found without configuration when it is installed in a standard location.

@@ -1,5 +1,6 @@
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
+import { createFakeTransport, flush } from "./auth/runtime-headers-fixtures";
 import {
   defaultPrepareTransport,
   personalProviderConfigFilePath,
@@ -120,5 +121,57 @@ describe("defaultPrepareTransport", () => {
         }),
       },
     ]);
+  });
+
+  it("asks for a project token in the name of the Desktop app whose ZCode it runs", async () => {
+    const { transport, emitServerRequest } = createFakeTransport();
+    const tokenBodies: string[] = [];
+    await defaultPrepareTransport(
+      transport,
+      { command: "node", args: [], env: { ZCODE_BUILTIN_PROVIDER_CONFIG_FILE: "/builtin.json" } },
+      {
+        readStore: async () => ({ "oauth:zai:access_token": "a-test-login-token" }),
+        readBuiltin: () => null,
+        resolveBuiltin: () => ({ path: "/builtin.json", revision: 47, appVersion: "4.2.0" }),
+        fetchJson: async (url, init) => {
+          if (url.endsWith("/getCustomerInfo")) {
+            return {
+              data: {
+                organizations: [
+                  {
+                    organizationId: "org-1",
+                    organizationName: "默认机构",
+                    projects: [{ projectId: "proj-1", projectName: "默认项目" }],
+                  },
+                ],
+              },
+            };
+          }
+          if (url.endsWith("/api_keys")) {
+            return { data: [{ apiKey: "key-1", name: "zcode-api-key" }] };
+          }
+          tokenBodies.push(String(init.body));
+          return {
+            code: 200,
+            data: {
+              accessToken: "pat-token",
+              tokenType: "Bearer",
+              expiresIn: 3_600,
+              // 2100-01-01, after the clock of any run.
+              expiresAt: 4_102_444_800,
+            },
+          };
+        },
+      },
+    );
+
+    emitServerRequest({
+      id: 1,
+      method: "interaction/requestProviderRuntimeHeaders",
+      params: { providerId: "account:zai-individual-coding-plan" },
+    });
+    await flush();
+
+    expect(tokenBodies).toEqual([JSON.stringify({ clientType: "zcode", clientVersion: "4.2.0" })]);
   });
 });
