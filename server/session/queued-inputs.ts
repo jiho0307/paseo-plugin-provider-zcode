@@ -100,10 +100,11 @@ export async function reconcileQueuedInputs(
         result.commandId === commandId &&
         result.status === "failed"
       ) {
+        // ZCode answers a discarded steer with its own kind, `guide`, and loses it the same way.
         if (
           result.reasonCode === "fault.command.inputDiscardedOnRestart" &&
           result.result?.type === "inputDisposition" &&
-          result.result.delivery === "queue"
+          (result.result.delivery === "queue" || result.result.delivery === "guide")
         ) {
           await queuedInputs.warn(commandId);
           await queuedInputs.remove(commandId);

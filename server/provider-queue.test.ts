@@ -193,7 +193,7 @@ describe("ZCode provider queue", () => {
     await connection.send(open);
     await flushMicrotasks();
     fake.setPromptAck({ status: "accepted", result: { type: "inputAccepted", delivery: "queue" } });
-    for (const id of ["live", "promoted", "discarded", "cancelled", "unknown"]) {
+    for (const id of ["live", "promoted", "discarded", "steered", "cancelled", "unknown"]) {
       await connection.send({
         type: "session.prompt",
         sessionId: open.sessionId,
@@ -205,10 +205,10 @@ describe("ZCode provider queue", () => {
       });
       await flushMicrotasks();
     }
-    expect([...ids]).toEqual(["live", "promoted", "discarded", "cancelled", "unknown"]);
+    expect([...ids]).toEqual(["live", "promoted", "discarded", "steered", "cancelled", "unknown"]);
     fake.emitNotification(snapshotFrame(1, "running", "running", "live"));
     await flushMicrotasks();
-    expect([...ids]).toEqual(["promoted", "discarded", "cancelled", "unknown"]);
+    expect([...ids]).toEqual(["promoted", "discarded", "steered", "cancelled", "unknown"]);
     expect(warnings).toEqual([]);
     await connection.close();
 
@@ -224,6 +224,15 @@ describe("ZCode provider queue", () => {
             status: "failed",
             reasonCode: "fault.command.inputDiscardedOnRestart",
             result: { type: "inputDisposition", delivery: "queue" },
+          },
+        },
+        {
+          key: key("steered"),
+          result: {
+            commandId: "steered",
+            status: "failed",
+            reasonCode: "fault.command.inputDiscardedOnRestart",
+            result: { type: "inputDisposition", delivery: "guide" },
           },
         },
         {
@@ -247,11 +256,13 @@ describe("ZCode provider queue", () => {
     expect(fake.calls.filter(({ method }) => method === "v4/commands/query")).toEqual([
       {
         method: "v4/commands/query",
-        params: { commands: ["promoted", "discarded", "cancelled", "unknown"].map(key) },
+        params: {
+          commands: ["promoted", "discarded", "steered", "cancelled", "unknown"].map(key),
+        },
       },
     ]);
     expect(fake.calls.filter(({ method }) => method === "v4/command")).toEqual([]);
-    expect(warnings).toEqual(["discarded"]);
+    expect(warnings).toEqual(["discarded", "steered"]);
     expect([...ids]).toEqual(["unknown"]);
     await resumed.close();
   });
