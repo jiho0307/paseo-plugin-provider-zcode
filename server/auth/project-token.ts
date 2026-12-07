@@ -13,7 +13,6 @@ const DEFAULT_PROJECT_NAME = "默认项目";
 const TEAM_PROJECT_TYPE = "2";
 const REFRESH_LEAD_MS = 120_000;
 const REQUEST_TIMEOUT_MS = 15_000;
-const DEFAULT_TOKEN_TTL_SEC = 1_800;
 
 export class ProjectTokenError extends Error {
   readonly code: string;
@@ -102,13 +101,30 @@ const apiKeysResponseSchema = z.object({
   ),
 });
 
+// The codes BigModel and Z.AI answer a successful request with.
+const successCodeSchema = z.union([z.literal(200), z.literal(0), z.literal("200"), z.literal("0")]);
+
+// ZCode takes a token that leaves `enable` out as enabled, and fails any other shape.
 const accessTokenResponseSchema = z.object({
-  data: z.object({
-    accessToken: z.string().min(1),
-    expiresIn: z.number().positive().optional(),
-    expiresAt: z.number().positive().optional(),
-  }),
+  code: successCodeSchema,
+  data: z.union([
+    z.object({ enable: z.literal(false) }),
+    z.object({
+      enable: z.literal(true).optional(),
+      accessToken: z.string().trim().min(1),
+      tokenType: z.literal("Bearer"),
+      expiresIn: z.number().positive(),
+      expiresAt: z.number().positive(),
+    }),
+  ]),
 });
+
+function invalidTokenResponse(): ProjectTokenError {
+  return new ProjectTokenError(
+    "project_token_exchange_invalid",
+    "Unexpected response while minting ZCode project access token",
+  );
+}
 
 export function createDefaultFetchJson(): (url: string, init: RequestInit) => Promise<unknown> {
   return async function fetchJson(url: string, init: RequestInit): Promise<unknown> {
@@ -279,6 +295,7 @@ export function createProjectTokenResolver(
 
       const location = await resolveLocation(family, loginToken, loginHash);
       const origin = FAMILY_ORIGIN[family];
+      const requestedAt = now();
       const tokenRaw = await deps.fetchJson(
         `${origin}/api/biz/v1/organization/${encodeURIComponent(location.organizationId)}/projects/${encodeURIComponent(location.projectId)}/api_keys/${encodeURIComponent(location.apiKeyId)}/access_tokens`,
         {
@@ -296,16 +313,24 @@ export function createProjectTokenResolver(
       );
       const parsedToken = accessTokenResponseSchema.safeParse(tokenRaw);
       if (!parsedToken.success) {
+        throw invalidTokenResponse();
+      }
+      const token = parsedToken.data.data;
+      if (token.enable === false) {
+        // The account has turned the key off, so a token minted from it before is no good either.
+        tokens.delete(family);
         throw new ProjectTokenError(
-          "project_token_exchange_invalid",
-          "Unexpected response while minting ZCode project access token",
+          "project_token_disabled",
+          "The zcode-api-key is disabled in the ZCode account",
         );
       }
 
-      const expiresAtMs =
-        parsedToken.data.data.expiresAt !== undefined
-          ? parsedToken.data.data.expiresAt * 1_000
-          : now() + (parsedToken.data.data.expiresIn ?? DEFAULT_TOKEN_TTL_SEC) * 1_000;
+      // ZCode counts the lifetime from the request, so that the time the answer took does not
+      // extend the token, and ends the token at whichever of the two comes first.
+      const expiresAtMs = Math.min(token.expiresAt * 1_000, requestedAt + token.expiresIn * 1_000);
+      if (!Number.isFinite(expiresAtMs) || expiresAtMs <= now()) {
+        throw invalidTokenResponse();
+      }
 
       const accountScope = sha256Hex(
         JSON.stringify([
@@ -317,7 +342,7 @@ export function createProjectTokenResolver(
         ]),
       );
       const material: ProjectTokenMaterial = {
-        token: parsedToken.data.data.accessToken,
+        token: token.accessToken,
         apiKeyId: location.apiKeyId,
         accountScope,
       };
