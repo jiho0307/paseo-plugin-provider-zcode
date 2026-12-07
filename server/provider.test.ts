@@ -636,6 +636,82 @@ describe("createZCodeProvider", () => {
     await connection.close();
   });
 
+  it("refuses a slash command that arrives as the text of a steer, instead of passing it to the turn", async () => {
+    // Paseo asks for commands and steer together; the commands are what the steer is checked against.
+    const fake = createFakeZCodeTransport(snapshotFrame(1, "draft", "running"));
+    const provider = createZCodeProvider({
+      createTransport: () => fake.transport,
+      prepareTransport: async () => {},
+      pinBuiltinConfig: keepBuiltinConfigInPlace,
+      resolveCatalog: () => ({ models: [], modes: [] }),
+    });
+    const connection = await provider.connect({
+      versions: [1],
+      capabilities: ["prompt.message", "prompt.command", "prompt.steer"],
+      launch: desktopLaunch(),
+    });
+    const events: ProviderEvent[] = [];
+    connection.onEvent((event) => events.push(event));
+    await connection.send({
+      type: "session.open",
+      requestId: "open",
+      sessionId: "paseo-1",
+      config: DEFAULT_SESSION_CONFIG,
+      history: "replay",
+    });
+    await flushMicrotasks();
+    fake.emitNotification(snapshotFrame(2, "running", "running", "turn-1"));
+    const callsBefore = fake.calls.length;
+    const steer = (clientMessageId: string, text: string) =>
+      connection.send({
+        type: "session.prompt",
+        sessionId: "paseo-1",
+        prompt: {
+          clientMessageId,
+          delivery: "steer",
+          input: { type: "message", content: [{ type: "text", text }] },
+        },
+      });
+
+    await steer("compact", "/compact keep only the last exchange");
+    await steer("init", "/init add tests");
+    await steer("unannounced", "/unannounced argument");
+    await steer("skill", "/skill:deploy the steps");
+    await steer("prose", "Explain what /compact does");
+    await flushMicrotasks();
+
+    const betweenTurns = (command: string) =>
+      `ZCode runs /${command} only between turns. Interrupt the turn first, or send the command after it ends.`;
+    const result = { type: "session.prompt_result", sessionId: "paseo-1" };
+    expect(events.filter((event) => event.type === "session.prompt_result")).toEqual([
+      {
+        ...result,
+        clientMessageId: "compact",
+        result: { type: "failed", error: { message: betweenTurns("compact") } },
+      },
+      {
+        ...result,
+        clientMessageId: "init",
+        result: { type: "failed", error: { message: betweenTurns("init") } },
+      },
+      { ...result, clientMessageId: "unannounced", result: { type: "steer", turnId: "turn-1" } },
+      { ...result, clientMessageId: "skill", result: { type: "steer", turnId: "turn-1" } },
+      { ...result, clientMessageId: "prose", result: { type: "steer", turnId: "turn-1" } },
+    ]);
+    expect(fake.calls.slice(callsBefore).map(({ params }) => params)).toMatchObject([
+      { type: "sendText", payload: { text: "/unannounced argument", requestedDelivery: "guide" } },
+      {
+        type: "sendText",
+        payload: { text: "/skill:deploy the steps", requestedDelivery: "guide" },
+      },
+      {
+        type: "sendText",
+        payload: { text: "Explain what /compact does", requestedDelivery: "guide" },
+      },
+    ]);
+    await connection.close();
+  });
+
   it.each([false, true])(
     "applies an initial title once and preserves resumed titles (resume=%s)",
     async (resume) => {

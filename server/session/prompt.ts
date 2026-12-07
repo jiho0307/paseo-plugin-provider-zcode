@@ -19,6 +19,15 @@ const promptAckSchema = z.object({
   result: z.object({ type: z.string(), delivery: z.string().optional() }).optional(),
 });
 
+/** The slash command a message starts with, if it starts with one. */
+function commandAtStartOf(prompt: ProviderPrompt): string | undefined {
+  const first = prompt.input.type === "message" ? prompt.input.content[0] : undefined;
+  if (first?.type !== "text") {
+    return undefined;
+  }
+  return /^\/([^\s/]+)/.exec(first.text.trimStart())?.[1];
+}
+
 async function buildPromptInput(
   prompt: ProviderPrompt,
   attachImage: (data: string, mimeType: string) => Promise<ZCodeAttachmentRef>,
@@ -117,6 +126,23 @@ export async function sendPrompt(
         sessionId: input.sessionId,
         clientMessageId: input.prompt.clientMessageId,
         result: { type: "failed", error: { message: "No active ZCode turn to steer" } },
+      });
+      return;
+    }
+    // Paseo turns a command sent during a turn into the text of a steer. ZCode would give that text
+    // to the model instead of running the command, so the sender is told what to do instead.
+    const steeredCommand = steering ? commandAtStartOf(input.prompt) : undefined;
+    if (steeredCommand && session.slashCommands?.has(steeredCommand)) {
+      emit({
+        type: "session.prompt_result",
+        sessionId: input.sessionId,
+        clientMessageId: input.prompt.clientMessageId,
+        result: {
+          type: "failed",
+          error: {
+            message: `ZCode runs /${steeredCommand} only between turns. Interrupt the turn first, or send the command after it ends.`,
+          },
+        },
       });
       return;
     }
