@@ -10,6 +10,7 @@ import {
 } from "./stdio";
 
 class FakeProcessChannel implements ProcessChannel {
+  readonly pid = 4242;
   readonly written: string[] = [];
   stdinEnded = false;
   terminated = false;

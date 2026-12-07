@@ -155,7 +155,13 @@ export function createFakeZCodeTransport(initialFrame?: ZCodeNotification) {
       return () => {};
     },
     async close() {
+      if (closed) {
+        return;
+      }
       closed = true;
+      for (const listener of Array.from(closeListeners)) {
+        listener();
+      }
     },
   };
 

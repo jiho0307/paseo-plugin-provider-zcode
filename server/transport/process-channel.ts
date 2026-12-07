@@ -15,6 +15,8 @@ function withoutManagedSecret(env: ProviderLaunch["env"]): ProviderLaunch["env"]
 }
 
 export interface ProcessChannel {
+  /** The id of the ZCode process, or undefined when it did not start. */
+  readonly pid: number | undefined;
   writeStdin(chunk: string): void;
   endStdin(): void;
   onStdout(listener: (chunk: Buffer) => void): () => void;
@@ -68,6 +70,7 @@ export function spawnZCodeProcessChannel(
   child.stdin.on("error", () => {});
 
   return {
+    pid: child.pid,
     writeStdin(chunk) {
       child.stdin.write(chunk, "utf8");
     },
