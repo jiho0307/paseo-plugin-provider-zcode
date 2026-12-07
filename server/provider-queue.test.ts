@@ -193,7 +193,16 @@ describe("ZCode provider queue", () => {
     await connection.send(open);
     await flushMicrotasks();
     fake.setPromptAck({ status: "accepted", result: { type: "inputAccepted", delivery: "queue" } });
-    for (const id of ["live", "promoted", "discarded", "cancelled", "unknown"]) {
+    for (const id of [
+      "live",
+      "live-steer",
+      "promoted",
+      "inline-steered",
+      "discarded",
+      "steered",
+      "cancelled",
+      "unknown",
+    ]) {
       await connection.send({
         type: "session.prompt",
         sessionId: open.sessionId,
@@ -205,10 +214,38 @@ describe("ZCode provider queue", () => {
       });
       await flushMicrotasks();
     }
-    expect([...ids]).toEqual(["live", "promoted", "discarded", "cancelled", "unknown"]);
+    expect([...ids]).toEqual([
+      "live",
+      "live-steer",
+      "promoted",
+      "inline-steered",
+      "discarded",
+      "steered",
+      "cancelled",
+      "unknown",
+    ]);
     fake.emitNotification(snapshotFrame(1, "running", "running", "live"));
+    fake.emitNotification(
+      settingsFrame(2, {
+        op: "row.appended",
+        row: {
+          kind: "userInput",
+          rowId: 2,
+          text: "steer",
+          origin: "realUser",
+          sourceCommandId: "live-steer",
+        },
+      }),
+    );
     await flushMicrotasks();
-    expect([...ids]).toEqual(["promoted", "discarded", "cancelled", "unknown"]);
+    expect([...ids]).toEqual([
+      "promoted",
+      "inline-steered",
+      "discarded",
+      "steered",
+      "cancelled",
+      "unknown",
+    ]);
     expect(warnings).toEqual([]);
     await connection.close();
 
@@ -218,12 +255,25 @@ describe("ZCode provider queue", () => {
       results: [
         { key: key("promoted"), result: "unknown", turn: { turnId: "turn-1" } },
         {
+          key: key("inline-steered"),
+          result: { commandId: "inline-steered", status: "accepted" },
+        },
+        {
           key: key("discarded"),
           result: {
             commandId: "discarded",
             status: "failed",
             reasonCode: "fault.command.inputDiscardedOnRestart",
             result: { type: "inputDisposition", delivery: "queue" },
+          },
+        },
+        {
+          key: key("steered"),
+          result: {
+            commandId: "steered",
+            status: "failed",
+            reasonCode: "fault.command.inputDiscardedOnRestart",
+            result: { type: "inputDisposition", delivery: "guide" },
           },
         },
         {
@@ -247,11 +297,20 @@ describe("ZCode provider queue", () => {
     expect(fake.calls.filter(({ method }) => method === "v4/commands/query")).toEqual([
       {
         method: "v4/commands/query",
-        params: { commands: ["promoted", "discarded", "cancelled", "unknown"].map(key) },
+        params: {
+          commands: [
+            "promoted",
+            "inline-steered",
+            "discarded",
+            "steered",
+            "cancelled",
+            "unknown",
+          ].map(key),
+        },
       },
     ]);
     expect(fake.calls.filter(({ method }) => method === "v4/command")).toEqual([]);
-    expect(warnings).toEqual(["discarded"]);
+    expect(warnings).toEqual(["discarded", "steered"]);
     expect([...ids]).toEqual(["unknown"]);
     await resumed.close();
   });

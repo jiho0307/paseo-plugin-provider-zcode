@@ -98,12 +98,22 @@ export async function reconcileQueuedInputs(
       } else if (
         result !== "unknown" &&
         result.commandId === commandId &&
+        result.status === "accepted" &&
+        result.result?.type !== "inputAccepted"
+      ) {
+        // A steer that drained inline into a running turn persists a transcript/timeline acceptance
+        // without a separate turnHeader.
+        await queuedInputs.remove(commandId);
+      } else if (
+        result !== "unknown" &&
+        result.commandId === commandId &&
         result.status === "failed"
       ) {
+        // ZCode answers a discarded steer with its own kind, `guide`, and loses it the same way.
         if (
           result.reasonCode === "fault.command.inputDiscardedOnRestart" &&
           result.result?.type === "inputDisposition" &&
-          result.result.delivery === "queue"
+          (result.result.delivery === "queue" || result.result.delivery === "guide")
         ) {
           await queuedInputs.warn(commandId);
           await queuedInputs.remove(commandId);

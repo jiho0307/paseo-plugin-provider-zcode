@@ -222,12 +222,12 @@ export function createZCodeProvider(deps: ZCodeProviderDependencies = {}): Provi
         SUPPORTED_CAPABILITIES,
       );
       const pinned = pin(launch, selectBuiltinConfig(launch));
-      let transport: ZCodeTransport | undefined;
       try {
-        transport = createTransport(pinned.launch);
-        await prepareTransport(transport, pinned.launch);
-        const connection = createConnection(
-          transport,
+        const connection = await createConnection(
+          {
+            start: () => createTransport(pinned.launch),
+            prepare: (transport) => prepareTransport(transport, pinned.launch),
+          },
           capabilities,
           () => resolveCatalog(pinned.launch),
           () => resolveCatalog(withBuiltinProviderConfigEnv(launch, selectBuiltinConfig(launch))),
@@ -243,11 +243,7 @@ export function createZCodeProvider(deps: ZCodeProviderDependencies = {}): Provi
           },
         };
       } catch (error) {
-        try {
-          await transport?.close();
-        } finally {
-          pinned.dispose();
-        }
+        pinned.dispose();
         throw error;
       }
     },

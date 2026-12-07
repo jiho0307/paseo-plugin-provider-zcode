@@ -282,6 +282,7 @@ function createFaultChannel(real: ProcessChannel) {
   });
 
   const channel: ProcessChannel = {
+    pid: real.pid,
     writeStdin(chunk) {
       for (const line of chunk.split("\n")) {
         if (line.length === 0) {

@@ -10,7 +10,8 @@ import {
 } from "@getpaseo/plugin/server/provider";
 import { z } from "zod";
 import type { ZCodeMcpConfig } from "../mcp-servers";
-import type { ZCodeTransport } from "../transport/stdio";
+import type { ZCodeNotification } from "../transport/protocol";
+import { ZCodeTransportClosedError, type ZCodeTransport } from "../transport/stdio";
 import { mapPermissionResponseToV4Answer } from "../v4/permissions";
 import { readSessionsIndex } from "../v4/sessions-index";
 import { unsubscribeV4 } from "../v4/subscription";
@@ -58,15 +59,30 @@ export class SessionNotFoundError extends Error {
   }
 }
 
-export function createConnection(
-  transport: ZCodeTransport,
+/**
+ * Starts the ZCode process behind a connection, and readies it to serve requests.
+ * See docs/decisions/0017-start-a-new-zcode-process-for-a-connection-whose-process-ended.md.
+ */
+export interface ZCodeProcessStarter {
+  /** Starts a process. Its transport reports what the process writes and how it ends from then on. */
+  start(): ZCodeTransport;
+  /** Waits until a started process serves requests, such as once it holds its account configuration. */
+  prepare(transport: ZCodeTransport): Promise<void>;
+}
+
+/**
+ * Serves the sessions of Paseo over the ZCode process a connection starts, and starts one again
+ * when it ends.
+ */
+export async function createConnection(
+  starter: ZCodeProcessStarter,
   capabilities: readonly string[],
   getCatalog: () => ProviderCatalog,
   discoverCatalog: () => ProviderCatalog,
   loadMcpConfig: (cwd: string) => ZCodeMcpConfig,
   queuedInputs?: QueuedInputsFactory,
   backgroundWork?: ReturnType<typeof createBackgroundWork>,
-): ProviderConnection {
+): Promise<ProviderConnection> {
   const connectionId = `paseo-conn-${randomUUID()}`;
   const clientId = `paseo-client-${randomUUID()}`;
   const listeners = new Set<(event: ProviderEvent) => void>();
@@ -79,9 +95,20 @@ export function createConnection(
   const openingFrames = new Map<string, SessionFrame[]>();
   const openingSubsessions = new Set<string>();
   let closed = false;
+  // The transport of the current process, how the end of it was reported once it ended, and the
+  // start that replaces it while one is in flight.
+  let transport: ZCodeTransport;
+  let processEnd: Error | undefined;
+  let starting: Promise<void> | undefined;
+  let offNotifications = () => {};
+  let offClose = () => {};
 
   const subsessionContext: SubsessionContext = {
-    transport,
+    // Read at each use, because a process that ended is replaced. No session outlives the
+    // process it was opened on.
+    get transport() {
+      return transport;
+    },
     connectionId,
     capabilities,
     sessions,
@@ -93,7 +120,9 @@ export function createConnection(
   };
 
   const frameRecovery: FrameRecoveryContext = {
-    transport,
+    get transport() {
+      return transport;
+    },
     connectionId,
     sessions,
     isLive: (session) => !closed && sessionsByTopic.get(session.topic) === session,
@@ -147,6 +176,11 @@ export function createConnection(
     }
     if (event.type === "timeline.item" && event.item.type === "user_message") {
       const session = sessions.get(event.sessionId);
+      if (session && event.item.clientMessageId) {
+        void session.queuedInputs?.remove(event.item.clientMessageId).catch((error) => {
+          console.warn("Failed to remove promoted ZCode queue marker", error);
+        });
+      }
       if (session?.pendingTitle !== undefined) {
         // ZCode cannot rename a draft until it has persisted the first user input.
         const title = session.pendingTitle;
@@ -168,7 +202,7 @@ export function createConnection(
     }
   }
 
-  const offNotifications = transport.onNotification((notification) => {
+  function onFrame(notification: ZCodeNotification): void {
     if (notification.method !== "v4/conversation/frame") {
       return;
     }
@@ -209,7 +243,7 @@ export function createConnection(
       }
     }
     syncLiveSubsessions(session, subsessionContext);
-  });
+  }
 
   function sessionDepth(session: ActiveSession): number {
     let depth = 0;
@@ -226,7 +260,9 @@ export function createConnection(
     trackedWork.clear();
   }
 
-  const offClose = transport.onClose((error) => {
+  function onTransportClose(error?: Error): void {
+    // A transport closed without a reason was closed here, after a start that failed.
+    processEnd = error ?? new ZCodeTransportClosedError();
     const ordered = Array.from(sessions.values()).sort((a, b) => sessionDepth(b) - sessionDepth(a));
     for (const session of ordered) {
       emit({
@@ -240,14 +276,81 @@ export function createConnection(
     sessionsByTopic.clear();
     openingFrames.clear();
     openingSubsessions.clear();
-  });
+  }
+
+  function attach(next: ZCodeTransport): void {
+    offNotifications();
+    offClose();
+    transport = next;
+    processEnd = undefined;
+    offNotifications = next.onNotification(onFrame);
+    offClose = next.onClose(onTransportClose);
+  }
+
+  async function startTransport(): Promise<void> {
+    if (closed) {
+      throw new ProviderConnectionClosedError();
+    }
+    const next = starter.start();
+    // Listened to before the process is prepared. Preparing can wait for a keychain, and a process
+    // that ends meanwhile reports that once, to whoever listens at that moment.
+    attach(next);
+    try {
+      await starter.prepare(next);
+    } catch (error) {
+      await next.close();
+      throw error;
+    }
+    if (closed) {
+      throw new ProviderConnectionClosedError();
+    }
+    if (processEnd) {
+      throw processEnd;
+    }
+  }
+
+  /**
+   * The transport of a running process. One that ended is replaced first, by one start for every
+   * request that waits for it.
+   */
+  async function liveTransport(): Promise<ZCodeTransport> {
+    if (!processEnd && !starting) {
+      return transport;
+    }
+    starting ??= startTransport().finally(() => {
+      starting = undefined;
+    });
+    await starting;
+    if (closed) {
+      throw new ProviderConnectionClosedError();
+    }
+    return transport;
+  }
+
+  /** Handles a request once a ZCode process runs, starting one when the last one ended. */
+  async function whenZCodeRuns(
+    input: { requestId: string },
+    handle: () => Promise<void>,
+  ): Promise<void> {
+    try {
+      await liveTransport();
+    } catch (error) {
+      emit({
+        type: "request.failed",
+        requestId: input.requestId,
+        error: { message: error instanceof Error ? error.message : String(error) },
+      });
+      return;
+    }
+    await handle();
+  }
 
   async function handleSessions(
     input: Extract<ProviderInput, { type: "sessions" }>,
   ): Promise<void> {
     try {
       const cwd = input.cwd;
-      const entries = cwd ? await readSessionsIndex(transport, cwd) : [];
+      const entries = cwd ? await readSessionsIndex(await liveTransport(), cwd) : [];
       const query = input.query?.trim().toLowerCase();
       const sessions = cwd
         ? entries
@@ -466,45 +569,47 @@ export function createConnection(
         void handleSessions(input);
         return;
       case "session.open":
-        void openSession(input, {
-          transport,
-          clientId,
-          connectionId,
-          capabilities,
-          getCatalog,
-          loadMcpConfig,
-          sessions,
-          sessionsByTopic,
-          openingFrames,
-          subsessionContext,
-          queuedInputs,
-          onReady(agentId, session) {
-            if (!backgroundWork || closed || sessions.get(session.paseoSessionId) !== session)
-              return;
-            trackedWork.set(
-              session,
-              backgroundWork.track(
-                agentId,
-                session.projection.getRunningBackgroundWork(),
-                async (workId) => {
-                  await transport.request(
-                    "v4/command",
-                    {
-                      commandId: randomUUID(),
-                      clientId,
-                      sessionId: session.zcodeSessionId,
-                      type: "cancelBackgroundWork",
-                      payload: { workId },
-                      issuedAt: Date.now(),
-                    },
-                    { resultSchema: acceptedCommandSchema, timeoutMs: 10_000 },
-                  );
-                },
-              ),
-            );
-          },
-          emit,
-        });
+        void whenZCodeRuns(input, () =>
+          openSession(input, {
+            transport,
+            clientId,
+            connectionId,
+            capabilities,
+            getCatalog,
+            loadMcpConfig,
+            sessions,
+            sessionsByTopic,
+            openingFrames,
+            subsessionContext,
+            queuedInputs,
+            onReady(agentId, session) {
+              if (!backgroundWork || closed || sessions.get(session.paseoSessionId) !== session)
+                return;
+              trackedWork.set(
+                session,
+                backgroundWork.track(
+                  agentId,
+                  session.projection.getRunningBackgroundWork(),
+                  async (workId) => {
+                    await transport.request(
+                      "v4/command",
+                      {
+                        commandId: randomUUID(),
+                        clientId,
+                        sessionId: session.zcodeSessionId,
+                        type: "cancelBackgroundWork",
+                        payload: { workId },
+                        issuedAt: Date.now(),
+                      },
+                      { resultSchema: acceptedCommandSchema, timeoutMs: 10_000 },
+                    );
+                  },
+                ),
+              );
+            },
+            emit,
+          }),
+        );
         return;
       case "session.configure":
         void configureSession(input, sessions.get(input.sessionId), {
@@ -575,6 +680,7 @@ export function createConnection(
     }
   }
 
+  await startTransport();
   return {
     version: 1,
     capabilities,
@@ -614,7 +720,14 @@ export function createConnection(
       openingFrames.clear();
       openingSubsessions.clear();
       listeners.clear();
+      // `closed` is set first, so `startTransport` starts no process from here on, and a start that
+      // began earlier attached its transport as it began. This is the last transport of the
+      // connection. Its close fails the RPCs a start in flight waits on, and that start ends when
+      // it finds `closed`. A process that did not end is reported to Paseo, and its start is not
+      // waited for. That leaves nothing behind: no other transport exists, and the start ends by
+      // itself.
       await transport.close();
+      await starting?.catch(() => {});
     },
   };
 }
