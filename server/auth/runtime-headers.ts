@@ -137,7 +137,9 @@ export function attachHostReverseRpcResponders(
     }
 
     if (request.method === "session/readReplyLanguage") {
-      transport.respond(request.id, { language: options.replyLanguage ?? "auto" });
+      // ZCode turns any language it is given into an "Always respond in <language>" reminder, so
+      // one that was never set is answered with null, as a Desktop host without the setting does.
+      transport.respond(request.id, { language: options.replyLanguage ?? null });
       return;
     }
 
