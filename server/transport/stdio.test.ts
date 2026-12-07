@@ -19,6 +19,7 @@ class FakeProcessChannel implements ProcessChannel {
   private readonly exitListeners: Array<
     (code: number | null, signal: NodeJS.Signals | null) => void
   > = [];
+  private readonly errorListeners: Array<(error: Error) => void> = [];
 
   writeStdin(chunk: string): void {
     this.written.push(chunk);
@@ -52,9 +53,25 @@ class FakeProcessChannel implements ProcessChannel {
     };
   }
 
+  onError(listener: (error: Error) => void): () => void {
+    this.errorListeners.push(listener);
+    return () => {
+      const idx = this.errorListeners.indexOf(listener);
+      if (idx >= 0) {
+        this.errorListeners.splice(idx, 1);
+      }
+    };
+  }
+
   async terminate(): Promise<void> {
     this.terminated = true;
     this.emitExit(0, null);
+  }
+
+  emitError(error: Error): void {
+    for (const listener of Array.from(this.errorListeners)) {
+      listener(error);
+    }
   }
 
   pushStdout(text: string): void {
@@ -174,6 +191,36 @@ describe("createStdioTransport", () => {
     await expect(pending).rejects.toBeInstanceOf(ZCodeTransportClosedError);
     expect(closeErrors).toHaveLength(1);
     expect(closeErrors[0]).toBeInstanceOf(ZCodeTransportClosedError);
+  });
+
+  it("closes with the failure of a process that could not start, and fails what waited on it", async () => {
+    const channel = new FakeProcessChannel();
+    const transport = createStdioTransport(channel);
+    const closeErrors: Array<Error | undefined> = [];
+    transport.onClose((error) => {
+      closeErrors.push(error);
+    });
+
+    const pending = transport.request("runtime/capabilities");
+    channel.emitError(
+      Object.assign(new Error("spawn /missing/zcode.cjs ENOENT"), { code: "ENOENT" }),
+    );
+
+    const failed = new ZCodeTransportClosedError(
+      "ZCode process failed: spawn /missing/zcode.cjs ENOENT",
+    );
+    await expect(pending).rejects.toEqual(failed);
+    expect(closeErrors).toEqual([failed]);
+    // Nothing more reaches a process that is not there, and no exit ends its input.
+    expect(() => transport.notify("v4/command", { type: "stop" })).toThrow(
+      ZCodeTransportClosedError,
+    );
+    await expect(transport.request("runtime/capabilities")).rejects.toEqual(
+      new ZCodeTransportClosedError(),
+    );
+    await transport.close();
+    expect(channel.stdinEnded).toBe(false);
+    expect(channel.terminated).toBe(true);
   });
 
   it("ignores a line that is not JSON and keeps handling the lines after it", async () => {

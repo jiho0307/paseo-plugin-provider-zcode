@@ -9,6 +9,11 @@ export interface ProcessChannel {
   onStdout(listener: (chunk: Buffer) => void): () => void;
   onStderr(listener: (chunk: Buffer) => void): () => void;
   onExit(listener: (code: number | null, signal: NodeJS.Signals | null) => void): () => void;
+  /**
+   * Reports an error of the process that no exit explains, such as a command that could not start.
+   * Nothing reaches such a process, and it never exits.
+   */
+  onError(listener: (error: Error) => void): () => void;
   terminate(): Promise<void>;
 }
 
@@ -28,13 +33,28 @@ export function spawnZCodeProcessChannel(
   });
 
   const gracefulCloseMs = options.gracefulCloseMs ?? DEFAULT_GRACEFUL_CLOSE_MS;
-  let exited = false;
+  const errorListeners = new Set<(error: Error) => void>();
+  // True once nothing is left to wait for: the exit was reported, or the process reported an
+  // error. One that could not start does, and never exits.
+  let ended = false;
   const exitPromise = new Promise<void>((resolve) => {
-    child.once("exit", () => {
-      exited = true;
+    function end(): void {
+      ended = true;
       resolve();
+    }
+    child.once("exit", end);
+    child.on("error", (error) => {
+      end();
+      for (const listener of Array.from(errorListeners)) {
+        listener(error);
+      }
     });
   });
+  // A frame written in the moment between the exit of the child and the event that reports it
+  // reaches nobody, and its write fails. An error of the input that nobody listens to would end
+  // this process, with every session the daemon runs through the plugin. The exit that follows
+  // says what happened.
+  child.stdin.on("error", () => {});
 
   return {
     writeStdin(chunk) {
@@ -63,8 +83,14 @@ export function spawnZCodeProcessChannel(
         child.off("exit", listener);
       };
     },
+    onError(listener) {
+      errorListeners.add(listener);
+      return () => {
+        errorListeners.delete(listener);
+      };
+    },
     async terminate() {
-      if (exited) {
+      if (ended) {
         return;
       }
       if (!child.stdin.writableEnded) {
@@ -83,7 +109,7 @@ export function spawnZCodeProcessChannel(
       if (timer !== undefined) {
         clearTimeout(timer);
       }
-      if (!stoppedGracefully && !exited) {
+      if (!stoppedGracefully && !ended) {
         await terminateProcess(child);
         await exitPromise;
       }

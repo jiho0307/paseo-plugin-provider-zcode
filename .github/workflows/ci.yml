@@ -36,5 +36,8 @@ jobs:
       - run: npm run format:check
       - run: npm run lint
       - run: npm run typecheck
-      # E2E tests need a local ZCode install, which CI runners do not have.
+      # E2E tests need a local ZCode install, which CI runners do not have. The process channel
+      # runs plain Node children, which every runner has, and how a process reports a broken pipe
+      # differs by platform.
       - run: npm run test:unit
+      - run: npx vitest run server/transport/process-channel.e2e.test.ts
