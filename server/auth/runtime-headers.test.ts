@@ -62,7 +62,33 @@ describe("runtime-headers", () => {
     expect(warnings).toEqual(["Unsupported ZCode request: interaction/requestCredentialCipher"]);
   });
 
-  it("answers runtime preferences, reply language, and provider runtime headers reverse RPCs", async () => {
+  // Any language makes ZCode attach "Always respond in <language>" to the model's input.
+  it.each([
+    { answer: "null when none is set", replyLanguage: undefined, language: null },
+    { answer: "the language that is set", replyLanguage: "Korean", language: "Korean" },
+  ])("answers the reply language with $answer", ({ replyLanguage, language }) => {
+    const { transport, responses, errors, emitServerRequest } = createFakeTransport();
+    attachHostReverseRpcResponders(transport, {
+      resolveAccountAuth: async () => {
+        throw new Error("Unexpected account auth request");
+      },
+      resolveProjectToken: async () => {
+        throw new Error("Unexpected project token request");
+      },
+      replyLanguage,
+    });
+
+    emitServerRequest({
+      id: 11,
+      method: "session/readReplyLanguage",
+      params: { sessionId: "sess_1" },
+    });
+
+    expect(errors).toEqual([]);
+    expect(responses).toEqual([{ id: 11, result: { language } }]);
+  });
+
+  it("answers runtime preferences and provider runtime headers reverse RPCs", async () => {
     const { transport, responses, errors, emitServerRequest } = createFakeTransport();
 
     attachHostReverseRpcResponders(transport, {
@@ -78,7 +104,6 @@ describe("runtime-headers", () => {
     });
 
     emitServerRequest({ id: 10, method: "session/requestRuntimePreferences", params: {} });
-    emitServerRequest({ id: 11, method: "session/readReplyLanguage", params: {} });
     emitServerRequest({
       id: 12,
       method: "interaction/requestProviderRuntimeHeaders",
@@ -96,10 +121,6 @@ describe("runtime-headers", () => {
           memoryEnabled: false,
           askUserQuestionAutoResolutionEnabled: false,
         },
-      },
-      {
-        id: 11,
-        result: { language: "auto" },
       },
       {
         id: 12,
