@@ -82,7 +82,7 @@ paseo daemon config set agents.providers '{"zcode":{"command":["node","/path/to/
 
 ### 환경 변수
 
-`agents.providers.zcode.env`는 ZCode 프로세스에 전달됩니다. 테스트나 다른 계정을 내 ZCode 데이터와 격리할 때 씁니다.
+`agents.providers.zcode.env`는 관리 비밀을 지정하는 두 변수를 빼고 ZCode 프로세스에 전달됩니다. 테스트나 다른 계정을 내 ZCode 데이터와 격리할 때 씁니다.
 
 ```json
 {
@@ -105,8 +105,8 @@ paseo daemon config set agents.providers '{"zcode":{"command":["node","/path/to/
 | `ZCODE_CREDENTIAL_SECRET`             | `enc:v2:env:` 항목을 봉인하는 ZCode의 관리 비밀입니다. `enc:v1:` 항목도 이 비밀로 먼저 열고, 이어서 플랫폼과 홈 디렉터리, 사용자에서 만든 값으로 엽니다.                                                                      |
 | `ZCODE_CREDENTIAL_SECRET_FILE`        | 관리 비밀이 든 파일입니다. 자격 증명 파일 옆의 `credential-secret` 대신 이 파일을 읽습니다. 두 변수를 모두 설정했거나 이 파일에 32바이트에서 4096바이트 사이의 비밀이 들어 있지 않으면 ZCode는 자격 증명 저장소를 거부합니다. |
 
-> [!WARNING]
-> ZCode는 자기 프로세스의 환경 변수를 실행하는 MCP 서버와 도구 셸에 그대로 넘기며, 이때 `ZCODE_CREDENTIAL_SECRET`이나 `ZCODE_CREDENTIAL_SECRET_FILE`을 제거하지 않습니다. 실행 설정에 비밀을 지정한 에이전트의 MCP 서버와 도구는 모두 그 값을 읽을 수 있습니다. 이를 감당할 수 있는 경우에만 `agents.providers.zcode.env`에 지정하세요.
+> [!NOTE]
+> `ZCODE_CREDENTIAL_SECRET`과 `ZCODE_CREDENTIAL_SECRET_FILE`은 플러그인만 씁니다. ZCode는 자기 프로세스의 환경 변수를 실행하는 MCP 서버와 도구 셸에 그대로 넘기므로, 플러그인은 이 두 변수를 빼고 ZCode를 띄웁니다. 자격 증명의 봉인과 해제는 플러그인이 ZCode를 대신해서 처리하므로 ZCode는 비밀이 필요하지 않습니다.
 
 ### 업데이트와 로그 확인
 

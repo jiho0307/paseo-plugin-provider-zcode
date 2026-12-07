@@ -8,6 +8,12 @@ const CREDENTIAL_SECRET_FILE = "credential-secret";
 const MANAGED_SECRET_MIN_BYTES = 32;
 const MANAGED_SECRET_MAX_BYTES = 4096;
 
+/** The variables by which a launch names the managed secret instead of that file. */
+export const MANAGED_SECRET_KEYS: readonly string[] = [
+  "ZCODE_CREDENTIAL_SECRET",
+  "ZCODE_CREDENTIAL_SECRET_FILE",
+];
+
 const errnoSchema = z.object({ code: z.string() });
 
 export function isEnoent(error: unknown): boolean {

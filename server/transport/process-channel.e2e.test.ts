@@ -54,4 +54,46 @@ describe("ZCode process channel", () => {
     channel.writeStdin(`${JSON.stringify({ id: 1, method: "probe" })}\n`);
     expect(await exit).toEqual([0, null]);
   });
+
+  it("starts ZCode without the two variables that name the managed secret", async () => {
+    // app-server hands its environment on to every MCP server and tool shell it starts, and
+    // leaves each seal and open of a credential to the plugin, which keeps the secret of the
+    // launch to itself.
+    const probe = [
+      "const keys = ['ZCODE_CREDENTIAL_SECRET', 'ZCODE_CREDENTIAL_SECRET_FILE', 'PROBE', 'PATH'];",
+      "process.stdout.write(JSON.stringify(Object.fromEntries(",
+      "keys.map((key) => [key, process.env[key] ?? null]))) + '\\n');",
+    ].join(" ");
+    const channel = spawnZCodeProcessChannel(
+      {
+        command: process.execPath,
+        args: ["-e", probe],
+        env: {
+          ...env,
+          ZCODE_CREDENTIAL_SECRET: "launch-secret",
+          zcode_credential_secret: "lowercase-launch-secret",
+          ZCODE_CREDENTIAL_SECRET_FILE: "/etc/zcode/secret",
+          zcode_credential_secret_file: "/etc/zcode/lowercase-secret",
+          PROBE: "kept",
+        },
+      },
+      { gracefulCloseMs: 100 },
+    );
+    const stdout = await new Promise<string>((resolve) => {
+      let output = "";
+      channel.onStdout((chunk) => {
+        output += chunk.toString("utf8");
+        if (output.includes("\n")) resolve(output);
+      });
+    });
+
+    expect(JSON.parse(stdout)).toEqual({
+      ZCODE_CREDENTIAL_SECRET: null,
+      ZCODE_CREDENTIAL_SECRET_FILE: null,
+      PROBE: "kept",
+      PATH: process.env.PATH ?? null,
+    });
+    channel.endStdin();
+    await channel.terminate();
+  });
 });
