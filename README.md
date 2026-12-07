@@ -96,6 +96,7 @@ The plugin takes the first JavaScript file that `command` names as the entry of 
 | `ZCODE_DATA_BASE_DIR`                 | The directory that holds `.zcode`, instead of the home directory.                                                           |
 | `ZCODE_BUILTIN_PROVIDER_CONFIG_FILE`  | The built-in provider configuration, instead of the `config/provider/zcode-builtin.json` that the ZCode installation ships. |
 | `ZCODE_PERSONAL_PROVIDER_CONFIG_FILE` | The personal provider configuration, instead of `.zcode/v2/provider_config.json`.                                           |
+| `ZCODE_APP_VERSION`                   | The version that labels model requests, instead of the version of the ZCode Desktop installation.                           |
 
 With the CLI, `paseo daemon config set` reads a value as JSON first. It cannot address one
 provider, because each name under `agents.providers` is a dynamic key, so pass the object that

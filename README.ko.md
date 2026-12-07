@@ -93,6 +93,7 @@ AppImage, 독립 CLI, ZCode Preview처럼 위 위치에 없는 설치본은 `~/.
 | `ZCODE_DATA_BASE_DIR`                 | 홈 디렉터리 대신 `.zcode`가 들어 있는 디렉터리                                           |
 | `ZCODE_BUILTIN_PROVIDER_CONFIG_FILE`  | ZCode 설치에 들어 있는 `config/provider/zcode-builtin.json` 대신 읽을 내장 provider 설정 |
 | `ZCODE_PERSONAL_PROVIDER_CONFIG_FILE` | `.zcode/v2/provider_config.json` 대신 읽을 personal provider 설정                        |
+| `ZCODE_APP_VERSION`                   | ZCode Desktop 설치본의 버전 대신 모델 요청에 붙일 버전                                   |
 
 CLI에서 `paseo daemon config set`은 값을 먼저 JSON으로 읽습니다. 다만 `agents.providers` 아래의 각 프로바이더 이름은 동적 키라서 이 명령으로 프로바이더 하나를 지정할 수 없으므로, 그 프로바이더를 담는 객체를 넘기세요. 이 명령은 객체를 통째로 바꾸므로 먼저 `paseo daemon config get agents.providers`로 읽은 뒤 다른 프로바이더의 항목을 그대로 남기세요.
 

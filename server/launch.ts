@@ -36,6 +36,11 @@ export function withBuiltinProviderConfigEnv(
       // ZCode uses the supplied builtin path for its revision only when both paths are explicit.
       ZCODE_BUILTIN_PROVIDER_CONFIG_FILE: config.path,
       ZCODE_PERSONAL_PROVIDER_CONFIG_FILE: personalProviderConfigFilePath(launch.env),
+      // Desktop labels its model requests with this version; without it the CLI names its own. A
+      // version the launch names wins, as every other variable of the launch does.
+      ...(config.appVersion && !launch.env.ZCODE_APP_VERSION?.trim()
+        ? { ZCODE_APP_VERSION: config.appVersion }
+        : {}),
     },
   };
 }
