@@ -1,7 +1,18 @@
 import { spawnProcess, terminateProcess } from "@getpaseo/plugin/server";
 import type { ProviderLaunch } from "@getpaseo/plugin/server/provider";
+import { MANAGED_SECRET_KEYS } from "../auth/credential-secret";
 
 const DEFAULT_GRACEFUL_CLOSE_MS = 1_500;
+
+/**
+ * app-server hands its environment on to the MCP servers and tool shells it starts, and has the
+ * plugin seal and open every credential, so it can run without the managed secret of the launch.
+ */
+function withoutManagedSecret(env: ProviderLaunch["env"]): ProviderLaunch["env"] {
+  return Object.fromEntries(
+    Object.entries(env).filter(([name]) => !MANAGED_SECRET_KEYS.includes(name)),
+  );
+}
 
 export interface ProcessChannel {
   writeStdin(chunk: string): void;
@@ -27,7 +38,7 @@ export function spawnZCodeProcessChannel(
   options: SpawnProcessChannelOptions = {},
 ): ProcessChannel {
   const child = spawnProcess(launch.command, [...launch.args], {
-    env: launch.env,
+    env: withoutManagedSecret(launch.env),
     cwd: options.cwd,
     stdio: "pipe",
   });

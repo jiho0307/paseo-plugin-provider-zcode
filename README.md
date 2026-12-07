@@ -95,7 +95,7 @@ paseo daemon config set agents.providers '{"zcode":{"command":["node","/path/to/
 
 ### Environment variables
 
-`agents.providers.zcode.env` is passed to the ZCode process. Use it to keep tests or a second account apart from your own ZCode data.
+`agents.providers.zcode.env` is passed to the ZCode process, apart from the two variables that name the managed secret. Use it to keep tests or a second account apart from your own ZCode data.
 
 ```json
 {
@@ -118,8 +118,8 @@ paseo daemon config set agents.providers '{"zcode":{"command":["node","/path/to/
 | `ZCODE_CREDENTIAL_SECRET`             | The managed secret of ZCode, which seals `enc:v2:env:` entries. `enc:v1:` entries are opened with it, and then with the secret derived from the platform, the home directory, and the user.                   |
 | `ZCODE_CREDENTIAL_SECRET_FILE`        | A file that holds the managed secret, instead of `credential-secret` next to the credentials file. ZCode refuses the store when both variables are set, or when the file holds no secret of 32 to 4096 bytes. |
 
-> [!WARNING]
-> ZCode passes the environment of its process on to the MCP servers it starts and to the shells its tools run in, and it removes `ZCODE_CREDENTIAL_SECRET` and `ZCODE_CREDENTIAL_SECRET_FILE` from neither. Every MCP server and tool of an agent whose launch names the secret can read it. Name it in `agents.providers.zcode.env` only where that is acceptable.
+> [!NOTE]
+> The plugin keeps `ZCODE_CREDENTIAL_SECRET` and `ZCODE_CREDENTIAL_SECRET_FILE` to itself. ZCode passes the environment of its process on to the MCP servers it starts and to the shells its tools run in, so the plugin starts ZCode without the two of them. It seals and opens every credential on behalf of ZCode, which needs no secret of its own.
 
 ### Update and view logs
 
