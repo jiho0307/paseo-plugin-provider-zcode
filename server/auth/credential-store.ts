@@ -1,5 +1,5 @@
 import { execFile, type ExecFileException } from "node:child_process";
-import { createDecipheriv, createHash } from "node:crypto";
+import { createCipheriv, createDecipheriv, createHash, randomBytes } from "node:crypto";
 import { readFileSync, statSync, type Stats } from "node:fs";
 import { createRequire } from "node:module";
 import { homedir, platform, userInfo } from "node:os";
@@ -786,6 +786,59 @@ async function keyForFingerprint(
   return key;
 }
 
+export type CredentialCipherResult =
+  | { ok: true; value: string }
+  | {
+      ok: false;
+      error: {
+        code: "CREDENTIAL_SECURE_STORAGE_UNAVAILABLE" | "ZCODE_CREDENTIAL_DECRYPT_FAILED";
+        message: string;
+      };
+    };
+
+export interface CredentialCipher {
+  run(operation: "encrypt" | "decrypt", value: string): Promise<CredentialCipherResult>;
+}
+
+// ZCode's contract keeps the two failures apart: an unavailable store and a missing key must not
+// count as an invalid login. This cipher answers in the place of ZCode's host, whose OAuth
+// recovery deletes a stored login on a failed decrypt and never on an unavailable store.
+// See docs/decisions/0013-serve-the-credential-cipher-that-app-server-delegates-to-its-host.md.
+const storageUnavailable: CredentialCipherResult = {
+  ok: false,
+  error: {
+    code: "CREDENTIAL_SECURE_STORAGE_UNAVAILABLE",
+    message:
+      "System credential storage is unavailable. Unlock the OS credential store and restart the application or CLI to retry.",
+  },
+};
+// ZCode also names a failed decrypt by the prefix of this message, wherever the code got lost.
+// The prefix ends in a full-width colon, and another one would not be recognized.
+const decryptFailed: CredentialCipherResult = {
+  ok: false,
+  error: {
+    code: "ZCODE_CREDENTIAL_DECRYPT_FAILED",
+    message: "凭据解密失败：Invalid encrypted credential",
+  },
+};
+
+function encryptV2Sealed(value: string, source: "os" | "env", key: Buffer): string {
+  const iv = randomBytes(12);
+  const cipher = createCipheriv(CIPHER_ALGORITHM, key, iv);
+  const cipherText = Buffer.concat([cipher.update(value, "utf8"), cipher.final()]);
+  const parts = [iv, cipher.getAuthTag(), cipherText].map((part) => part.toString("base64url"));
+  return `${V2_PREFIX}${source}:${keyFingerprint(key)}:${parts.join(".")}`;
+}
+
+/** The opened value, or the failure ZCode reports for a payload that the key does not open. */
+function opened(decrypt: () => string): CredentialCipherResult {
+  try {
+    return { ok: true, value: decrypt() };
+  } catch {
+    return decryptFailed;
+  }
+}
+
 /**
  * Where ZCode takes the key of a credentials file: from its managed secret, along with that
  * secret for values of its first format, or from the OS keyring. A directory bound to the keyring
@@ -794,7 +847,7 @@ async function keyForFingerprint(
  */
 type KeySource =
   | { readonly source: "env"; readonly key: Buffer; readonly secret: string }
-  | { readonly source: "os" }
+  | { readonly source: "os"; readonly bound: boolean }
   | RefusedDirectory;
 
 function keyFromSecret(secret: string): KeySource {
@@ -862,7 +915,7 @@ function resolveKeySource(filePath: string, deps: CredentialStoreDependencies): 
     return binding;
   }
   if (binding.os) {
-    return { source: "os" };
+    return { source: "os", bound: true };
   }
   if (managed) {
     return "refused" in managed ? managed : keyFromSecret(managed.secret);
@@ -874,7 +927,136 @@ function resolveKeySource(filePath: string, deps: CredentialStoreDependencies): 
         "The credentials file holds values that a managed secret sealed, and ZCode finds none",
     };
   }
-  return { source: "os" };
+  return { source: "os", bound: false };
+}
+
+/** The source and the fingerprint that a well-formed enc:v2 value names. */
+interface SealedHeader {
+  readonly source: "os" | "env";
+  readonly fingerprint: string;
+}
+
+function sealedHeader(value: string): SealedHeader | undefined {
+  const [source, fingerprint, payload, ...rest] = value.slice(V2_PREFIX.length).split(":");
+  if (
+    (source !== "os" && source !== "env") ||
+    fingerprint === undefined ||
+    !V2_FINGERPRINT_PATTERN.test(fingerprint) ||
+    !payload ||
+    rest.length > 0
+  ) {
+    return undefined;
+  }
+  return { source, fingerprint };
+}
+
+/**
+ * The cipher that app-server delegates to its host, bound to one credentials file. It takes the
+ * key ZCode would take, from the OS keyring or from the managed secret, and creates no key, so a
+ * first sign-in stays a job for ZCode Desktop. `warn` hears why ZCode would answer an unavailable
+ * store the first time that the cipher has to.
+ */
+export function createCredentialCipher(
+  filePath: string,
+  deps: CredentialStoreDependencies,
+  warn?: (message: string) => void,
+): CredentialCipher {
+  let warned = false;
+
+  function unavailableFor(reason: string): CredentialCipherResult {
+    if (warn && !warned) {
+      warned = true;
+      warn(`ZCode answers an unavailable store, so this cipher does: ${reason}`);
+    }
+    return storageUnavailable;
+  }
+
+  async function openV2(value: string, header: SealedHeader): Promise<CredentialCipherResult> {
+    const source = resolveKeySource(filePath, deps);
+    if ("refused" in source) {
+      return unavailableFor(source.refused);
+    }
+    // ZCode takes one key for a credentials file, and refuses a value that names another source.
+    if (header.source !== source.source) {
+      return storageUnavailable;
+    }
+    if (source.source === "env") {
+      return header.fingerprint === keyFingerprint(source.key)
+        ? opened(() => decryptV2EnvValue(value, source.key))
+        : storageUnavailable;
+    }
+    const current = await keyForFingerprint(filePath, deps, header.fingerprint);
+    if (!current || keyFingerprint(current) !== header.fingerprint) {
+      return storageUnavailable;
+    }
+    return opened(() => decryptV2OsValue(value, current));
+  }
+
+  /**
+   * The key of the keyring to seal with. ZCode Desktop makes a new key when it resets a store, and a
+   * value sealed with the key that was read before that opens for nobody once the keyring no longer
+   * holds it. So the key is read again when a value of the file names another.
+   */
+  async function keyForSealing(
+    filePath: string,
+    deps: CredentialStoreDependencies,
+  ): Promise<Buffer | null> {
+    const key = await deps.loadOsKey(filePath);
+    if (!key) return null;
+    for (const rawValue of Object.values(readCredentialRecord(filePath, deps) ?? {})) {
+      if (typeof rawValue !== "string" || !rawValue.startsWith(V2_OS_PREFIX)) continue;
+      const fingerprint = v2Fingerprint(rawValue, V2_OS_PREFIX);
+      if (fingerprint !== undefined && fingerprint !== keyFingerprint(key)) {
+        return deps.reloadOsKey(filePath);
+      }
+    }
+    return key;
+  }
+
+  async function open(value: string): Promise<CredentialCipherResult> {
+    if (value.startsWith(V2_PREFIX)) {
+      const header = sealedHeader(value);
+      return header ? openV2(value, header) : decryptFailed;
+    }
+    if (value.startsWith("enc:") && !value.startsWith(V1_PREFIX)) return decryptFailed;
+    // ZCode takes its key before it opens a value of its first format as well, and takes the
+    // secret of that key there only where the keyring keeps none for the directory.
+    const source = resolveKeySource(filePath, deps);
+    if ("refused" in source) {
+      return unavailableFor(source.refused);
+    }
+    // A directory bound to the keyring has no key at all for ZCode when the keyring holds none,
+    // which answers an unavailable store there. ZCode makes a key for a directory bound to none,
+    // which stays a job for ZCode Desktop, and needs none to open such a value.
+    if (source.source === "os" && source.bound && !(await deps.loadOsKey(filePath))) {
+      return storageUnavailable;
+    }
+    const keys = legacyKeys(
+      source.source === "env" ? source.secret : undefined,
+      deps.resolveFallbackSecret(),
+    );
+    try {
+      return { ok: true, value: decryptV1Value(value, keys) };
+    } catch {
+      return decryptFailed;
+    }
+  }
+
+  return {
+    async run(operation, value) {
+      if (operation === "decrypt") return open(value);
+      const source = resolveKeySource(filePath, deps);
+      if ("refused" in source) {
+        return unavailableFor(source.refused);
+      }
+      if (source.source === "env") {
+        return { ok: true, value: encryptV2Sealed(value, "env", source.key) };
+      }
+      // The cipher creates no key, so a directory that holds none stays a job for ZCode Desktop.
+      const osKey = await keyForSealing(filePath, deps);
+      return osKey ? { ok: true, value: encryptV2Sealed(value, "os", osKey) } : storageUnavailable;
+    },
+  };
 }
 
 const errnoSchema = z.object({ code: z.string() });
