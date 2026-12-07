@@ -23,6 +23,7 @@ record is an event, not a step: most commits need none.
 - [11. Forward custom compaction instructions](0011-forward-custom-compaction-instructions.md)
 - [12. Locate the installation once and run ZCode with the Paseo runtime](0012-locate-the-installation-once-and-run-zcode-with-the-paseo-runtime.md)
 - [14. Ask the OS keyring asynchronously and remember its key](0014-ask-the-os-keyring-asynchronously-and-remember-its-key.md)
+- [15. Read the macOS keychain with the security tool when the binding cannot be loaded](0015-read-the-macos-keychain-with-the-security-tool-when-the-binding-cannot-be-loaded.md)
 - [16. Take the key of enc:v2:env values from the managed secret of ZCode](0016-take-the-key-of-enc-v2-env-values-from-the-managed-secret-of-zcode.md)
 
 ## Writing a record

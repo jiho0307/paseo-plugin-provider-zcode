@@ -1,3 +1,4 @@
+import { execFile, type ExecFileException } from "node:child_process";
 import { createDecipheriv, createHash } from "node:crypto";
 import { readFileSync, statSync, type Stats } from "node:fs";
 import { createRequire } from "node:module";
@@ -177,6 +178,8 @@ export interface KeyringSources {
    * the file cannot be looked at or read, because ZCode refuses the store for that.
    */
   readSecretFile(filePath: string): PrivateSecretFile | null;
+  /** Reads a generic password from the macOS keychain, or null when it holds none. */
+  readKeychain(service: string, account: string): Promise<string | null>;
   warn(message: string): void;
 }
 
@@ -264,6 +267,10 @@ function loadKeyring(
   }
 }
 
+const SECURITY_TOOL = "/usr/bin/security";
+// Reading the keychain may wait for a person to answer its prompt.
+const KEYCHAIN_TIMEOUT_MS = 60_000;
+
 function localFileState(filePath: string): string | undefined {
   try {
     const stats = statSync(filePath);
@@ -324,6 +331,68 @@ export function secretFromFile(
     : null;
 }
 
+/** A failure of the tool that reads the macOS keychain, which neither answered nor held no item. */
+export class KeychainToolError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = "KeychainToolError";
+  }
+}
+
+/** What an answer of the keychain tool comes to. */
+export type KeychainToolOutcome =
+  | { readonly password: string }
+  | { readonly item: false }
+  | { readonly failure: KeychainToolError };
+
+/** Reads the answer the keychain tool gave for a generic password. */
+export function keychainToolOutcome(
+  error: ExecFileException | null,
+  stdout: string,
+  stderr: string,
+): KeychainToolOutcome {
+  if (error === null) {
+    return { password: stdout.trim() };
+  }
+  // The tool exits with 44 when the keychain holds no such item.
+  if (error.code === 44) {
+    return { item: false };
+  }
+  if (error.killed) {
+    return {
+      failure: new KeychainToolError(
+        `The macOS keychain did not answer within ${KEYCHAIN_TIMEOUT_MS / 1000} seconds`,
+      ),
+    };
+  }
+  return {
+    failure: new KeychainToolError(
+      stderr.trim() || `The macOS keychain tool exited with status ${error.code}`,
+    ),
+  };
+}
+
+/** The password of a generic keychain item, or null when the keychain holds no such item. */
+export function readMacKeychain(service: string, account: string): Promise<string | null> {
+  return new Promise((resolve, reject) => {
+    execFile(
+      SECURITY_TOOL,
+      ["find-generic-password", "-s", service, "-a", account, "-w"],
+      { timeout: KEYCHAIN_TIMEOUT_MS },
+      (error, stdout, stderr) => {
+        const outcome = keychainToolOutcome(error, stdout, stderr);
+        if ("password" in outcome) {
+          resolve(outcome.password);
+        } else if ("failure" in outcome) {
+          reject(outcome.failure);
+        } else {
+          resolve(null);
+        }
+      },
+    );
+  });
+}
+
 const localKeyringSources: KeyringSources = {
   platform: process.platform,
   arch: process.arch,
@@ -339,6 +408,7 @@ const localKeyringSources: KeyringSources = {
   fileState: localFileState,
   recoveryGeneration: localRecoveryGeneration,
   readSecretFile: localSecretFile,
+  readKeychain: readMacKeychain,
   warn: (message) => console.warn(`[zcode] ${message}`),
 };
 
@@ -390,6 +460,13 @@ export function createDefaultCredentialStoreDependencies(
         new keyring.AsyncEntry(KEYRING_SERVICE, account, {
           linux: { store: "secret-service" },
         }).getPassword();
+    } else if (sources.platform === "darwin") {
+      // Paseo Desktop is hardened without the entitlement that lets a process load the native
+      // modules of other teams, so the key comes from the keychain tool of the system instead.
+      warnAboutReader(
+        `Cannot load ZCode's keyring binding (${failure}). The macOS keychain is read with the security tool instead, which macOS may ask to allow.`,
+      );
+      reader = (account) => sources.readKeychain(KEYRING_SERVICE, account);
     } else {
       warnAboutReader(
         `Cannot load ZCode's keyring binding (${failure}), so ZCode account credentials are skipped.`,

@@ -46,6 +46,7 @@ function keyringWithoutKey(loaded: string[]): KeyringSources {
     fileState: () => undefined,
     recoveryGeneration: () => "",
     readSecretFile: () => null,
+    readKeychain: () => Promise.resolve(null),
     warn() {},
   };
 }

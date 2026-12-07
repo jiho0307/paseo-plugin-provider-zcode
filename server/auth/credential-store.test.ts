@@ -1,3 +1,4 @@
+import { type ExecFileException } from "node:child_process";
 import { createCipheriv, createHash, randomBytes } from "node:crypto";
 import { dirname, join, resolve } from "node:path";
 import { describe, expect, it } from "vitest";
@@ -6,6 +7,8 @@ import {
   createDefaultCredentialStoreDependencies,
   CredentialDecryptError,
   decryptV2OsValue,
+  KeychainToolError,
+  keychainToolOutcome,
   keyringBindingPath,
   readCredentialStore,
   readCredentialStoreWithOsKey,
@@ -546,6 +549,41 @@ describe("keyringBindingPath", () => {
 const installation = installationFromEntry("/opt/ZCode/resources/glm/zcode.cjs", "linux");
 const packageName = "@napi-rs/keyring";
 
+describe("keychainToolOutcome", () => {
+  /** The failure node:child_process hands back for a run of the tool. */
+  function exitWith(code: number | string | null, killed = false): ExecFileException {
+    return Object.assign(new Error("Command failed"), { code, killed });
+  }
+
+  it("takes what the tool printed as the password", () => {
+    expect(keychainToolOutcome(null, "a-password\n", "")).toStrictEqual({ password: "a-password" });
+  });
+
+  it("takes the status of the tool for a missing item as no item", () => {
+    expect(keychainToolOutcome(exitWith(44), "", "")).toStrictEqual({ item: false });
+  });
+
+  it("names the silence of the tool when it was stopped", () => {
+    expect(keychainToolOutcome(exitWith(null, true), "", "")).toStrictEqual({
+      failure: new KeychainToolError("The macOS keychain did not answer within 60 seconds"),
+    });
+  });
+
+  it("names what the tool printed when it failed", () => {
+    expect(
+      keychainToolOutcome(exitWith(1), "", "security: SecKeychainSearchCopyAttributes: unknown\n"),
+    ).toStrictEqual({
+      failure: new KeychainToolError("security: SecKeychainSearchCopyAttributes: unknown"),
+    });
+  });
+
+  it("names the status of a tool that failed without a word", () => {
+    expect(keychainToolOutcome(exitWith(1), "", "")).toStrictEqual({
+      failure: new KeychainToolError("The macOS keychain tool exited with status 1"),
+    });
+  });
+});
+
 interface FakeSourcesOptions {
   platform?: NodeJS.Platform;
   arch?: string;
@@ -563,6 +601,8 @@ interface FakeSourcesOptions {
   readError?: Error;
   /** Replaces the read of the binding with a promise the test settles. */
   read?: () => Promise<string | null>;
+  /** The password the macOS keychain tool answers with. */
+  keychain?: (account: string) => Promise<string | null>;
   /** What the credentials file currently looks like to the file system. */
   fileState?: () => string | undefined;
   /** The content of the file ZCode changes whenever it resets a credentials directory. */
@@ -573,7 +613,7 @@ interface FakeSourcesOptions {
   secretFileError?: Error;
 }
 
-/** Sources whose keyring and file state are variables, recording what they were asked. */
+/** Sources whose keyring, keychain, and file state are variables, recording what they were asked. */
 function fakeSources(options: FakeSourcesOptions = {}) {
   const platform = options.platform ?? "linux";
   const arch = options.arch ?? "x64";
@@ -583,6 +623,7 @@ function fakeSources(options: FakeSourcesOptions = {}) {
   const asked = {
     loaded: [] as string[],
     constructed: [] as unknown[][],
+    keychain: [] as string[],
     secretFiles: [] as string[],
   };
   const warnings: string[] = [];
@@ -618,6 +659,10 @@ function fakeSources(options: FakeSourcesOptions = {}) {
       asked.secretFiles.push(secretPath);
       if (options.secretFileError) throw options.secretFileError;
       return options.secretFile ?? null;
+    },
+    async readKeychain(_service, account) {
+      asked.keychain.push(account);
+      return options.keychain ? options.keychain(account) : null;
     },
     warn: (message) => warnings.push(message),
   };
@@ -741,6 +786,91 @@ describe("createDefaultCredentialStoreDependencies", () => {
     const next = dependencies(fake);
     expect(await next.loadOsKey(filePath)).toBeNull();
     expect(fake.asked.constructed).toHaveLength(2);
+  });
+
+  it("reads the macOS keychain with the security tool when the binding cannot be loaded", async () => {
+    const fake = fakeSources({
+      platform: "darwin",
+      arch: "arm64",
+      bindingError: new Error("dlopen failed: code signature"),
+      keychain: () => Promise.resolve(key.toString("base64url")),
+    });
+    const deps = dependencies(fake);
+
+    expect(await deps.loadOsKey(filePath)).toEqual(key);
+    expect(fake.asked.keychain).toEqual([account]);
+    expect(fake.warnings).toEqual([
+      "Cannot load ZCode's keyring binding (cannot be loaded: dlopen failed: code signature). The macOS keychain is read with the security tool instead, which macOS may ask to allow.",
+    ]);
+  });
+
+  it("returns no key when the macOS keychain holds no such item", async () => {
+    const fake = fakeSources({
+      platform: "darwin",
+      arch: "arm64",
+      bindingError: new Error("dlopen failed: code signature"),
+    });
+    const deps = dependencies(fake);
+
+    expect(await deps.loadOsKey(filePath)).toBeNull();
+    expect(fake.asked.keychain).toEqual([account]);
+    expect(fake.warnings).toEqual([
+      "Cannot load ZCode's keyring binding (cannot be loaded: dlopen failed: code signature). The macOS keychain is read with the security tool instead, which macOS may ask to allow.",
+    ]);
+  });
+
+  it("does not ask the macOS keychain again in the same connection after it refused", async () => {
+    let refusals = 0;
+    const fake = fakeSources({
+      platform: "darwin",
+      arch: "arm64",
+      bindingError: new Error("dlopen failed: code signature"),
+      keychain: () => {
+        refusals += 1;
+        return refusals === 1
+          ? Promise.reject(new Error("security: user interaction is not allowed"))
+          : Promise.resolve(key.toString("base64url"));
+      },
+    });
+    const deps = dependencies(fake);
+
+    expect(await deps.loadOsKey(filePath)).toBeNull();
+    expect(await deps.loadOsKey(filePath)).toBeNull();
+    expect(fake.asked.keychain).toEqual([account]);
+    expect(fake.warnings).toEqual([
+      "Cannot load ZCode's keyring binding (cannot be loaded: dlopen failed: code signature). The macOS keychain is read with the security tool instead, which macOS may ask to allow.",
+      "Cannot read the OS keyring, so ZCode account credentials are skipped: security: user interaction is not allowed",
+    ]);
+
+    const next = dependencies(fake);
+    expect(await next.loadOsKey(filePath)).toEqual(key);
+    expect(fake.asked.keychain).toEqual([account, account]);
+  });
+
+  it("keeps to the binding and never asks the keychain when the binding loads but the keyring refuses", async () => {
+    const fake = fakeSources({
+      platform: "darwin",
+      arch: "arm64",
+      readError: new Error("The user canceled the keychain prompt"),
+    });
+    const deps = dependencies(fake);
+
+    expect(await deps.loadOsKey(filePath)).toBeNull();
+    expect(fake.asked.keychain).toEqual([]);
+    expect(fake.warnings).toEqual([
+      "Cannot read the OS keyring, so ZCode account credentials are skipped: The user canceled the keychain prompt",
+    ]);
+  });
+
+  it("never asks the keychain on a platform that has no security tool", async () => {
+    const fake = fakeSources({
+      keychain: () => Promise.resolve(key.toString("base64url")),
+      readError: new Error("Secret Service is not available"),
+    });
+    const deps = dependencies(fake);
+
+    expect(await deps.loadOsKey(filePath)).toBeNull();
+    expect(fake.asked.keychain).toEqual([]);
   });
 
   it("remembers a key for every other reader in the process", async () => {
