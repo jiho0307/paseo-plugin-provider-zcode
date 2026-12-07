@@ -298,7 +298,16 @@ export async function createConnection(
     try {
       await starter.prepare(next);
     } catch (error) {
-      await next.close();
+      try {
+        await next.close();
+      } catch (closeError) {
+        // The start failed first, so its failure is what the request is told, with the one of the
+        // cleanup added rather than put in its place.
+        throw new Error(
+          `${error instanceof Error ? error.message : String(error)}; the ZCode process could not be stopped afterwards: ${closeError instanceof Error ? closeError.message : String(closeError)}`,
+          { cause: error },
+        );
+      }
       throw error;
     }
     if (closed) {

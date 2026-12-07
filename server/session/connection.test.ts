@@ -259,6 +259,41 @@ describe("a connection whose ZCode process ended", () => {
     await connection.close();
   });
 
+  it("reports a process that could not be stopped after its start failed with that failure", async () => {
+    const first = createFakeZCodeTransport(snapshotFrame(1, "draft", "running"));
+    const second = createFakeZCodeTransport(snapshotFrame(1, "draft", "running"));
+    const unstoppable = {
+      ...second,
+      transport: {
+        ...second.transport,
+        // As the real transport does: the close is reported, then stopping the process fails.
+        async close() {
+          await second.transport.close();
+          throw new Error("taskkill failed");
+        },
+      },
+    };
+    let preparations = 0;
+    const { provider } = providerWithProcesses([first, unstoppable], async () => {
+      preparations += 1;
+      if (preparations === 2) {
+        throw new Error("ZCode did not accept the account configuration");
+      }
+    });
+    const { connection, events } = await connect(provider);
+    await connection.send(openRequest("open-1", "paseo-1"));
+    await flushMicrotasks();
+    first.emitClose(ENDED);
+
+    await connection.send(openRequest("open-2", "paseo-2"));
+    await flushMicrotasks();
+
+    expect(lines(events).slice(-1)).toEqual([
+      "failed open-2: ZCode did not accept the account configuration; the ZCode process could not be stopped afterwards: taskkill failed",
+    ]);
+    await expect(connection.close()).rejects.toThrow("taskkill failed");
+  });
+
   it("starts one ZCode process for the requests that arrive while one is starting", async () => {
     const first = createFakeZCodeTransport(snapshotFrame(1, "draft", "running"));
     const second = createFakeZCodeTransport(

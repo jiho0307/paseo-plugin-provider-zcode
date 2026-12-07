@@ -1,3 +1,4 @@
+import { StringDecoder } from "node:string_decoder";
 import { z } from "zod";
 import type { ProcessChannel } from "./process-channel";
 import {
@@ -99,13 +100,20 @@ interface PendingRequest {
   cleanup: () => void;
 }
 
+// How long the output of a process that ended is waited for. A pipe ends it at once, unless the
+// process handed its output on to another that keeps it open.
+const DEFAULT_OUTPUT_END_MS = 1_000;
+
 export interface StdioTransportOptions {
   /**
    * Receives what is wrong with lines ZCode wrote that are not protocol messages: the first three
    * of each kind and then one per power of ten, with the number seen so far. The line itself is
-   * never part of it, because it may hold conversation content or a credential.
+   * never part of it, because it may hold conversation content or a credential. Also receives the
+   * error of a close listener, which is reported instead of thrown.
    */
   warn?(message: string): void;
+  /** How long output is waited for once the process ended. */
+  outputEndMs?: number;
 }
 
 export function createStdioTransport(
@@ -115,6 +123,10 @@ export function createStdioTransport(
   let nextRequestId = 1;
   let closed = false;
   let stdoutRemainder = Buffer.alloc(0);
+  let offStdoutEnd = () => {};
+  let outputEndTimer: ReturnType<typeof setTimeout> | undefined;
+  // A pipe may cut a character of the diagnostics between two reads.
+  const stderrDecoder = new StringDecoder("utf8");
 
   const pending = new Map<ZCodeRequestId, PendingRequest>();
   const ignored = { json: 0, message: 0 };
@@ -143,13 +155,39 @@ export function createStdioTransport(
       return;
     }
     closed = true;
+    clearTimeout(outputEndTimer);
+    outputEndTimer = undefined;
+    stdoutRemainder = Buffer.alloc(0);
     offStdout();
+    offStdoutEnd();
     offStderr();
     offExit();
     offError();
+    // Passed on before the close listeners, so that a line still being written is ended by it.
+    const unfinished = stderrDecoder.end();
+    if (unfinished.length > 0) {
+      for (const listener of Array.from(stderrListeners)) {
+        try {
+          listener(unfinished);
+        } catch (listenerError) {
+          options.warn?.(
+            `A stderr listener of the ZCode transport failed: ${listenerError instanceof Error ? listenerError.message : String(listenerError)}`,
+          );
+        }
+      }
+    }
     failAllPending(error ?? new ZCodeTransportClosedError());
     for (const listener of Array.from(closeListeners)) {
-      listener(error);
+      try {
+        listener(error);
+      } catch (listenerError) {
+        // A listener that throws must neither keep the others from the close, nor keep close()
+        // from stopping the process. The exit of the process calls this from its own event, where
+        // a throw would take down the process the daemon runs.
+        options.warn?.(
+          `A close listener of the ZCode transport failed: ${listenerError instanceof Error ? listenerError.message : String(listenerError)}`,
+        );
+      }
     }
   }
 
@@ -265,7 +303,10 @@ export function createStdioTransport(
   });
 
   const offStderr = channel.onStderr((chunk) => {
-    const text = chunk.toString("utf8");
+    const text = stderrDecoder.write(chunk);
+    if (text.length === 0) {
+      return;
+    }
     for (const listener of Array.from(stderrListeners)) {
       listener(text);
     }
@@ -276,7 +317,18 @@ export function createStdioTransport(
       signal !== null
         ? `ZCode process exited with signal ${signal}`
         : `ZCode process exited with code ${code ?? "unknown"}`;
-    finalizeClose(new ZCodeTransportClosedError(reason));
+    // Node reports the exit of a child while what it wrote may still be on its way, so the output
+    // is read until it ends. A process that handed its output on to another never ends it, which
+    // is why the wait is bounded.
+    function end(): void {
+      finalizeClose(new ZCodeTransportClosedError(reason));
+    }
+    offExit();
+    offStdoutEnd = channel.onStdoutEnd(end);
+    if (!closed) {
+      outputEndTimer = setTimeout(end, options.outputEndMs ?? DEFAULT_OUTPUT_END_MS);
+      outputEndTimer.unref();
+    }
   });
 
   // The error names a process that never ran, so what waited on it would wait for a timeout.

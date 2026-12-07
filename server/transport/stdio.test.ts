@@ -7,6 +7,7 @@ import {
   ZCodeProtocolFrameError,
   ZCodeRpcError,
   ZCodeTransportClosedError,
+  type ZCodeTransport,
 } from "./stdio";
 
 class FakeProcessChannel implements ProcessChannel {
@@ -17,6 +18,7 @@ class FakeProcessChannel implements ProcessChannel {
 
   private readonly stdoutEmitter = new EventEmitter();
   private readonly stderrEmitter = new EventEmitter();
+  private readonly stdoutEndListeners: Array<() => void> = [];
   private readonly exitListeners: Array<
     (code: number | null, signal: NodeJS.Signals | null) => void
   > = [];
@@ -34,6 +36,16 @@ class FakeProcessChannel implements ProcessChannel {
     this.stdoutEmitter.on("data", listener);
     return () => {
       this.stdoutEmitter.off("data", listener);
+    };
+  }
+
+  onStdoutEnd(listener: () => void): () => void {
+    this.stdoutEndListeners.push(listener);
+    return () => {
+      const idx = this.stdoutEndListeners.indexOf(listener);
+      if (idx >= 0) {
+        this.stdoutEndListeners.splice(idx, 1);
+      }
     };
   }
 
@@ -79,12 +91,113 @@ class FakeProcessChannel implements ProcessChannel {
     this.stdoutEmitter.emit("data", Buffer.from(text, "utf8"));
   }
 
+  pushStderr(chunk: Buffer): void {
+    this.stderrEmitter.emit("data", chunk);
+  }
+
+  /** The exit, followed by the end of the output the way a pipe ends it when its writer left. */
   emitExit(code: number | null, signal: NodeJS.Signals | null): void {
+    this.emitExitHoldingOutput(code, signal);
+    this.emitStdoutEnd();
+  }
+
+  /** The exit alone, while output of the process is still to be read. */
+  emitExitHoldingOutput(code: number | null, signal: NodeJS.Signals | null): void {
     for (const listener of Array.from(this.exitListeners)) {
       listener(code, signal);
     }
   }
+
+  emitStdoutEnd(): void {
+    for (const listener of Array.from(this.stdoutEndListeners)) {
+      listener();
+    }
+  }
 }
+
+describe("the exit of the ZCode process", () => {
+  function requestOf(transport: ZCodeTransport) {
+    return transport.request(
+      "runtime/capabilities",
+      { probe: true },
+      { resultSchema: z.object({ ok: z.boolean() }) },
+    );
+  }
+
+  it("reads an answer that was still on its way before it reports the exit", async () => {
+    const channel = new FakeProcessChannel();
+    const transport = createStdioTransport(channel);
+    const pending = requestOf(transport);
+    const closed: Array<Error | undefined> = [];
+    transport.onClose((error) => closed.push(error));
+
+    // Node reports the exit of a child while its output may still be on its way.
+    channel.emitExitHoldingOutput(0, null);
+    channel.pushStdout(`${JSON.stringify({ id: 1, result: { ok: true } })}\n`);
+    expect(closed).toEqual([]);
+
+    channel.emitStdoutEnd();
+
+    await expect(pending).resolves.toEqual({ ok: true });
+    expect(closed).toEqual([new ZCodeTransportClosedError("ZCode process exited with code 0")]);
+  });
+
+  it("reports the exit without the rest of the output once a moment passed", async () => {
+    const channel = new FakeProcessChannel();
+    const transport = createStdioTransport(channel, { outputEndMs: 20 });
+    const pending = requestOf(transport);
+    const closed = Promise.withResolvers<Error | undefined>();
+    transport.onClose((error) => closed.resolve(error));
+    // A process that handed its output on to another never ends it.
+    channel.emitExitHoldingOutput(1, null);
+
+    await expect(closed.promise).resolves.toEqual(
+      new ZCodeTransportClosedError("ZCode process exited with code 1"),
+    );
+    await expect(pending).rejects.toThrow("ZCode process exited with code 1");
+
+    // What arrives after that belongs to a transport that is closed.
+    channel.pushStdout(`${JSON.stringify({ id: 1, result: { ok: true } })}\n`);
+    channel.emitStdoutEnd();
+    expect(channel.terminated).toBe(false);
+  });
+});
+
+describe("the stderr of the ZCode process", () => {
+  it("passes a character on whole that arrived in two pieces", async () => {
+    const channel = new FakeProcessChannel();
+    const transport = createStdioTransport(channel);
+    const texts: string[] = [];
+    transport.onStderr((text) => texts.push(text));
+    // The first byte of 한, then its other two, the way a pipe may deliver them.
+    channel.pushStderr(Buffer.from([0xed]));
+    channel.pushStderr(Buffer.from([0x95, 0x9c]));
+
+    expect(texts).toEqual(["한"]);
+    await transport.close();
+  });
+
+  it("passes on what a character still lacked once, before it reports the process ended", async () => {
+    const channel = new FakeProcessChannel();
+    const transport = createStdioTransport(channel);
+    const texts: string[] = [];
+    const seen: string[] = [];
+    transport.onStderr((text) => {
+      texts.push(text);
+      seen.push("stderr");
+    });
+    transport.onClose(() => seen.push("closed"));
+    channel.pushStderr(Buffer.from("warn: "));
+    channel.pushStderr(Buffer.from([0xed]));
+    // A character that may still be completed is held back.
+    expect(texts).toEqual(["warn: "]);
+
+    channel.emitExit(0, null);
+
+    expect(texts).toEqual(["warn: ", "\uFFFD"]);
+    expect(seen).toEqual(["stderr", "stderr", "closed"]);
+  });
+});
 
 describe("createStdioTransport", () => {
   it("sends strict NDJSON requests without a jsonrpc field and correlates responses across split chunks", async () => {
@@ -193,6 +306,48 @@ describe("createStdioTransport", () => {
     expect(closeErrors).toHaveLength(1);
     expect(closeErrors[0]).toBeInstanceOf(ZCodeTransportClosedError);
   });
+
+  it.each([
+    {
+      ended: "close()",
+      async end(transport: ZCodeTransport) {
+        await transport.close();
+      },
+      stopsTheProcess: true,
+    },
+    {
+      ended: "an unexpected exit",
+      async end(_transport: ZCodeTransport, channel: FakeProcessChannel) {
+        channel.emitExit(1, null);
+      },
+      stopsTheProcess: false,
+    },
+  ])(
+    "tells every close listener and stops the process when a listener throws on $ended",
+    async ({ end, stopsTheProcess }) => {
+      const channel = new FakeProcessChannel();
+      const warnings: string[] = [];
+      const transport = createStdioTransport(channel, {
+        warn: (message) => warnings.push(message),
+      });
+      const heard: string[] = [];
+      transport.onClose(() => {
+        heard.push("first");
+        throw new Error("The timeline could not be updated");
+      });
+      transport.onClose(() => {
+        heard.push("second");
+      });
+
+      await end(transport, channel);
+
+      expect(heard).toEqual(["first", "second"]);
+      expect(warnings).toEqual([
+        "A close listener of the ZCode transport failed: The timeline could not be updated",
+      ]);
+      expect([channel.stdinEnded, channel.terminated]).toEqual([stopsTheProcess, stopsTheProcess]);
+    },
+  );
 
   it("closes with the failure of a process that could not start, and fails what waited on it", async () => {
     const channel = new FakeProcessChannel();
@@ -384,5 +539,31 @@ describe("createStdioTransport", () => {
       'Ignoring a line from ZCode that is not a protocol message: Unrecognized key: "extra"; 10 such lines so far',
     ]);
     await transport.close();
+  });
+
+  it("finishes closing and terminates the process even when a stderr listener throws on flush", async () => {
+    const channel = new FakeProcessChannel();
+    const warnings: string[] = [];
+    const closed: Array<Error | undefined> = [];
+    const transport = createStdioTransport(channel, {
+      warn: (message) => warnings.push(message),
+    });
+    transport.onStderr(() => {
+      throw new Error("stderr listener boom");
+    });
+    transport.onClose((error) => closed.push(error));
+    const pending = transport.request("v4/command", {}, { timeoutMs: 60_000 });
+
+    // Incomplete UTF-8 multi-byte sequence so stderrDecoder.end() flushes U+FFFD on close.
+    channel.pushStderr(Buffer.from([0xe2, 0x82]));
+    await transport.close();
+
+    await expect(pending).rejects.toBeInstanceOf(ZCodeTransportClosedError);
+    expect(channel.stdinEnded).toBe(true);
+    expect(channel.terminated).toBe(true);
+    expect(closed).toEqual([undefined]);
+    expect(warnings).toEqual([
+      "A stderr listener of the ZCode transport failed: stderr listener boom",
+    ]);
   });
 });
