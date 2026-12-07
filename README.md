@@ -35,12 +35,16 @@ The plugin uses the ZCode Desktop runtime and sign-in on the host that runs the 
 | ZCode CLI (bundled with ZCode Desktop) | 0.18.3          |
 
 > [!NOTE]
-> Verified on Arch Linux with Paseo 0.19.1 and AUR `zcode-bin` 4.1.2-1 (ZCode CLI 0.18.3), including model sessions under the Paseo Desktop runtime. The official .deb, .rpm, and pacman packages for Linux x64 were installed in containers and found in `/opt/ZCode`. The [Install check](https://github.com/jiho0307/paseo-plugin-provider-zcode/actions/workflows/install-check.yml) workflow installs the official packages on GitHub runners. A sign-in by ZCode Desktop on Windows and macOS has not been tried through Paseo on a real machine yet.
+> Verified on Arch Linux with Paseo 0.19.1 and AUR `zcode-bin` 4.1.2-1 (ZCode CLI 0.18.3), including model sessions under the Paseo Desktop runtime. The official .deb, .rpm, and pacman packages for Linux x64 were installed in containers and found in `/opt/ZCode`. The [Install check](https://github.com/jiho0307/paseo-plugin-provider-zcode/actions/workflows/install-check.yml) workflow installs the official packages on GitHub runners, where the plugin also reads a key from the keyring of Windows and macOS. A sign-in by ZCode Desktop on Windows and macOS has not been tried through Paseo on a real machine yet.
 
 The plugin runs ZCode with the Node that runs the Paseo daemon, so ZCode needs no Node.js of its own. Installing the plugin still needs npm on the daemon host, as [Development](#development) describes.
 
 If ZCode is missing from the provider list, run `paseo plugin ls` to check that the plugin is
 running on the target daemon. Also check that you are signed in to ZCode Desktop on that host.
+
+If you are signed in but no account model is listed, the plugin could not read the key that ZCode
+Desktop sealed the sign-in with. That key sits in the OS keyring.
+`paseo plugin logs paseo-plugin-provider-zcode` names a keyring that could not be read.
 
 ### Where the plugin looks for ZCode
 
@@ -73,7 +77,7 @@ every argument.
 }
 ```
 
-The plugin takes the first JavaScript file that `command` names as the entry of ZCode, and reads the bundled provider configuration and the Desktop version from the directory that holds the `glm` folder of that entry. Point the command at the `zcode.cjs` of a ZCode Desktop installation. A command that names no JavaScript file needs `ZCODE_BUILTIN_PROVIDER_CONFIG_FILE` in `env`.
+The plugin takes the first JavaScript file that `command` names as the entry of ZCode, and reads the bundled provider configuration, the Desktop version, and the keyring binding from the directory that holds the `glm` folder of that entry. Point the command at the `zcode.cjs` of a ZCode Desktop installation. A command that names no JavaScript file needs `ZCODE_BUILTIN_PROVIDER_CONFIG_FILE` in `env`.
 
 ### Environment variables
 
@@ -198,8 +202,11 @@ and V3 `session/compact` to [pass custom compaction instructions](docs/decisions
 On installation, Paseo runs `npm ci` on the daemon host to install runtime dependencies.
 
 The plugin runs unsandboxed with the daemon user's permissions. It uses read-only access to
-local ZCode credentials and settings to authenticate the `app-server` subprocess. Tokens stay on
-the daemon host.
+local ZCode credentials and settings to authenticate the `app-server` subprocess, with the key of
+the OS keyring that ZCode Desktop would use. It writes neither the keyring nor the credential
+files. Tokens stay on the daemon host. The OS keyring is
+asked asynchronously, and what it answered is remembered for the process
+([Record 14](docs/decisions/0014-ask-the-os-keyring-asynchronously-and-remember-its-key.md)).
 
 Clone and install the plugin from the local checkout.
 

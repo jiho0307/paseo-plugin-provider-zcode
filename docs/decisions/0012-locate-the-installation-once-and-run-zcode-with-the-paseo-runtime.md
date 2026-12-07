@@ -22,6 +22,8 @@ installed files. ZCode Desktop ships `glm/zcode.cjs`, `config/`, `app.asar`, and
 - An Electron plugin process adds `ELECTRON_RUN_AS_NODE=1` for `app-server`.
 - A launch that names neither a JS entry nor `ZCODE_BUILTIN_PROVIDER_CONFIG_FILE` fails naming
   that variable. Existence, not `X_OK`, decides whether an entry is present.
+- The keyring binding is the plugin's own `@napi-rs/keyring` when it loads, otherwise ZCode's from
+  its unpacked directory; Linux reads Secret Service only.
 
 ## Alternatives considered
 

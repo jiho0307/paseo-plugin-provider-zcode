@@ -9,7 +9,7 @@ import {
   type ProviderRegistration,
 } from "@getpaseo/plugin/server/provider";
 import { MissingZCodeEntryError, resolveBuiltinConfig } from "./builtin-config";
-import { defaultResolveCatalog } from "./catalog";
+import { defaultOsKeyFingerprint, defaultResolveCatalog } from "./catalog";
 import {
   installationFromLaunch,
   localZCodeInstallSources,
@@ -76,6 +76,8 @@ export interface ZCodeProviderDependencies {
   createTransport?(launch: ProviderLaunch): ZCodeTransport;
   prepareTransport?(transport: ZCodeTransport, launch: ProviderLaunch): Promise<void>;
   resolveCatalog?(launch: ProviderLaunch): ProviderCatalog;
+  /** Fingerprint of the OS keyring key on hand for the credentials of a launch, or null when none is. */
+  osKeyFingerprint?(launch: ProviderLaunch): string | null;
   loadMcpConfig?(cwd: string, launch: ProviderLaunch): ZCodeMcpConfig;
   queuedInputs?: QueuedInputsFactory;
   backgroundWork?: ReturnType<typeof createBackgroundWork>;
@@ -119,6 +121,7 @@ export function createZCodeProvider(deps: ZCodeProviderDependencies = {}): Provi
   const createTransport = deps.createTransport ?? defaultCreateTransport;
   const prepareTransport = deps.prepareTransport ?? defaultPrepareTransport;
   const resolveCatalog = deps.resolveCatalog ?? defaultResolveCatalog;
+  const osKeyFingerprint = deps.osKeyFingerprint ?? defaultOsKeyFingerprint;
   const loadMcpConfig =
     deps.loadMcpConfig ??
     ((cwd: string, launch: ProviderLaunch) => loadLocalZCodeMcpConfig(cwd, launch.env));
@@ -135,9 +138,19 @@ export function createZCodeProvider(deps: ZCodeProviderDependencies = {}): Provi
       if (!launch) return undefined;
       const env = Object.entries(launch.env).sort(([a], [b]) => a.localeCompare(b));
       const { path, revision } = selectBuiltinConfig(launch);
+      // A catalogue is read without waiting for the OS keyring, and lists no account model before
+      // the key is on hand, so a catalogue must not be reused across a missing or rotated key.
       return createHash("sha256")
         .update(
-          JSON.stringify(["zcode-catalog/2", launch.command, launch.args, env, path, revision]),
+          JSON.stringify([
+            "zcode-catalog/3",
+            launch.command,
+            launch.args,
+            env,
+            path,
+            revision,
+            osKeyFingerprint(launch),
+          ]),
         )
         .digest("hex");
     },

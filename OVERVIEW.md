@@ -14,7 +14,7 @@ The plugin requires Paseo 0.19.0 or later and ZCode CLI 0.18.3 or later bundled 
 
 ## Data access
 
-The plugin runs with the Paseo daemon user's permissions. It reads local ZCode session history for listing and import, reads ZCode configuration for provider and MCP setup, and uses ZCode's stored credentials and the OS keyring to authenticate the local ZCode process. On Windows it reads the install location of ZCode Desktop from the registry. It reads those credential and configuration files without modifying them and keeps credentials out of the Paseo client.
+The plugin runs with the Paseo daemon user's permissions. It reads local ZCode session history for listing and import, reads ZCode configuration for provider and MCP setup, and uses ZCode's stored credentials and the OS keyring to authenticate the local ZCode process. On Windows it reads the install location of ZCode Desktop from the registry. It reads those credential and configuration files without modifying them, never writes the keyring, and keeps credentials out of the Paseo client.
 
 Prompts and attachments go to the local ZCode process. ZCode can send them and tool results to the selected model provider. Invoked MCP servers receive their tool inputs. The plugin makes authenticated requests to Z.ai or BigModel for Coding Plan authentication and to Z.ai for usage reporting.
 

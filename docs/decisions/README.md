@@ -22,6 +22,7 @@ record is an event, not a step: most commits need none.
 - [10. Restore MCP before V4 subscription](0010-restore-mcp-before-v4-subscription.md)
 - [11. Forward custom compaction instructions](0011-forward-custom-compaction-instructions.md)
 - [12. Locate the installation once and run ZCode with the Paseo runtime](0012-locate-the-installation-once-and-run-zcode-with-the-paseo-runtime.md)
+- [14. Ask the OS keyring asynchronously and remember its key](0014-ask-the-os-keyring-asynchronously-and-remember-its-key.md)
 
 ## Writing a record
 

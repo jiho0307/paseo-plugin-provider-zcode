@@ -497,7 +497,7 @@ async function startSession(root: string): Promise<{
         timeoutMs: 10_000,
       });
       attachHostReverseRpcResponders(transport, {
-        resolveAccountAuth: () => null,
+        resolveAccountAuth: async () => null,
         resolveProjectToken: async () => {
           throw new Error("Unexpected project token request in a model-less test");
         },

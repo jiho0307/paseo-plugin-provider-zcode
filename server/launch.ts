@@ -1,3 +1,4 @@
+import { addAbortListener } from "node:events";
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
 import { join } from "node:path";
@@ -12,6 +13,7 @@ import { createDefaultFetchJson, createProjectTokenResolver } from "./auth/proje
 import { buildAccountProviderConfig, readBuiltinProviderConfigFile } from "./auth/provider-config";
 import { attachHostReverseRpcResponders } from "./auth/runtime-headers";
 import { type BuiltinConfig, resolveBuiltinConfig } from "./builtin-config";
+import { installationForLaunch } from "./install";
 import { forwardStderrLines } from "./transport/stderr";
 import { spawnZCodeProcessChannel } from "./transport/process-channel";
 import { createStdioTransport, type ZCodeTransport } from "./transport/stdio";
@@ -79,10 +81,22 @@ export function defaultCreateTransport(launch: ProviderLaunch): ZCodeTransport {
 export async function defaultPrepareTransport(
   transport: ZCodeTransport,
   launch: ProviderLaunch,
+  {
+    startupDeadline = AbortSignal.timeout(15_000),
+    readStore: readCredentials,
+    readBuiltin = readBuiltinProviderConfigFile,
+  }: {
+    startupDeadline?: AbortSignal;
+    readStore?: () => Promise<Record<string, string>>;
+    readBuiltin?: typeof readBuiltinProviderConfigFile;
+  } = {},
 ): Promise<void> {
   const credentialsPath = defaultCredentialsFilePath(launch.env);
-  const storeDeps = createDefaultCredentialStoreDependencies(launch.env);
-  const readStore = () => readCredentialStore(credentialsPath, storeDeps);
+  const storeDeps = createDefaultCredentialStoreDependencies(
+    launch.env,
+    installationForLaunch(launch),
+  );
+  const readStore = readCredentials ?? (() => readCredentialStore(credentialsPath, storeDeps));
 
   const tokenResolver = createProjectTokenResolver({
     readStore,
@@ -90,19 +104,36 @@ export async function defaultPrepareTransport(
   });
 
   attachHostReverseRpcResponders(transport, {
-    resolveAccountAuth: (providerId) => resolveAccountProviderAuth(providerId, readStore()),
+    resolveAccountAuth: async (providerId) =>
+      resolveAccountProviderAuth(providerId, await readStore()),
     resolveProjectToken: (family, options) => tokenResolver.resolve(family, options),
   });
 
   const builtinPath = resolveBuiltinConfig(launch).path;
-  const builtinRaw = readBuiltinProviderConfigFile(builtinPath);
-  const entitledFamilies = detectEntitledCodingPlanFamilies(readStore());
-  const accountConfig = buildAccountProviderConfig(builtinRaw, builtinPath, entitledFamilies);
-  if (accountConfig) {
-    try {
-      await transport.request("provider/updateAccountConfig", accountConfig, { timeoutMs: 10_000 });
-    } catch {
-      // Account config push is best-effort; sessions still open for configured API providers.
+  const builtinRaw = readBuiltin(builtinPath);
+
+  async function prepareAccountConfig(): Promise<void> {
+    const entitledFamilies = detectEntitledCodingPlanFamilies(await readStore());
+    const accountConfig = buildAccountProviderConfig(builtinRaw, builtinPath, entitledFamilies);
+    if (accountConfig) {
+      try {
+        await transport.request("provider/updateAccountConfig", accountConfig, {
+          timeoutMs: 10_000,
+        });
+      } catch {
+        // Account config push is best-effort; sessions still open for configured API providers.
+      }
     }
+  }
+
+  // Paseo gives connect 30 seconds. A keychain prompt can outlive it, so let API providers
+  // connect and apply the account configuration to this transport when the keyring answers.
+  const deadline = Promise.withResolvers<void>();
+  const listener = addAbortListener(startupDeadline, () => deadline.resolve());
+  const preparation = prepareAccountConfig();
+  try {
+    await Promise.race([preparation, deadline.promise]);
+  } finally {
+    listener[Symbol.dispose]();
   }
 }

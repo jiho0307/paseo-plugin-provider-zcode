@@ -14,8 +14,10 @@ import {
   createDefaultCredentialStoreDependencies,
   defaultCredentialsFilePath,
   readCredentialStore,
+  type CredentialStoreDependencies,
 } from "./auth/credential-store";
 import { createDefaultFetchJson, createProjectTokenResolver } from "./auth/project-token";
+import { installationFromEntry, installationForLaunch, type ZCodeInstallation } from "./install";
 import {
   findPersonalCodingPlanApiKey,
   readPersonalProviderConfigFile,
@@ -31,6 +33,8 @@ const inputSchema = z
     baseDir: z.string().min(1),
     personalConfigFile: z.string().min(1),
     source: z.enum(["account", "personal"]),
+    // The `zcode.cjs` the provider runs, or an empty string where the launch names none.
+    entry: z.string(),
   })
   .strict();
 const quotaEnvelope = z.object({
@@ -151,90 +155,139 @@ export function pickZaiUsageSource(
   return logins.personal?.providerId === modelProviderId ? "personal" : null;
 }
 
-function zaiLogins(baseDir: string, personalConfigFile: string) {
-  const env = { ZCODE_DATA_BASE_DIR: baseDir };
-  const credentialsPath = defaultCredentialsFilePath(env);
-  const deps = createDefaultCredentialStoreDependencies(env);
-  const readStore = () => readCredentialStore(credentialsPath, deps);
+export interface ZaiUsageSourceDependencies {
+  /** The readers of the OS keyring, which the logins of a data directory are read with. */
+  createCredentialStoreDependencies?(
+    env: Readonly<Record<string, string | undefined>>,
+    installation: ZCodeInstallation | undefined,
+  ): CredentialStoreDependencies;
+  /** Reads the personal provider configuration of a data directory. */
+  readPersonalProviderConfigFile?(filePath: string): unknown;
+}
+
+/**
+ * The Z.ai Coding Plan usage of the logins in a data directory. An account records the entry of
+ * the launch that found it, so that a later report reads the keyring through the installation the
+ * provider runs, wherever it was installed.
+ */
+export function createZaiUsageSource(
+  deps: ZaiUsageSourceDependencies = {},
+): UsageSourceRegistration {
+  const createDependencies =
+    deps.createCredentialStoreDependencies ?? createDefaultCredentialStoreDependencies;
+  const readPersonalConfig = deps.readPersonalProviderConfigFile ?? readPersonalProviderConfigFile;
+  // One reader per data directory and entry, so that a keychain request which is refused is not
+  // repeated by every poll of the usage, while a report that names another entry is read through
+  // the installation of that entry.
+  const readers = new Map<string, CredentialStoreDependencies>();
+
+  /** The logins a usage report can be read with, from the data directory they live in. */
+  async function zaiLogins(
+    baseDir: string,
+    personalConfigFile: string,
+    installation: ZCodeInstallation | undefined,
+  ) {
+    const env = { ZCODE_DATA_BASE_DIR: baseDir };
+    const credentialsPath = defaultCredentialsFilePath(env);
+    const reader = JSON.stringify([baseDir, installation?.entry]);
+    const known = readers.get(reader);
+    const storeDeps = known ?? createDependencies(env, installation);
+    if (known === undefined) {
+      readers.set(reader, storeDeps);
+    }
+
+    function readStore(): Promise<Record<string, string>> {
+      return readCredentialStore(credentialsPath, storeDeps);
+    }
+
+    return {
+      credentialsPath,
+      readStore,
+      accountAuth: resolveAccountProviderAuth(ZAI_ACCOUNT_PROVIDER_ID, await readStore()),
+      personal: findPersonalCodingPlanApiKey(readPersonalConfig(personalConfigFile), "zai-api"),
+    };
+  }
+
+  /** The installation that the entry of an account names, or none where the launch named no entry. */
+  function installationOfEntry(entry: string): ZCodeInstallation | undefined {
+    return entry === "" ? undefined : installationFromEntry(entry, process.platform);
+  }
+
   return {
-    credentialsPath,
-    readStore,
-    accountAuth: resolveAccountProviderAuth(ZAI_ACCOUNT_PROVIDER_ID, readStore()),
-    personal: findPersonalCodingPlanApiKey(
-      readPersonalProviderConfigFile(personalConfigFile),
-      "zai-api",
-    ),
+    id: "zcode-zai",
+    label: "ZCode",
+    icon: "icon.svg",
+    provider: ZCODE_PROVIDER_ID,
+    providers: [ZCODE_PROVIDER_ID],
+    input: inputSchema,
+    async discover(scope) {
+      if (scope.kind === "session" && scope.provider !== ZCODE_PROVIDER_ID) return [];
+      if (scope.kind === "session" && scope.model && !scope.launch) return [];
+      const env = scope.launch?.env ?? (scope.kind === "session" ? scope.env : {});
+      const baseDir = resolve(env.ZCODE_DATA_BASE_DIR?.trim() || homedir());
+      const personalConfigFile = personalProviderConfigFilePath({
+        ...env,
+        ZCODE_DATA_BASE_DIR: baseDir,
+      });
+      // Reading the logins first loads the key that the catalog of the models is read with below.
+      const installation = installationForLaunch(scope.launch);
+      const logins = await zaiLogins(baseDir, personalConfigFile, installation);
+      let modelProviderId: string | undefined;
+      if (scope.kind === "session" && scope.model && scope.launch) {
+        const model = defaultResolveCatalog(scope.launch).models.find(
+          ({ id }) => id === scope.model,
+        );
+        const providerId = model?.metadata?.zcodeProviderId;
+        if (typeof providerId !== "string") return [];
+        modelProviderId = providerId;
+      }
+      const source = pickZaiUsageSource(logins, modelProviderId);
+      if (!source) return [];
+      return [
+        {
+          key: hashAccountKey(source === "account" ? logins.credentialsPath : personalConfigFile),
+          harness: "ZCode",
+          input: { baseDir, personalConfigFile, source, entry: installation?.entry ?? "" },
+        },
+      ];
+    },
+    async fetch(input) {
+      const { baseDir, personalConfigFile, source, entry } = inputSchema.parse(input);
+      try {
+        const logins = await zaiLogins(baseDir, personalConfigFile, installationOfEntry(entry));
+        const auth: AccountProviderAuth | null =
+          source === "account"
+            ? logins.accountAuth
+            : logins.personal && { type: "api-key", apiKey: logins.personal.apiKey };
+        if (!auth) {
+          return unavailable({ kind: "no_quota", detail: "No Z.ai Coding Plan login was found." });
+        }
+        const apiKey =
+          auth.type === "api-key"
+            ? auth.apiKey
+            : (
+                await createProjectTokenResolver({
+                  readStore: logins.readStore,
+                  fetchJson: createDefaultFetchJson(),
+                }).resolve("zai")
+              ).token;
+        const response = await fetch("https://api.z.ai/api/monitor/usage/quota/limit", {
+          headers: { Authorization: apiKey, Accept: "application/json" },
+          redirect: "error",
+          signal: AbortSignal.timeout(8_000),
+        });
+        if (response.status === 401 || response.status === 403) {
+          return unavailable({ kind: "rejected", status: response.status });
+        }
+        if (!response.ok) {
+          return { status: "error", error: `Z.ai quota request failed (HTTP ${response.status}).` };
+        }
+        return parseZaiUsage(await response.json());
+      } catch {
+        return { status: "error", error: "Could not read Z.ai Coding Plan quota." };
+      }
+    },
   };
 }
 
-export const zaiUsageSource: UsageSourceRegistration = {
-  id: "zcode-zai",
-  label: "ZCode",
-  icon: "icon.svg",
-  provider: ZCODE_PROVIDER_ID,
-  providers: [ZCODE_PROVIDER_ID],
-  input: inputSchema,
-  async discover(scope) {
-    if (scope.kind === "session" && scope.provider !== ZCODE_PROVIDER_ID) return [];
-    if (scope.kind === "session" && scope.model && !scope.launch) return [];
-    const env = scope.launch?.env ?? (scope.kind === "session" ? scope.env : {});
-    const baseDir = resolve(env.ZCODE_DATA_BASE_DIR?.trim() || homedir());
-    const personalConfigFile = personalProviderConfigFilePath({
-      ...env,
-      ZCODE_DATA_BASE_DIR: baseDir,
-    });
-    const logins = zaiLogins(baseDir, personalConfigFile);
-    let modelProviderId: string | undefined;
-    if (scope.kind === "session" && scope.model && scope.launch) {
-      const model = defaultResolveCatalog(scope.launch).models.find(({ id }) => id === scope.model);
-      const providerId = model?.metadata?.zcodeProviderId;
-      if (typeof providerId !== "string") return [];
-      modelProviderId = providerId;
-    }
-    const source = pickZaiUsageSource(logins, modelProviderId);
-    if (!source) return [];
-    return [
-      {
-        key: hashAccountKey(source === "account" ? logins.credentialsPath : personalConfigFile),
-        harness: "ZCode",
-        input: { baseDir, personalConfigFile, source },
-      },
-    ];
-  },
-  async fetch(input) {
-    const { baseDir, personalConfigFile, source } = inputSchema.parse(input);
-    try {
-      const logins = zaiLogins(baseDir, personalConfigFile);
-      const auth: AccountProviderAuth | null =
-        source === "account"
-          ? logins.accountAuth
-          : logins.personal && { type: "api-key", apiKey: logins.personal.apiKey };
-      if (!auth) {
-        return unavailable({ kind: "no_quota", detail: "No Z.ai Coding Plan login was found." });
-      }
-      const apiKey =
-        auth.type === "api-key"
-          ? auth.apiKey
-          : (
-              await createProjectTokenResolver({
-                readStore: logins.readStore,
-                fetchJson: createDefaultFetchJson(),
-              }).resolve("zai")
-            ).token;
-      const response = await fetch("https://api.z.ai/api/monitor/usage/quota/limit", {
-        headers: { Authorization: apiKey, Accept: "application/json" },
-        redirect: "error",
-        signal: AbortSignal.timeout(8_000),
-      });
-      if (response.status === 401 || response.status === 403) {
-        return unavailable({ kind: "rejected", status: response.status });
-      }
-      if (!response.ok) {
-        return { status: "error", error: `Z.ai quota request failed (HTTP ${response.status}).` };
-      }
-      return parseZaiUsage(await response.json());
-    } catch {
-      return { status: "error", error: "Could not read Z.ai Coding Plan quota." };
-    }
-  },
-};
+export const zaiUsageSource: UsageSourceRegistration = createZaiUsageSource();

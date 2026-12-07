@@ -9,14 +9,21 @@ import { detectEntitledCodingPlanFamilies } from "./auth/account";
 import {
   createDefaultCredentialStoreDependencies,
   defaultCredentialsFilePath,
-  readCredentialStore,
+  keyFingerprint,
+  readCredentialStoreWithOsKey,
+  type CredentialStoreDependencies,
 } from "./auth/credential-store";
+import { installationForLaunch } from "./install";
 import {
   readBuiltinProviderConfigFile,
   readPersonalProviderConfigFile,
   resolveBuiltinModelCatalog,
 } from "./auth/provider-config";
-import { resolveBuiltinConfig } from "./builtin-config";
+import {
+  localBuiltinConfigSources,
+  resolveBuiltinConfig,
+  type BuiltinConfigSources,
+} from "./builtin-config";
 import { personalProviderConfigFilePath } from "./launch";
 
 // Mirrors the permission modes and labels the ZCode desktop app exposes; it hides "edit".
@@ -65,19 +72,59 @@ function buildThinkingOptions(
   }));
 }
 
-export function defaultResolveCatalog(launch: ProviderLaunch): ProviderCatalog {
-  const builtinPath = resolveBuiltinConfig(launch).path;
-  const builtinRaw = readBuiltinProviderConfigFile(builtinPath);
+/** Where a catalogue reads the files of ZCode from, and the credentials of a launch with. */
+export interface CatalogSources {
+  /** Finds the built-in provider configuration of a launch, or the file its environment names. */
+  builtin: BuiltinConfigSources;
+  readBuiltinProviderConfigFile(filePath: string): unknown;
+  readPersonalProviderConfigFile(filePath: string): unknown;
+  /** The readers of the credentials of a launch, which the key of the OS keyring is read with. */
+  storeDependencies(launch: ProviderLaunch): CredentialStoreDependencies;
+}
+
+const localCatalogSources: CatalogSources = {
+  builtin: localBuiltinConfigSources,
+  readBuiltinProviderConfigFile,
+  readPersonalProviderConfigFile,
+  storeDependencies(launch) {
+    return createDefaultCredentialStoreDependencies(launch.env, installationForLaunch(launch));
+  },
+};
+
+/**
+ * The fingerprint of the OS keyring key on hand for the credentials of a launch, or null when none
+ * was loaded or ZCode reset the directory since. It never waits on the OS keyring.
+ */
+export function defaultOsKeyFingerprint(
+  launch: ProviderLaunch,
+  sources: CatalogSources = localCatalogSources,
+): string | null {
+  const key = sources
+    .storeDependencies(launch)
+    .resolvedOsKey(defaultCredentialsFilePath(launch.env));
+  return key ? keyFingerprint(key) : null;
+}
+
+export function defaultResolveCatalog(
+  launch: ProviderLaunch,
+  sources: CatalogSources = localCatalogSources,
+): ProviderCatalog {
+  const builtinPath = resolveBuiltinConfig(launch, sources.builtin).path;
+  const builtinRaw = sources.readBuiltinProviderConfigFile(builtinPath);
   const credentialsPath = defaultCredentialsFilePath(launch.env);
-  const store = readCredentialStore(
+  const storeDeps = sources.storeDependencies(launch);
+  // Preparing a transport reads the key before a catalog is asked for, so the key is on hand here.
+  // A catalog never waits on the OS keyring, which may be waiting for a person.
+  const store = readCredentialStoreWithOsKey(
     credentialsPath,
-    createDefaultCredentialStoreDependencies(launch.env),
+    storeDeps,
+    storeDeps.resolvedOsKey(credentialsPath) ?? null,
   );
   const entitled = detectEntitledCodingPlanFamilies(store);
   const builtinModels = resolveBuiltinModelCatalog(
     builtinRaw,
     entitled,
-    readPersonalProviderConfigFile(personalProviderConfigFilePath(launch.env)),
+    sources.readPersonalProviderConfigFile(personalProviderConfigFilePath(launch.env)),
   );
 
   const models: ProviderModel[] = builtinModels.map((entry, index) => {

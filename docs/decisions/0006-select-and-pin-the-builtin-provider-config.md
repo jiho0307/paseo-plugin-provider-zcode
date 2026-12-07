@@ -1,7 +1,7 @@
 # 6. Select and pin the built-in provider config
 
-In force since 2026-12-04, selection by installation since 2026-12-07. Verified against ZCode
-Desktop 4.1.2 (`zcode-bin 4.1.2-1`, CLI 0.18.3).
+In force since 2026-12-04, selection by installation and keyring key since 2026-12-07. Verified
+against ZCode Desktop 4.1.2 (`zcode-bin 4.1.2-1`, CLI 0.18.3).
 
 ## Context
 
@@ -23,8 +23,8 @@ not be passed as it is.
   account overlay, and the catalog read that copy, which is removed with the connection.
 - The launch names both the built-in and the personal config path. ZCode uses a given built-in
   path as it is only when both are explicit.
-- The catalog cache key is derived from `command`, `args`, the whole `env`, and the selected path
-  and revision. `catalogRefresh` is left undeclared, which is the default, `background`.
+- The catalog cache key is derived from `command`, `args`, the whole `env`, its selected path and
+  revision, and the keyring key. `catalogRefresh` is left undeclared, the default `background`.
 
 ## Alternatives considered
 

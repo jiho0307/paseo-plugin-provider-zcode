@@ -307,7 +307,7 @@ describe("createZCodeProvider", () => {
   );
 
   it("shares one catalogue key across targets for the same launch", async () => {
-    const provider = createZCodeProvider();
+    const provider = createZCodeProvider({ osKeyFingerprint: () => null });
     const launch = {
       command: "/custom/node",
       args: ["/custom/zcode.cjs", "app-server", "--stdio"],
@@ -342,6 +342,33 @@ describe("createZCodeProvider", () => {
     await expect(provider.getCatalogCacheKey?.({ scope: "global" })).resolves.toBeUndefined();
   });
 
+  // A catalogue is read without waiting for the OS keyring, which may be waiting for a person, and
+  // lists no account model before the key is on hand or after ZCode rotates it.
+  it("keeps catalogues apart across a missing, loaded, and rotated OS keyring key", async () => {
+    let fingerprint: string | null = null;
+    const launch = {
+      command: "/custom/node",
+      args: ["/custom/zcode.cjs", "app-server", "--stdio"],
+      env: {},
+    };
+    const provider = createZCodeProvider({
+      selectBuiltinConfig: () => ({ path: "/fixture/bundled.json", revision: 47 }),
+      osKeyFingerprint: () => fingerprint,
+    });
+
+    const keyBefore = await provider.getCatalogCacheKey?.({ scope: "global", launch });
+    fingerprint = "a".repeat(24);
+    const keyAfter = await provider.getCatalogCacheKey?.({ scope: "global", launch });
+    fingerprint = "b".repeat(24);
+    const keyRotated = await provider.getCatalogCacheKey?.({ scope: "global", launch });
+
+    expect(keyBefore).toMatch(/^[0-9a-f]{64}$/);
+    expect(keyAfter).not.toBe(keyBefore);
+    expect(keyRotated).not.toBe(keyBefore);
+    expect(keyRotated).not.toBe(keyAfter);
+    expect(await provider.getCatalogCacheKey?.({ scope: "global", launch })).toBe(keyRotated);
+  });
+
   it("uses the current revision for discovery on a connection with an older runtime", async () => {
     const { transport } = createFakeZCodeTransport();
     const launch = { command: "/fixture/zcode", args: [], env: {} };
@@ -350,6 +377,7 @@ describe("createZCodeProvider", () => {
     let selection = { path: oldPath, revision: 47 };
     const provider = createZCodeProvider({
       selectBuiltinConfig: () => selection,
+      osKeyFingerprint: () => null,
       createTransport(runtimeLaunch) {
         expect(runtimeLaunch.env.ZCODE_BUILTIN_PROVIDER_CONFIG_FILE).toBe(oldPath);
         return transport;

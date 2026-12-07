@@ -1,6 +1,11 @@
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
-import { personalProviderConfigFilePath, withBuiltinProviderConfigEnv } from "./launch";
+import {
+  defaultPrepareTransport,
+  personalProviderConfigFilePath,
+  withBuiltinProviderConfigEnv,
+} from "./launch";
+import { createFakeZCodeTransport, flushMicrotasks } from "./provider-fixtures";
 
 describe("personalProviderConfigFilePath", () => {
   it("prefers the launch override over the data base directory default", () => {
@@ -54,5 +59,66 @@ describe("withBuiltinProviderConfigEnv", () => {
       { path: "/builtin.json", revision: 47, appVersion: "4.1.2" },
     );
     expect(prepared.env.ZCODE_APP_VERSION).toBe("9.9.9");
+  });
+});
+
+describe("defaultPrepareTransport", () => {
+  it("finishes startup while the keyring is pending and applies the account config when it answers", async () => {
+    const { transport, calls } = createFakeZCodeTransport();
+    const deadline = new AbortController();
+    const store = Promise.withResolvers<Record<string, string>>();
+    const preparing = defaultPrepareTransport(
+      transport,
+      {
+        command: "node",
+        args: [],
+        env: { ZCODE_BUILTIN_PROVIDER_CONFIG_FILE: "/builtin.json" },
+      },
+      {
+        startupDeadline: deadline.signal,
+        readStore: () => store.promise,
+        readBuiltin: () => ({
+          revision: 47,
+          config: {
+            providerConfigRules: {
+              providerRules: [
+                {
+                  providerId: "account:zai-individual-coding-plan",
+                  config: {
+                    builtinModelIds: ["GLM-5.3-Flash"],
+                    access: { type: "zhipu-account", accountType: "zai" },
+                  },
+                },
+              ],
+            },
+          },
+        }),
+      },
+    );
+
+    let state = "waiting";
+    void preparing.then(() => {
+      state = "ready";
+    });
+    deadline.abort();
+    await flushMicrotasks();
+    expect(state).toBe("ready");
+    expect(calls).toEqual([]);
+
+    store.resolve({ "oauth:zai:access_token": "a-test-login-token" });
+    await flushMicrotasks();
+    expect(calls).toEqual([
+      {
+        method: "provider/updateAccountConfig",
+        params: expect.objectContaining({
+          providers: {
+            "account:zai-individual-coding-plan": {
+              builtinModelIds: ["GLM-5.3-Flash"],
+              access: { type: "zhipu-account", entitled: true },
+            },
+          },
+        }),
+      },
+    ]);
   });
 });

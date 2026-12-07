@@ -98,7 +98,7 @@ describe("ZCode stdio transport E2E", () => {
         expect(frame.deliveryKind).toBe("initial");
 
         attachHostReverseRpcResponders(transport, {
-          resolveAccountAuth: () => null,
+          resolveAccountAuth: async () => null,
           resolveProjectToken: async () => {
             throw new Error("Unexpected token request during createSession");
           },
