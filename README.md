@@ -149,6 +149,10 @@ Open **Import session** from the Paseo workspace for the directory where the ses
 Keep the picker scoped to that directory. The **All directories** view does not list ZCode
 sessions. [Session import scope](docs/known-limitations/session-import-limited-to-one-directory.md)
 
+The session starts with the model, thinking level and mode that the composer shows, not with the
+ones it was used with in ZCode. Choose them before the first message to continue as before.
+[Imported session settings](docs/known-limitations/imported-session-takes-the-composer-settings.md)
+
 See the [known limitations](docs/known-limitations/README.md) for details.
 
 <details>

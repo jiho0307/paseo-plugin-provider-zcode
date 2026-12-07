@@ -136,6 +136,10 @@ paseo plugin logs paseo-plugin-provider-zcode
 가져오기 목록의 범위를 해당 디렉터리로 유지하세요. 전체 디렉터리 보기에서는 ZCode 세션이 표시되지
 않습니다. [세션 가져오기 범위](docs/known-limitations/session-import-limited-to-one-directory.md)
 
+가져온 세션은 ZCode에서 쓰던 설정이 아니라 작성란에 보이는 모델, 사고 수준, 모드로 시작합니다.
+이전과 같게 쓰려면 첫 메시지 전에 작성란에서 골라야 합니다.
+[가져온 세션의 설정](docs/known-limitations/imported-session-takes-the-composer-settings.md)
+
 자세한 제약은 [알려진 제한 사항](docs/known-limitations/README.md)을 참고하세요.
 
 <details>

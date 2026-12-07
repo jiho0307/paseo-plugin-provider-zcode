@@ -12,6 +12,7 @@
 
 - [ZCode session import is scoped to one directory](session-import-limited-to-one-directory.md)
 - [ZCode may index only 200 stored sessions per directory](session-import-cold-index-limited-to-200-sessions.md)
+- [An imported session starts with the settings of the composer](imported-session-takes-the-composer-settings.md)
 - [Paseo cannot change ZCode Desktop's archive state](zcode-session-archive-unsupported.md)
 - [Session revert is unsupported](session-revert-unsupported.md)
 - [Background work status is only partially visible](background-work-status-partially-visible.md)
