@@ -32,11 +32,13 @@ record is an event, not a step: most commits need none.
 - Keep measurement tables, test counts, and the line numbers of other repositories out. Name the
   versions and the date a record was verified against instead.
 - Keep a record within 40 lines.
+- Name the date a record took effect, not a commit. Rewriting history or squashing a pull request
+  changes every commit hash, and a record cannot name the commit that adds it.
 
 ```markdown
 # N. Title
 
-In force since <commit> (<date>). Verified against <versions>.
+In force since <date>. Verified against <versions>.
 
 ## Context
 

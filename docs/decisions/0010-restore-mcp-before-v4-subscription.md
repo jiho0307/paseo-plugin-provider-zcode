@@ -1,6 +1,7 @@
 # 10. Restore MCP before V4 subscription
 
-Verified against ZCode Desktop 4.1.2 and its bundled app-server.
+In force since 2026-12-05. Verified against ZCode Desktop 4.1.2 and its bundled
+app-server.
 
 ## Context
 

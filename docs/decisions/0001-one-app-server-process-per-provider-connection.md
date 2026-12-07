@@ -1,6 +1,6 @@
 # 1. One app-server process per provider connection
 
-In force since e921fb9 (2026-12-03). Verified against @getpaseo/plugin 0.19.0 and Paseo 0.19.1.
+In force since 2026-12-03. Verified against @getpaseo/plugin 0.19.0 and Paseo 0.19.1.
 
 ## Context
 

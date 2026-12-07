@@ -1,6 +1,6 @@
 # 2. Resynchronize on frame gaps
 
-In force since 72bd300 (2026-12-04). Verified against ZCode 4.1.2-1 (CLI 0.18.3).
+In force since 2026-12-04. Verified against ZCode 4.1.2-1 (CLI 0.18.3).
 
 ## Context
 

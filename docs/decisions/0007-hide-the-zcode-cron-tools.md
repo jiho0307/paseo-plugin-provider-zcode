@@ -1,6 +1,6 @@
 # 7. Hide the ZCode Cron tools
 
-In force since 0e661cb (2026-12-04). Verified against ZCode 4.1.2-1 (CLI 0.18.3) and Paseo 0.19.1.
+In force since 2026-12-04. Verified against ZCode 4.1.2-1 (CLI 0.18.3) and Paseo 0.19.1.
 
 ## Context
 

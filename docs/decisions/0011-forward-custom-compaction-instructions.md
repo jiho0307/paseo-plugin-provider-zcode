@@ -1,6 +1,7 @@
 # 11. Forward custom compaction instructions
 
-Verified against ZCode Desktop 4.1.2, bundled app-server 0.18.3, and Paseo 0.19.1.
+In force since 2026-12-05. Verified against ZCode Desktop 4.1.2, bundled app-server
+0.18.3, and Paseo 0.19.1.
 
 ## Context
 

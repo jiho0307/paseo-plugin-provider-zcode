@@ -1,6 +1,6 @@
 # 3. Reverse RPC and invalid lines
 
-In force since ac73c7c (2026-12-04). Verified against ZCode CLI 0.18.3.
+In force since 2026-12-04. Verified against ZCode CLI 0.18.3.
 
 ## Context
 

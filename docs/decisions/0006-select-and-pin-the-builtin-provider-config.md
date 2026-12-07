@@ -1,6 +1,6 @@
 # 6. Select and pin the built-in provider config
 
-In force since 327ce15 (2026-12-04), catalog cache key since 47af6fe (2026-12-04). Verified against
+In force since 2026-12-04, catalog cache key since 2026-12-04. Verified against
 ZCode Desktop 4.1.2 (`zcode-bin 4.1.2-1`, CLI 0.18.3).
 
 ## Context

@@ -1,6 +1,6 @@
 # 4. Queue drain nudges
 
-In force since ba55e24 (2026-12-04). Verified against ZCode 4.1.2-1 (CLI 0.18.3).
+In force since 2026-12-04. Verified against ZCode 4.1.2-1 (CLI 0.18.3).
 
 ## Context
 

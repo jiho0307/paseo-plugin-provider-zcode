@@ -1,6 +1,6 @@
 # 5. Rebuild the ZCode MCP config
 
-In force since 3b7d4dd (2026-12-03). Verified against ZCode CLI 0.18.3.
+In force since 2026-12-03. Verified against ZCode CLI 0.18.3.
 
 ## Context
 
