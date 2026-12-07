@@ -1,14 +1,15 @@
 import type { SubscriptionEvent } from "@getpaseo/plugin";
 import {
-  type PluginButtonContentProps,
-  type PluginButtonIconProps,
+  type PluginIconProps,
   type PluginClientContext,
+  type PluginComposerPillItemProps,
+  type PluginComposerPillPopoverProps,
   defineTranslations,
   useRpc,
   useSubscription,
   useTranslation,
 } from "@getpaseo/plugin/client";
-import { Icon } from "@getpaseo/plugin/client/ui";
+import { ComposerPill, Icon, ScrollView } from "@getpaseo/plugin/client/ui";
 import { useEffect, useState } from "react";
 import { Pressable, StyleSheet, Text, View } from "react-native";
 import { cancelBackgroundWork, watchBackgroundWork } from "../shared/background-work";
@@ -50,7 +51,7 @@ function BackgroundWorkRow({
   agentId: string;
   work: BackgroundWork;
   now: number;
-  theme: PluginButtonContentProps["theme"];
+  theme: PluginComposerPillPopoverProps["theme"];
 }) {
   const cancel = useRpc(cancelBackgroundWork);
   const { t } = useTranslation(messages);
@@ -100,18 +101,34 @@ function BackgroundWorkRow({
   );
 }
 
-function BackgroundWorkPopover(props: PluginButtonContentProps) {
-  return props.context === "agent" ? (
-    <BackgroundWorkList agentId={props.agentId} theme={props.theme} />
-  ) : null;
+function BackgroundWorkPopover({ agentId, theme, close }: PluginComposerPillPopoverProps) {
+  return <BackgroundWorkList agentId={agentId} theme={theme} close={close} />;
+}
+
+// Paseo mounts the item for every visible agent tab; agents of other providers never have work.
+function BackgroundWorkPill({ agentId, openPopover }: PluginComposerPillItemProps) {
+  const { t } = useTranslation(messages);
+  const [works, setWorks] = useState<BackgroundWork[]>([]);
+  const subscription = useSubscription(watchBackgroundWork, { agentId }, setWorks);
+  if (subscription.status !== "live" || works.length === 0) return null;
+  return (
+    <ComposerPill
+      icon={RunningIcon}
+      label={t("tasks", { count: works.length })}
+      title={t("title")}
+      onPress={() => openPopover(BackgroundWorkPopover)}
+    />
+  );
 }
 
 function BackgroundWorkList({
   agentId,
   theme,
+  close,
 }: {
   agentId: string;
-  theme: PluginButtonContentProps["theme"];
+  theme: PluginComposerPillPopoverProps["theme"];
+  close(): void;
 }) {
   const { t } = useTranslation(messages);
   const [now, setNow] = useState(Date.now);
@@ -119,21 +136,46 @@ function BackgroundWorkList({
     const timer = setInterval(() => setNow(Date.now()), 1000);
     return () => clearInterval(timer);
   }, []);
-  const [works, setWorks] = useState<BackgroundWork[]>([]);
+  const [works, setWorks] = useState<BackgroundWork[] | null>(null);
   const subscription = useSubscription(watchBackgroundWork, { agentId }, setWorks);
+  // Paseo keeps an open popover after its pill renders nothing, so close it when the last task
+  // ends or the subscription closes.
+  const shouldClose = works?.length === 0 || subscription.status === "closed";
+  useEffect(() => {
+    if (shouldClose) close();
+  }, [shouldClose, close]);
   if (subscription.status === "error") {
-    return <Text style={{ color: theme.colors.statusDanger }}>{t("loadError")}</Text>;
+    return (
+      <Text style={[styles.message, { color: theme.colors.statusDanger }]}>{t("loadError")}</Text>
+    );
   }
-  return works.map((work) => (
-    <BackgroundWorkRow key={work.workId} agentId={agentId} work={work} now={now} theme={theme} />
-  ));
+  // Since Paseo 0.20.0 a popover body comes without host padding or scrolling.
+  return (
+    <View style={styles.list}>
+      <ScrollView style={styles.scroll} contentContainerStyle={styles.rows}>
+        {works?.map((work) => (
+          <BackgroundWorkRow
+            key={work.workId}
+            agentId={agentId}
+            work={work}
+            now={now}
+            theme={theme}
+          />
+        ))}
+      </ScrollView>
+    </View>
+  );
 }
 
-function RunningIcon({ size }: PluginButtonIconProps) {
+function RunningIcon({ size }: PluginIconProps) {
   return <Icon name="CircleDot" size={size} color="#5caaf6" />;
 }
 
 const styles = StyleSheet.create({
+  list: { flex: 1, minHeight: 0 },
+  scroll: { flex: 1 },
+  rows: { padding: 12, gap: 8 },
+  message: { padding: 12 },
   row: { flexDirection: "row", alignItems: "center", gap: 12 },
   details: { flex: 1, minWidth: 0 },
   title: { fontSize: 14, fontWeight: "500" },
@@ -147,82 +189,11 @@ const styles = StyleSheet.create({
 });
 
 export function contributeBackgroundWork(client: PluginClientContext) {
-  const lifetime = new AbortController();
-  const agents = new Map<string, { workspaceId: string; remove(): void }>();
-
-  function remove(agentId: string) {
-    agents.get(agentId)?.remove();
-    agents.delete(agentId);
-  }
-
-  function sync(agent: { id: string; provider: string; workspaceId?: string | null }) {
-    const { id: agentId, workspaceId } = agent;
-    if (agent.provider !== "zcode" || !workspaceId) {
-      remove(agentId);
-      return;
-    }
-    if (agents.get(agentId)?.workspaceId === workspaceId) return;
-    remove(agentId);
-
-    // The plugin SDK cannot fill Paseo's Background work panel, so this pill stands in
-    // until it can. See docs/decisions/0008-background-work-pill.md.
-    const pill = client.addComposerPill({
-      id: "background-work",
-      agentId,
-      workspaceId,
-      button: {
-        title: messages.message("title"),
-        icon: RunningIcon,
-        visible: false,
-        behavior: { kind: "popover", Content: BackgroundWorkPopover },
-      },
-    });
-    const stop = client.subscribe(
-      watchBackgroundWork,
-      { agentId },
-      (works) => {
-        pill.update({
-          visible: works.length > 0,
-          label: messages.message("tasks", { count: works.length }),
-        });
-      },
-      { onClosed: () => pill.update({ visible: false }) },
-    );
-    void stop.ready.catch(() => pill.update({ visible: false }));
-    agents.set(agentId, {
-      workspaceId,
-      remove() {
-        stop();
-        pill.remove();
-      },
-    });
-  }
-
-  void client.paseo.agents
-    .list({ subscribe: {}, signal: lifetime.signal })
-    .then(({ subscription }) => {
-      if (lifetime.signal.aborted) return;
-      subscription.subscribe({
-        snapshot: ({ entries }) => {
-          const present = new Set(entries.map(({ agent }) => agent.id));
-          for (const agentId of agents.keys()) {
-            if (!present.has(agentId)) remove(agentId);
-          }
-          for (const { agent } of entries) sync(agent);
-        },
-        update: (message) => {
-          if (message.type !== "agent_update") return;
-          if (message.payload.kind === "remove") remove(message.payload.agentId);
-          else sync(message.payload.agent);
-        },
-      });
-    })
-    .catch((error) => {
-      if (!lifetime.signal.aborted) console.error("Could not observe ZCode agents", error);
-    });
-
-  return () => {
-    lifetime.abort();
-    for (const agentId of agents.keys()) remove(agentId);
-  };
+  // The plugin SDK cannot fill Paseo's Background work panel, so this pill stands in
+  // until it can. See docs/decisions/0008-background-work-pill.md.
+  return client.addComposerPillItem({
+    id: "background-work",
+    title: messages.message("title"),
+    Component: BackgroundWorkPill,
+  });
 }

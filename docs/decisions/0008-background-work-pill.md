@@ -1,6 +1,6 @@
 # 8. Background work pill
 
-In force since 2026-12-04. Verified against @getpaseo/plugin 0.19.0 and Paseo 0.19.1.
+In force since 2026-12-04. Verified against @getpaseo/plugin 0.20.0 and Paseo 0.20.2.
 
 ## Context
 
@@ -11,8 +11,8 @@ connection has no function for stopping background work.
 ## Decision
 
 The panel stays empty. A client contribution adds a pill in the composer's track row through
-`addComposerPill`, and the task list reaches it through a dedicated subscription and a dedicated
-stop RPC registered by the plugin server.
+`addComposerPillItem`, and the task list reaches it through a dedicated subscription and a
+dedicated stop RPC registered by the plugin server.
 
 ## Alternatives considered
 
