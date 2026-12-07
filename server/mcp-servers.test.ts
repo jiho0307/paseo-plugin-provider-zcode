@@ -1,3 +1,4 @@
+import { join, resolve } from "node:path";
 import { describe, expect, it } from "vitest";
 import {
   loadZCodeMcpConfig,
@@ -17,13 +18,18 @@ function createMemoryFileSystem(files: Record<string, unknown>, gitDirs: string[
       return typeof value === "string" ? value : JSON.stringify(value);
     },
     exists(path) {
-      return gitDirs.some((dir) => path === `${dir}/.git`);
+      return gitDirs.some((dir) => path === join(resolve(dir), ".git"));
     },
   };
   return fs;
 }
 
-const USER_CONFIG = "/data/.zcode/cli/config.json";
+const USER_CONFIG = join("/data", ".zcode", "cli", "config.json");
+const USER_FALLBACK = join("/home/u", ".agents", "mcp.json");
+const ROOT_CONFIG = resolve("/repo", "zcode.json");
+const PKG_CONFIG = resolve("/repo/pkg", ".zcode", "config.json");
+const PKG_ROOT_CONFIG = resolve("/repo/pkg", "zcode.json");
+const PKG_FALLBACK = resolve("/repo/pkg", ".agents", "mcp.json");
 
 function load(files: Record<string, unknown>, gitDirs: string[] = []): ZCodeMcpConfig {
   return loadZCodeMcpConfig({
@@ -116,10 +122,10 @@ describe("loadZCodeMcpConfig", () => {
     expect(
       load(
         {
-          "/repo/zcode.json": {
+          [ROOT_CONFIG]: {
             mcp: { servers: { root: { command: "root" }, shared: { command: "root-shared" } } },
           },
-          "/repo/pkg/.zcode/config.json": {
+          [PKG_CONFIG]: {
             mcp: {
               servers: {
                 shared: { command: "pkg-shared", cwd: "tools" },
@@ -132,14 +138,21 @@ describe("loadZCodeMcpConfig", () => {
         ["/repo"],
       ).servers,
     ).toEqual([
-      { name: "root", scope: "workspace", command: "root", args: [], env: [], cwd: "/repo" },
+      {
+        name: "root",
+        scope: "workspace",
+        command: "root",
+        args: [],
+        env: [],
+        cwd: resolve("/repo"),
+      },
       {
         name: "shared",
         scope: "workspace",
         command: "pkg-shared",
         args: [],
         env: [],
-        cwd: "/repo/pkg/tools",
+        cwd: resolve("/repo/pkg", "tools"),
       },
       { name: "same", scope: "user", command: "user", args: [], env: [] },
     ]);
@@ -148,8 +161,8 @@ describe("loadZCodeMcpConfig", () => {
   it("reads only the working directory when it is not inside a git worktree", () => {
     expect(
       load({
-        "/repo/zcode.json": { mcp: { servers: { root: { command: "root" } } } },
-        "/repo/pkg/zcode.json": { mcp: { servers: { pkg: { url: "http://p" } } } },
+        [ROOT_CONFIG]: { mcp: { servers: { root: { command: "root" } } } },
+        [PKG_ROOT_CONFIG]: { mcp: { servers: { pkg: { url: "http://p" } } } },
       }).servers,
     ).toEqual([{ name: "pkg", scope: "workspace", type: "http", url: "http://p", headers: [] }]);
   });
@@ -157,11 +170,18 @@ describe("loadZCodeMcpConfig", () => {
   it("falls back to .agents/mcp.json for the user and the working directory config", () => {
     expect(
       load({
-        "/home/u/.agents/mcp.json": { mcpServers: { a: { command: "a" } } },
-        "/repo/pkg/.agents/mcp.json": { mcpServers: { b: { command: "b" } } },
+        [USER_FALLBACK]: { mcpServers: { a: { command: "a" } } },
+        [PKG_FALLBACK]: { mcpServers: { b: { command: "b" } } },
       }).servers,
     ).toEqual([
-      { name: "b", scope: "workspace", command: "b", args: [], env: [], cwd: "/repo/pkg" },
+      {
+        name: "b",
+        scope: "workspace",
+        command: "b",
+        args: [],
+        env: [],
+        cwd: resolve("/repo/pkg"),
+      },
       { name: "a", scope: "user", command: "a", args: [], env: [] },
     ]);
   });
@@ -170,7 +190,7 @@ describe("loadZCodeMcpConfig", () => {
     expect(
       load({
         [USER_CONFIG]: { mcp: { servers: { a: { command: "a" } } } },
-        "/home/u/.agents/mcp.json": { mcpServers: { b: { command: "b" } } },
+        [USER_FALLBACK]: { mcpServers: { b: { command: "b" } } },
       }).servers,
     ).toEqual([{ name: "a", scope: "user", command: "a", args: [], env: [] }]);
   });
@@ -181,13 +201,13 @@ describe("loadZCodeMcpConfig", () => {
         [USER_CONFIG]: {
           mcp: { servers: { bad: { command: "x", extra: true }, good: { command: "g" } } },
         },
-        "/repo/pkg/zcode.json": "{not json",
+        [PKG_ROOT_CONFIG]: "{not json",
       }),
     ).toEqual({
       enabled: true,
       servers: [{ name: "good", scope: "user", command: "g", args: [], env: [] }],
       warnings: [
-        "Ignored /repo/pkg/zcode.json: invalid JSON",
+        `Ignored ${PKG_ROOT_CONFIG}: invalid JSON`,
         `Ignored MCP server "bad" in ${USER_CONFIG}: Unrecognized key: "extra"`,
       ],
     });
@@ -196,17 +216,17 @@ describe("loadZCodeMcpConfig", () => {
   it("drops a fallback file whole when one of its servers is invalid", () => {
     expect(
       load({
-        "/home/u/.agents/mcp.json": { mcpServers: { a: { command: "a" }, b: { args: [] } } },
+        [USER_FALLBACK]: { mcpServers: { a: { command: "a" }, b: { args: [] } } },
       }),
     ).toMatchObject({
       servers: [],
-      warnings: ['Ignored /home/u/.agents/mcp.json: invalid MCP server "b"'],
+      warnings: [`Ignored ${USER_FALLBACK}: invalid MCP server "b"`],
     });
   });
 
   it("reports MCP disabled only from the user config's features.mcp", () => {
     expect(load({ [USER_CONFIG]: { features: { mcp: false } } }).enabled).toBe(false);
-    expect(load({ "/repo/pkg/zcode.json": { features: { mcp: false } } }).enabled).toBe(true);
+    expect(load({ [PKG_ROOT_CONFIG]: { features: { mcp: false } } }).enabled).toBe(true);
   });
 });
 

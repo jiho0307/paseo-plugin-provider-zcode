@@ -1,3 +1,5 @@
+import { createHash } from "node:crypto";
+import { resolve } from "node:path";
 import { describe, expect, it } from "vitest";
 import {
   buildAccountProviderConfig,
@@ -46,17 +48,13 @@ describe("provider-config", () => {
       },
     };
 
-    const payload = buildAccountProviderConfig(
-      builtin,
-      "/opt/zcode/provider/zcode-builtin.json",
-      new Set(["zai"]),
-      () => 12345,
-    );
+    const builtinPath = "/opt/zcode/provider/zcode-builtin.json";
+    const payload = buildAccountProviderConfig(builtin, builtinPath, new Set(["zai"]), () => 12345);
 
     expect(payload).toEqual({
       revision: "account:paseo-plugin-provider-zcode:12345",
-      basedOnZCodeBuiltinRevision:
-        "zcode-builtin:47:a83c538c3e14ce4e4f5e20acbead2ffc941ac23853a528e71d4db8bedddabd5f",
+      // ZCode hashes the absolute path, which carries a drive letter on Windows.
+      basedOnZCodeBuiltinRevision: `zcode-builtin:47:${createHash("sha256").update(resolve(builtinPath)).digest("hex")}`,
       providers: {
         "account:zai-individual-coding-plan": {
           builtinModelIds: ["glm-5", "glm-4.7"],
