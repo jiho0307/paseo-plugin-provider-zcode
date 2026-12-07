@@ -33,7 +33,7 @@ composer. Open the pill to see the task titles and stop cancellable tasks.
 
 Paseo renders the pill and the popover or compact-layout sheet through
 `addComposerPill`. The plugin renders the task rows and stop buttons inside
-that surface. Paseo 0.19.1's public plugin SDK does not expose the built-in
+that surface. Paseo 0.20.0's public plugin SDK does not expose the built-in
 Background work row component for reuse.
 
 Revisit when the plugin SDK lets a provider list and stop its background work.
