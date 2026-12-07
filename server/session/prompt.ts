@@ -19,6 +19,26 @@ const promptAckSchema = z.object({
   result: z.object({ type: z.string(), delivery: z.string().optional() }).optional(),
 });
 
+/**
+ * The slash command a prompt starts with, matching Paseo's `mapPromptInput` rule: a direct
+ * command input, or a single text part starting with `/` delimited by a space or end of string.
+ */
+function commandAtStartOf(prompt: ProviderPrompt): string | undefined {
+  if (prompt.input.type === "command") {
+    return prompt.input.name;
+  }
+  if (prompt.input.content.length !== 1) {
+    return undefined;
+  }
+  const [first] = prompt.input.content;
+  if (first?.type !== "text" || !first.text.startsWith("/")) {
+    return undefined;
+  }
+  const separator = first.text.indexOf(" ");
+  const name = first.text.slice(1, separator === -1 ? undefined : separator);
+  return name.length > 0 ? name : undefined;
+}
+
 async function buildPromptInput(
   prompt: ProviderPrompt,
   attachImage: (data: string, mimeType: string) => Promise<ZCodeAttachmentRef>,
@@ -117,6 +137,25 @@ export async function sendPrompt(
         sessionId: input.sessionId,
         clientMessageId: input.prompt.clientMessageId,
         result: { type: "failed", error: { message: "No active ZCode turn to steer" } },
+      });
+      return;
+    }
+    // Paseo turns a command sent during a turn into the text of a steer. ZCode would give that text
+    // to the model instead of running the command, so the steer is refused. Paseo then replaces the
+    // running turn with the command, or reports the agent busy where the sender asked not to
+    // replace it; it shows no text of a refused steer.
+    const steeredCommand = steering ? commandAtStartOf(input.prompt) : undefined;
+    if (steeredCommand && session.slashCommands?.has(steeredCommand)) {
+      emit({
+        type: "session.prompt_result",
+        sessionId: input.sessionId,
+        clientMessageId: input.prompt.clientMessageId,
+        result: {
+          type: "failed",
+          error: {
+            message: `ZCode runs /${steeredCommand} only between turns. Interrupt the turn first, or send the command after it ends.`,
+          },
+        },
       });
       return;
     }

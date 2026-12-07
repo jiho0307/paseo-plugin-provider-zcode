@@ -13,6 +13,8 @@ export interface ActiveSession {
   promptRequestsInFlight?: number;
   promptAdmission?: { logEpoch: string | null; revision: number };
   slashMentions?: ReadonlyMap<string, string>;
+  /** The slash commands announced to Paseo, which ZCode runs between turns only. */
+  slashCommands?: ReadonlySet<string>;
   topic: string;
   subscriptionId: string;
   projection: V4SessionProjection;

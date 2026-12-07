@@ -72,6 +72,11 @@ export async function publishCommands(
     }
   }
   session.slashMentions = mentions;
+  session.slashCommands = new Set(
+    [...commands.values()]
+      .filter((command) => command.kind !== "skill")
+      .map((command) => command.name),
+  );
   const sessionId = session.paseoSessionId;
   emit({ type: "session.commands", sessionId, commands: [...commands.values()] });
   if ([presentation, skills].some(({ status }) => status === "rejected")) {
