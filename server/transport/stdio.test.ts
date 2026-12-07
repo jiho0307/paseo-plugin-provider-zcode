@@ -7,6 +7,7 @@ import {
   ZCodeProtocolFrameError,
   ZCodeRpcError,
   ZCodeTransportClosedError,
+  type ZCodeTransport,
 } from "./stdio";
 
 class FakeProcessChannel implements ProcessChannel {
@@ -193,6 +194,48 @@ describe("createStdioTransport", () => {
     expect(closeErrors).toHaveLength(1);
     expect(closeErrors[0]).toBeInstanceOf(ZCodeTransportClosedError);
   });
+
+  it.each([
+    {
+      ended: "close()",
+      async end(transport: ZCodeTransport) {
+        await transport.close();
+      },
+      stopsTheProcess: true,
+    },
+    {
+      ended: "an unexpected exit",
+      async end(_transport: ZCodeTransport, channel: FakeProcessChannel) {
+        channel.emitExit(1, null);
+      },
+      stopsTheProcess: false,
+    },
+  ])(
+    "tells every close listener and stops the process when a listener throws on $ended",
+    async ({ end, stopsTheProcess }) => {
+      const channel = new FakeProcessChannel();
+      const warnings: string[] = [];
+      const transport = createStdioTransport(channel, {
+        warn: (message) => warnings.push(message),
+      });
+      const heard: string[] = [];
+      transport.onClose(() => {
+        heard.push("first");
+        throw new Error("The timeline could not be updated");
+      });
+      transport.onClose(() => {
+        heard.push("second");
+      });
+
+      await end(transport, channel);
+
+      expect(heard).toEqual(["first", "second"]);
+      expect(warnings).toEqual([
+        "A close listener of the ZCode transport failed: The timeline could not be updated",
+      ]);
+      expect([channel.stdinEnded, channel.terminated]).toEqual([stopsTheProcess, stopsTheProcess]);
+    },
+  );
 
   it("closes with the failure of a process that could not start, and fails what waited on it", async () => {
     const channel = new FakeProcessChannel();

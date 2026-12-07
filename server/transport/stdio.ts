@@ -103,7 +103,8 @@ export interface StdioTransportOptions {
   /**
    * Receives what is wrong with lines ZCode wrote that are not protocol messages: the first three
    * of each kind and then one per power of ten, with the number seen so far. The line itself is
-   * never part of it, because it may hold conversation content or a credential.
+   * never part of it, because it may hold conversation content or a credential. Also receives the
+   * error of a close listener, which is reported instead of thrown.
    */
   warn?(message: string): void;
 }
@@ -149,7 +150,16 @@ export function createStdioTransport(
     offError();
     failAllPending(error ?? new ZCodeTransportClosedError());
     for (const listener of Array.from(closeListeners)) {
-      listener(error);
+      try {
+        listener(error);
+      } catch (listenerError) {
+        // A listener that throws must neither keep the others from the close, nor keep close()
+        // from stopping the process. The exit of the process calls this from its own event, where
+        // a throw would take down the process the daemon runs.
+        options.warn?.(
+          `A close listener of the ZCode transport failed: ${listenerError instanceof Error ? listenerError.message : String(listenerError)}`,
+        );
+      }
     }
   }
 
