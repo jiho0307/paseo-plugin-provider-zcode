@@ -7,7 +7,8 @@ In force since 2026-12-07. Verified against ZCode Desktop 4.1.2 (ZCode CLI 0.18.
 
 ZCode Desktop keeps the key of `credentials.json` in the OS keyring. Reading it may block on a
 macOS prompt or fail when the store is locked. The decrypted file is needed for the synchronous
-model catalog.
+model catalog and for the cipher of
+[Record 13](0013-serve-the-credential-cipher-that-app-server-delegates-to-its-host.md).
 
 ## Decision
 
@@ -23,6 +24,7 @@ model catalog.
   startup. A late key still supplies account configuration to the connected process.
 - A value naming another key triggers one reload per file state and recovery generation (ZCode
   Desktop makes a new key on store reset), and reloads of every connection share one read.
+  Sealing reloads the same way so values are never sealed with a discarded key.
 - An unloadable binding logs a warning so missing account models have a visible reason.
 - Keyring answers are written only while the transport is open, so a late one cannot end the plugin.
 

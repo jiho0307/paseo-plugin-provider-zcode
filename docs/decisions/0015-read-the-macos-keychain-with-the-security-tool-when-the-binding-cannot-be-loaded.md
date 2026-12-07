@@ -10,7 +10,8 @@ keychain, named by the service `ZCode Credential Encryption` and an account that
 of that file. Paseo Desktop is hardened and notarized without the entitlement that turns library
 validation off, and it forks the plugin worker from its own executable. The plugin therefore
 expects the load of that module to fail there. Before this record that failure was silent, and
-with no key the plugin listed no account model.
+with no key the plugin listed no account model and answered every cipher request with an
+unavailable store.
 
 ## Decision
 

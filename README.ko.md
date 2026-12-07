@@ -198,8 +198,8 @@ V3의 `session/compact`를 사용합니다.
 Paseo는 설치 시 데몬 호스트에서 `npm ci`로 런타임 의존성을 설치합니다.
 
 플러그인은 샌드박스 없이 데몬 사용자 권한으로 실행됩니다. `app-server` 인증에 사용하는 ZCode 로컬
-자격 증명과 설정은 읽기 전용으로 접근합니다. 자격 증명은 ZCode Desktop이 쓰는 키, 즉 OS 키링의 키나 비공개 파일 `credential-secret`의 비밀로
-엽니다([결정 기록 16](docs/decisions/0016-take-the-key-of-enc-v2-env-values-from-the-managed-secret-of-zcode.md)).
+자격 증명과 설정은 읽기 전용으로 접근합니다. 또한 ZCode Desktop이 쓰는 키, 즉 OS 키링의 키나 비공개 파일 `credential-secret`의 비밀로 그 하위 프로세스의
+자격 증명 값을 [암호화하고 복호화합니다](docs/decisions/0013-serve-the-credential-cipher-that-app-server-delegates-to-its-host.md)([결정 기록 16](docs/decisions/0016-take-the-key-of-enc-v2-env-values-from-the-managed-secret-of-zcode.md)).
 ZCode가 거부하는 저장소는 플러그인도 거부하며, 그 이유는 플러그인 로그에 남습니다.
 키링과 그 파일, 자격 증명 파일은 쓰지 않습니다. 토큰은 데몬 호스트에 머뭅니다. OS 키링은 비동기로 요청하고, 키링이 답한 내용은 프로세스가 종료될 때까지 기억합니다([결정 기록 14](docs/decisions/0014-ask-the-os-keyring-asynchronously-and-remember-its-key.md)). macOS에서 Paseo Desktop을 쓸 때는 키를 `security` 도구로 읽습니다([결정 기록 15](docs/decisions/0015-read-the-macos-keychain-with-the-security-tool-when-the-binding-cannot-be-loaded.md)).
 

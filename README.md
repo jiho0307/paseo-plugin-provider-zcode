@@ -214,9 +214,10 @@ and V3 `session/compact` to [pass custom compaction instructions](docs/decisions
 On installation, Paseo runs `npm ci` on the daemon host to install runtime dependencies.
 
 The plugin runs unsandboxed with the daemon user's permissions. It uses read-only access to
-local ZCode credentials and settings to authenticate the `app-server` subprocess, with the key
-ZCode Desktop would use, which is the key of the OS keyring or the secret of the private file
-`credential-secret`
+local ZCode credentials and settings to authenticate the `app-server` subprocess, and it
+[seals and opens](docs/decisions/0013-serve-the-credential-cipher-that-app-server-delegates-to-its-host.md)
+that subprocess's credential values with the key ZCode Desktop would use, which is the key of the
+OS keyring or the secret of the private file `credential-secret`
 ([Record 16](docs/decisions/0016-take-the-key-of-enc-v2-env-values-from-the-managed-secret-of-zcode.md)).
 A store that ZCode refuses is refused as well, and the plugin log names the reason. It writes
 neither the keyring, nor that file, nor the credential files. Tokens stay on the daemon

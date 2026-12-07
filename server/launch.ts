@@ -5,6 +5,7 @@ import { join } from "node:path";
 import type { ProviderLaunch } from "@getpaseo/plugin/server/provider";
 import { resolveAccountProviderAuth, detectEntitledCodingPlanFamilies } from "./auth/account";
 import {
+  createCredentialCipher,
   createDefaultCredentialStoreDependencies,
   defaultCredentialsFilePath,
   readCredentialStore,
@@ -103,10 +104,16 @@ export async function defaultPrepareTransport(
     fetchJson: createDefaultFetchJson(),
   });
 
+  function warn(message: string): void {
+    console.warn(`[zcode] ${message}`);
+  }
+  const credentialCipher = createCredentialCipher(credentialsPath, storeDeps, warn);
   attachHostReverseRpcResponders(transport, {
     resolveAccountAuth: async (providerId) =>
       resolveAccountProviderAuth(providerId, await readStore()),
     resolveProjectToken: (family, options) => tokenResolver.resolve(family, options),
+    runCredentialCipher: ({ operation, value }) => credentialCipher.run(operation, value),
+    warn,
   });
 
   const builtinPath = resolveBuiltinConfig(launch).path;
