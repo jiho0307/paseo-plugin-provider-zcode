@@ -2,7 +2,7 @@ import { z } from "zod";
 import type { ZCodeServerRequest } from "../transport/protocol";
 import { ZCodeTransportClosedError, type ZCodeTransport } from "../transport/stdio";
 import { familyForProviderId, type AccountProviderAuth, type CodingPlanFamily } from "./account";
-import type { CredentialCipherResult } from "./credential-store";
+import type { CredentialCipherResult } from "./credential-cipher";
 import {
   isProjectTokenTransportFailureCode,
   ProjectTokenError,

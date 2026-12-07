@@ -6,9 +6,9 @@ import type { AccountProviderAuth } from "./auth/account";
 import {
   createDefaultCredentialStoreDependencies,
   keyringBindingPath,
-  type CredentialStoreDependencies,
   type KeyringSources,
-} from "./auth/credential-store";
+} from "./auth/credential-keyring";
+import type { CredentialStoreDependencies } from "./auth/credential-store";
 import { installationFromEntry, type ZCodeInstallation } from "./install";
 import { createZaiUsageSource, parseZaiUsage, pickZaiUsageSource } from "./usage";
 

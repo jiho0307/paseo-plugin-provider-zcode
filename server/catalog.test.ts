@@ -6,7 +6,7 @@ import {
   createDefaultCredentialStoreDependencies,
   type KeyringSources,
   type OsKeyMemory,
-} from "./auth/credential-store";
+} from "./auth/credential-keyring";
 import { installationFromEntry } from "./install";
 import {
   DEFAULT_ZCODE_MODES,

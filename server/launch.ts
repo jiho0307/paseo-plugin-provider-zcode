@@ -4,12 +4,9 @@ import { homedir, tmpdir } from "node:os";
 import { join } from "node:path";
 import type { ProviderLaunch } from "@getpaseo/plugin/server/provider";
 import { resolveAccountProviderAuth, detectEntitledCodingPlanFamilies } from "./auth/account";
-import {
-  createCredentialCipher,
-  createDefaultCredentialStoreDependencies,
-  defaultCredentialsFilePath,
-  readCredentialStore,
-} from "./auth/credential-store";
+import { createCredentialCipher } from "./auth/credential-cipher";
+import { createDefaultCredentialStoreDependencies } from "./auth/credential-keyring";
+import { defaultCredentialsFilePath, readCredentialStore } from "./auth/credential-store";
 import { createDefaultFetchJson, createProjectTokenResolver } from "./auth/project-token";
 import { buildAccountProviderConfig, readBuiltinProviderConfigFile } from "./auth/provider-config";
 import { attachHostReverseRpcResponders } from "./auth/runtime-headers";

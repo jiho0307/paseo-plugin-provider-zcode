@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { AccountProviderAuth } from "./account";
-import type { CredentialCipherResult } from "./credential-store";
+import type { CredentialCipherResult } from "./credential-cipher";
 import type { ProjectTokenMaterial } from "./project-token";
 import { ProjectTokenError } from "./project-token";
 import {

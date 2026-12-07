@@ -6,10 +6,10 @@ import type {
   ProviderThinkingOption,
 } from "@getpaseo/plugin/server/provider";
 import { detectEntitledCodingPlanFamilies } from "./auth/account";
+import { keyFingerprint } from "./auth/credential-crypto";
+import { createDefaultCredentialStoreDependencies } from "./auth/credential-keyring";
 import {
-  createDefaultCredentialStoreDependencies,
   defaultCredentialsFilePath,
-  keyFingerprint,
   readCredentialStoreWithOsKey,
   type CredentialStoreDependencies,
 } from "./auth/credential-store";

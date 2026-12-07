@@ -10,10 +10,10 @@ import { z } from "zod";
 import {
   createDefaultCredentialStoreDependencies,
   keyringBindingPath,
-  readCredentialStore,
   readMacKeychain,
   type KeyringSources,
-} from "./auth/credential-store";
+} from "./auth/credential-keyring";
+import { readCredentialStore } from "./auth/credential-store";
 import { resolveBuiltinConfig } from "./builtin-config";
 import {
   localZCodeInstallSources,

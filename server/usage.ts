@@ -10,8 +10,8 @@ import {
 } from "@getpaseo/plugin/server/usage";
 import { z } from "zod";
 import { type AccountProviderAuth, resolveAccountProviderAuth } from "./auth/account";
+import { createDefaultCredentialStoreDependencies } from "./auth/credential-keyring";
 import {
-  createDefaultCredentialStoreDependencies,
   defaultCredentialsFilePath,
   readCredentialStore,
   type CredentialStoreDependencies,
