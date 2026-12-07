@@ -28,8 +28,8 @@ not be passed as it is.
 
 ## Alternatives considered
 
-- Pinning the bundled file: on the machine this was built on, Desktop's cache is newer, so the
-  context limits did not match Desktop.
+- Pinning the bundled file: when Desktop's cache holds a newer release, pinned bundled limits lag
+  behind Desktop.
 - Passing the cache path itself: ZCode would lock and watch a file that belongs to Desktop.
 - `catalogRefresh: "on_demand"`: the catalog varies with the Coding Plan tier and with personal
   API keys, so a change of account would go unnoticed until a manual refresh.

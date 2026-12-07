@@ -31,8 +31,8 @@ worked because the plugin pushes the account configuration itself.
 ## Alternatives considered
 
 - Leaving the request on `-32601`: a feature that reads a stored value could not work through Paseo.
-- One failure for every case, as the `zcode-acp` adapter answers: a value that really is corrupt
-  then asks for a store to be unlocked that is not locked.
+- One failure code for every case: a genuinely corrupt value would then be reported as an
+  unavailable store instead of a decrypt failure.
 
 ## Revisit when
 

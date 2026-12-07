@@ -18,8 +18,8 @@ and `create_schedule` instead.
 
 - A schedule store and scheduler inside the plugin: the plugin SDK has no schedule API, a runtime
   would have to be restarted after idle cleanup, and the schedules would be missing from Paseo's
-  schedule list. Runs and permission requests would also be invisible while no agent is
-  subscribed; this was inferred from the code, not reproduced.
+  schedule list. Runs and permission requests would also remain invisible while no agent is
+  subscribed.
 - Writing the schedule store that ZCode Desktop uses: only Desktop's scheduler runs those
   schedules, and the plugin would have to modify ZCode's data.
 

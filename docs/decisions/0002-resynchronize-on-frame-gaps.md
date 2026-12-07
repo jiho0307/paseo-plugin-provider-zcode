@@ -35,6 +35,6 @@ A frame that is corrupt or does not continue the applied state is not applied.
 
 ## Revisit when
 
-A fragment loss that no later frame follows is observed. The plugin has no assembly timeout, unlike
-ZCode's client (30 seconds after the first fragment); it relies on replacement by a higher
-ordinal and so misses only such a loss. Every loss so far was injected.
+A fragment loss that no later frame follows is observed in practice. The plugin has no assembly
+timeout, unlike ZCode's client (30 seconds after the first fragment); it relies on replacement by a
+higher ordinal and so misses only such a loss.

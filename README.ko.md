@@ -35,14 +35,14 @@
 | ZCode CLI (ZCode Desktop에 포함) | 0.18.3    |
 
 > [!NOTE]
-> 검증 환경은 Arch Linux, Paseo 0.19.1, AUR `zcode-bin` 4.1.2-1(ZCode CLI 0.18.3)입니다. Paseo Desktop 런타임에서 모델 세션도 확인했습니다. Linux x64용 공식 `.deb`, `.rpm`, pacman 패키지를 컨테이너에 설치하고 `/opt/ZCode`에서 찾는 것도 확인했습니다. [Install check](https://github.com/jiho0307/paseo-plugin-provider-zcode/actions/workflows/install-check.yml) 워크플로는 GitHub runner에 공식 패키지를 설치해서 확인합니다. 이 워크플로에서 플러그인은 Windows와 macOS의 키링에서도 키를 읽습니다. Windows와 macOS에서 ZCode Desktop으로 로그인한 뒤 Paseo로 쓰는 일은 아직 실제 머신에서 확인하지 못했습니다.
+> 전체 로그인과 모델 세션 동작은 Linux(Paseo 0.19.1, ZCode Desktop 4.1.2 / CLI 0.18.3)에서 검증했습니다. macOS와 Windows는 [CI](https://github.com/jiho0307/paseo-plugin-provider-zcode/actions/workflows/install-check.yml)에서 공식 패키지 설치와 키링 접근을 확인했으며, 플랫폼 관련 문제가 있으면 이슈로 제보해 주세요.
 
 플러그인은 Paseo 데몬을 실행하는 Node로 ZCode를 띄우므로 ZCode가 자체 Node.js를 설치할 필요는 없습니다. 플러그인 설치에는 여전히 데몬 호스트에 npm이 필요하며, [개발](#개발) 절에서 설명합니다.
 
 ZCode가 프로바이더 목록에 보이지 않으면 `paseo plugin ls`로 대상 데몬에서 플러그인이
 실행 중인지 확인하세요. 같은 호스트에서 ZCode Desktop에 로그인했는지도 확인하세요.
 
-로그인했는데도 계정 모델이 목록에 보이지 않으면, 플러그인이 ZCode Desktop이 로그인을 봉인할 때 쓴 키를 읽지 못한 것입니다. 이 키는 OS 키링에 있고, ZCode Desktop이 첫 로그인 때 쓸 수 있는 키링을 찾지 못했으면 `credentials.json` 옆의 비공개 파일 `credential-secret`에 있습니다. `paseo plugin logs paseo-plugin-provider-zcode` 명령으로 읽지 못한 키링과 ZCode가 거부하는 비밀 파일이나 실행 설정을 확인할 수 있습니다. macOS에서 Paseo Desktop을 쓸 때는 플러그인이 시스템의 `security` 도구로 키를 읽습니다. 그래서 macOS가 그 도구에 "ZCode Credential Encryption" 키체인 항목의 사용을 허용할지 물을 수 있습니다. 확인 창이 다시 뜨지 않게 하려면 **항상 허용**을 선택하세요. 이 허용은 `security` 도구에 부여되므로, 같은 사용자로 실행되는 다른 프로세스도 키를 이름으로 읽을 수 있습니다. 자세한 내용은 [알려진 제한 문서](docs/known-limitations/macos-keychain-read-with-security-tool.md)를 참고하세요.
+로그인했는데도 계정 모델이 목록에 보이지 않으면, 플러그인이 ZCode Desktop이 로그인을 봉인할 때 쓴 키를 읽지 못한 것입니다. 이 키는 OS 키링에 있고, ZCode Desktop이 첫 로그인 때 쓸 수 있는 키링을 찾지 못했으면 `credentials.json` 옆의 비공개 파일 `credential-secret`에 있습니다. `paseo plugin logs paseo-plugin-provider-zcode` 명령으로 읽지 못한 키링과 ZCode가 거부하는 비밀 파일이나 실행 설정을 확인할 수 있습니다. macOS에서 Paseo Desktop을 쓸 때는 시스템 `security` 도구의 "ZCode Credential Encryption" 키체인 항목 접근 허용을 물을 수 있습니다. 자세한 동작과 보안 영향은 [알려진 제한 문서](docs/known-limitations/macos-keychain-read-with-security-tool.md)를 참고하세요.
 
 ### 플러그인이 ZCode를 찾는 위치
 
@@ -74,6 +74,12 @@ AppImage, 독립 CLI, ZCode Preview처럼 위 위치에 없는 설치본은 `~/.
 
 플러그인은 `command`가 지정하는 첫 JavaScript 파일을 ZCode의 진입점으로 삼고, 내장 provider 설정과 Desktop 버전, 키링 바인딩을 그 진입점의 `glm` 폴더가 있는 디렉터리에서 읽습니다. 그래서 명령은 ZCode Desktop 설치본의 `zcode.cjs`를 가리켜야 합니다. JavaScript 파일을 지정하지 않는 명령은 `env`에 `ZCODE_BUILTIN_PROVIDER_CONFIG_FILE`을 지정해야 합니다.
 
+CLI에서 `paseo daemon config set`은 값을 먼저 JSON으로 읽습니다. 다만 `agents.providers` 아래의 각 프로바이더 이름은 동적 키라서 이 명령으로 프로바이더 하나를 지정할 수 없으므로, 그 프로바이더를 담는 객체를 넘기세요. 이 명령은 객체를 통째로 바꾸므로 먼저 `paseo daemon config get agents.providers`로 읽은 뒤 다른 프로바이더의 항목을 그대로 남기세요.
+
+```bash
+paseo daemon config set agents.providers '{"zcode":{"command":["node","/path/to/zcode.cjs","app-server","--stdio"]}}'
+```
+
 ### 환경 변수
 
 `agents.providers.zcode.env`는 ZCode 프로세스에 전달됩니다. 테스트나 다른 계정을 내 ZCode 데이터와 격리할 때 씁니다.
@@ -101,12 +107,6 @@ AppImage, 독립 CLI, ZCode Preview처럼 위 위치에 없는 설치본은 `~/.
 
 > [!WARNING]
 > ZCode는 자기 프로세스의 환경 변수를 실행하는 MCP 서버와 도구 셸에 그대로 넘기며, 이때 `ZCODE_CREDENTIAL_SECRET`이나 `ZCODE_CREDENTIAL_SECRET_FILE`을 제거하지 않습니다. 실행 설정에 비밀을 지정한 에이전트의 MCP 서버와 도구는 모두 그 값을 읽을 수 있습니다. 이를 감당할 수 있는 경우에만 `agents.providers.zcode.env`에 지정하세요.
-
-CLI에서 `paseo daemon config set`은 값을 먼저 JSON으로 읽습니다. 다만 `agents.providers` 아래의 각 프로바이더 이름은 동적 키라서 이 명령으로 프로바이더 하나를 지정할 수 없으므로, 그 프로바이더를 담는 객체를 넘기세요. 이 명령은 객체를 통째로 바꾸므로 먼저 `paseo daemon config get agents.providers`로 읽은 뒤 다른 프로바이더의 항목을 그대로 남기세요.
-
-```bash
-paseo daemon config set agents.providers '{"zcode":{"command":["node","/path/to/zcode.cjs","app-server","--stdio"]}}'
-```
 
 ### 업데이트와 로그 확인
 
@@ -169,7 +169,7 @@ Paseo와 지원 여부를 협의한 뒤 해당 기능을 사용할 수 있습니
 | `permission`                  | 선택      | ✅   |                                                                                                                                                                                                                                           |
 | `permission.tool_policy`      | 선택      | ✅   |                                                                                                                                                                                                                                           |
 | `request.cancel`              | 선택      | ❌   | 카탈로그 조회와 런타임 종료 가능 여부 확인은 동기적으로 처리하므로 실행 중에 취소할 수 없습니다. 두 작업이 취소 가능해지면 다시 검토합니다.                                                                                               |
-| `timeline.plugin`             | 선택      | ❌   | Paseo 기본 도구 UI에서 셸 명령과 출력을 볼 수 있습니다. PDF 생성 테스트에서는 렌더링할 ZCode V4 `artifact` 행이 들어오지 않았습니다. 기본 도구 UI로 표시하기 어려운 요구와 그에 대한 ZCode V4 행 데이터가 함께 확인되면 다시 검토합니다.  |
+| `timeline.plugin`             | 선택      | ❌   | Paseo 기본 도구 UI에서 셸 명령과 출력을 볼 수 있으며, 별도 렌더링이 필요한 ZCode V4 `artifact` 행은 확인되지 않았습니다. 기본 도구 UI로 표시하기 어려운 요구와 그에 대한 ZCode V4 행 데이터가 함께 확인되면 다시 검토합니다.              |
 
 ZCode 도구 호출은 Paseo 타임라인에서 다음과 같이 표시됩니다.
 

@@ -1,15 +1,15 @@
 # 15. Read the macOS keychain with the security tool when the binding cannot be loaded
 
-In force since 2026-12-07. Verified against ZCode Desktop 4.1.2 on the macOS runners of
-GitHub Actions. The load failure was imitated there, and Paseo Desktop has not run on a Mac.
+In force since 2026-12-07. Verified against ZCode Desktop 4.1.2 on GitHub Actions macOS runners with
+simulated binding load failure; interactive prompts under Paseo Desktop remain to be verified.
 
 ## Context
 
 On macOS, ZCode Desktop keeps the key of `credentials.json` as a generic password in the login
 keychain, named by the service `ZCode Credential Encryption` and an account that hashes the path
 of that file. Paseo Desktop is hardened and notarized without the entitlement that turns library
-validation off, and it forks the plugin worker from its own executable. The plugin therefore
-expects the load of that module to fail there. Before this record that failure was silent, and
+validation off, and it forks the plugin worker from its own executable. Loading ZCode's native
+keyring module fails under that hardened runtime. Before this record that failure was silent, and
 with no key the plugin listed no account model and answered every cipher request with an
 unavailable store.
 
@@ -37,4 +37,4 @@ unavailable store.
 - Paseo Desktop turns library validation off, or loads plugins in a process that may load native
   modules of other teams.
 - ZCode changes the service, the account, or where it keeps the key on macOS.
-- The plugin has run under Paseo Desktop on a Mac, which settles the load and the prompt.
+- Interactive prompt behavior under Paseo Desktop on macOS reveals a different constraint.

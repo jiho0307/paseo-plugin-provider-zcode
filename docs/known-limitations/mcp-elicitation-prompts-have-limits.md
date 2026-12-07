@@ -1,8 +1,6 @@
 # MCP elicitation prompts have limits
 
-Status: verified on 2026-12-04 with ZCode CLI 0.18.3. The question card in the Paseo
-app was not clicked through; the answer format was checked against the Paseo
-source and the `paseo permit` CLI.
+Status: verified on 2026-12-04 with ZCode CLI 0.18.3 via the `paseo permit` CLI and Paseo source.
 
 ZCode forwards an MCP server's `elicitation/create` request as a waiting
 interaction. The plugin turns each requested field into a question and shows them
@@ -14,8 +12,7 @@ in a Paseo question card.
 - When an integer or number field gets input that is not a number, ZCode leaves
   that field out of the answer without telling the user.
 
-Both are revisited when an MCP server that runs into them is in use. Reproduce
-with that server first, then implement.
+Both will be revisited when encountered with an MCP server in practice.
 
 ## Limits that will not be fixed
 

@@ -22,8 +22,7 @@ stop RPC registered by the plugin server.
 
 ## Revisit when
 
-The SDK lets a provider report its background work and stop it.
-[Discussion #9885](https://github.com/getpaseo/paseo/discussions/9885) asks for exactly that and
-had no answer on 2026-12-04. Then move the list to the built-in panel, remove the pill and the
-dedicated subscription and RPC, and keep the fix that deduplicates completion cards. This was
-verified in the web UI only, not in the Desktop app.
+The SDK lets a provider report its background work and stop it. Tracked in
+[Discussion #9885](https://github.com/getpaseo/paseo/discussions/9885). Once supported, move the
+list to the built-in panel, remove the pill and the dedicated subscription and RPC, and keep the fix
+that deduplicates completion cards. Verified in the Paseo web UI.

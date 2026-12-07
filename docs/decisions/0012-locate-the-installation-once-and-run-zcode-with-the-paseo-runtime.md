@@ -27,7 +27,7 @@ installed files. ZCode Desktop ships `glm/zcode.cjs`, `config/`, `app.asar`, and
 
 ## Alternatives considered
 
-- Paseo PR #8281's `resolveCommand` hook: unmerged, and nothing here waits for it.
+- Paseo PR #8281's `resolveCommand` hook: not yet merged.
 - System `node` on `PATH`: the daemon env may lack one, and we must not merge plugin env into it.
 - Decoding `reg.exe query` in a guessed code page: corrupts non-ASCII paths when the guess is
   wrong; `reg export` writes UTF-16LE with a BOM in every locale.

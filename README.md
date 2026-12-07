@@ -35,7 +35,7 @@ The plugin uses the ZCode Desktop runtime and sign-in on the host that runs the 
 | ZCode CLI (bundled with ZCode Desktop) | 0.18.3          |
 
 > [!NOTE]
-> Verified on Arch Linux with Paseo 0.19.1 and AUR `zcode-bin` 4.1.2-1 (ZCode CLI 0.18.3), including model sessions under the Paseo Desktop runtime. The official .deb, .rpm, and pacman packages for Linux x64 were installed in containers and found in `/opt/ZCode`. The [Install check](https://github.com/jiho0307/paseo-plugin-provider-zcode/actions/workflows/install-check.yml) workflow installs the official packages on GitHub runners, where the plugin also reads a key from the keyring of Windows and macOS. A sign-in by ZCode Desktop on Windows and macOS has not been tried through Paseo on a real machine yet.
+> End-to-end sign-in and model sessions are verified on Linux (Paseo 0.19.1, ZCode Desktop 4.1.2 / CLI 0.18.3). Official package detection and keyring access on macOS and Windows are verified in [CI](https://github.com/jiho0307/paseo-plugin-provider-zcode/actions/workflows/install-check.yml); please open an issue if you hit platform-specific problems.
 
 The plugin runs ZCode with the Node that runs the Paseo daemon, so ZCode needs no Node.js of its own. Installing the plugin still needs npm on the daemon host, as [Development](#development) describes.
 
@@ -46,12 +46,10 @@ If you are signed in but no account model is listed, the plugin could not read t
 Desktop sealed the sign-in with. That key sits in the OS keyring, or in the private file
 `credential-secret` next to `credentials.json` when ZCode Desktop found no usable keyring at the
 first sign-in. `paseo plugin logs paseo-plugin-provider-zcode` names a keyring that could not be
-read, and a secret file or a launch that ZCode refuses. On macOS under Paseo Desktop the plugin
-reads the key with the `security` tool of the system
-instead, so macOS may ask whether that tool may use the keychain item "ZCode Credential
-Encryption". Choose **Always Allow** to stop the prompts. That allowance belongs to the `security`
-tool, so it also lets any other process of your user read the key by name. See the
-[known limitation](docs/known-limitations/macos-keychain-read-with-security-tool.md).
+read, and a secret file or a launch that ZCode refuses. On macOS under Paseo Desktop, macOS may
+ask whether the system `security` tool may use the keychain item "ZCode Credential Encryption";
+see the [known limitation](docs/known-limitations/macos-keychain-read-with-security-tool.md) for
+details and security implications.
 
 ### Where the plugin looks for ZCode
 
@@ -86,6 +84,15 @@ every argument.
 
 The plugin takes the first JavaScript file that `command` names as the entry of ZCode, and reads the bundled provider configuration, the Desktop version, and the keyring binding from the directory that holds the `glm` folder of that entry. Point the command at the `zcode.cjs` of a ZCode Desktop installation. A command that names no JavaScript file needs `ZCODE_BUILTIN_PROVIDER_CONFIG_FILE` in `env`.
 
+With the CLI, `paseo daemon config set` reads a value as JSON first. It cannot address one
+provider, because each name under `agents.providers` is a dynamic key, so pass the object that
+holds it. That command replaces the object as a whole: read it first with
+`paseo daemon config get agents.providers` and keep the entries of your other providers.
+
+```bash
+paseo daemon config set agents.providers '{"zcode":{"command":["node","/path/to/zcode.cjs","app-server","--stdio"]}}'
+```
+
 ### Environment variables
 
 `agents.providers.zcode.env` is passed to the ZCode process. Use it to keep tests or a second account apart from your own ZCode data.
@@ -113,15 +120,6 @@ The plugin takes the first JavaScript file that `command` names as the entry of 
 
 > [!WARNING]
 > ZCode passes the environment of its process on to the MCP servers it starts and to the shells its tools run in, and it removes `ZCODE_CREDENTIAL_SECRET` and `ZCODE_CREDENTIAL_SECRET_FILE` from neither. Every MCP server and tool of an agent whose launch names the secret can read it. Name it in `agents.providers.zcode.env` only where that is acceptable.
-
-With the CLI, `paseo daemon config set` reads a value as JSON first. It cannot address one
-provider, because each name under `agents.providers` is a dynamic key, so pass the object that
-holds it. That command replaces the object as a whole: read it first with
-`paseo daemon config get agents.providers` and keep the entries of your other providers.
-
-```bash
-paseo daemon config set agents.providers '{"zcode":{"command":["node","/path/to/zcode.cjs","app-server","--stdio"]}}'
-```
 
 ### Update and view logs
 
@@ -162,29 +160,29 @@ the gap is in this plugin or in ZCode Protocol V4.
 `prompt.message` is required to send ordinary messages. The other capabilities are optional
 and enable specific features when negotiated with Paseo.
 
-| Capability                    | Requirement | Status | Notes                                                                                                                                                                                                                                                                |
-| ----------------------------- | ----------- | ------ | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `prompt.message`              | Required    | ✅     |                                                                                                                                                                                                                                                                      |
-| `prompt.command`              | Optional    | ✅     |                                                                                                                                                                                                                                                                      |
-| `prompt.image`                | Optional    | ✅     | Uploads inline images through ZCode V4, up to 20 MiB per image.                                                                                                                                                                                                      |
-| `prompt.output_schema`        | Optional    | ❌     | [ZCode V4 has no output schema field](docs/known-limitations/prompt-output-schemas-unsupported.md)                                                                                                                                                                   |
-| `prompt.steer`                | Optional    | ✅     | ZCode queues messages with image or file attachments for a separate turn.                                                                                                                                                                                            |
-| `session.archive`             | Optional    | ❌     | [ZCode archive state cannot be changed through the CLI](docs/known-limitations/zcode-session-archive-unsupported.md)                                                                                                                                                 |
-| `session.can_stop_runtime`    | Optional    | ✅     | Keeps the runtime while ZCode has running background work, queued input, or an active goal. A goal left active after an error holds the runtime until it is paused.                                                                                                  |
-| `session.configure`           | Optional    | ✅     |                                                                                                                                                                                                                                                                      |
-| `session.launch_wrap`         | Optional    | ❌     | Paseo applies the wrapper when starting a process for an individual session. All sessions on a provider connection share one ZCode app-server process, so a wrapper cannot be applied per session. Not revisited unless the plugin moves to one process per session. |
-| `session.list`                | Optional    | ✅     | [Import is limited to one directory](docs/known-limitations/session-import-limited-to-one-directory.md), [the cold index includes up to 200 sessions per directory](docs/known-limitations/session-import-cold-index-limited-to-200-sessions.md)                     |
-| `session.metrics`             | Optional    | ✅     | Reports cumulative token usage for the current runtime and adds metrics to successful live turns.                                                                                                                                                                    |
-| `session.persistence`         | Optional    | ✅     | [MCP restoration on resume](docs/decisions/0010-restore-mcp-before-v4-subscription.md).                                                                                                                                                                              |
-| `session.revert.both`         | Optional    | ❌     | [ZCode couples file restoration and history trimming with rerunning the latest user input](docs/known-limitations/session-revert-unsupported.md)                                                                                                                     |
-| `session.revert.conversation` | Optional    | ❌     | [ZCode only trims history when editing and rerunning the latest user input](docs/known-limitations/session-revert-unsupported.md)                                                                                                                                    |
-| `session.revert.files`        | Optional    | ❌     | [ZCode restores file changes from one turn at a time](docs/known-limitations/session-revert-unsupported.md)                                                                                                                                                          |
-| `session.subsession`          | Optional    | ✅     |                                                                                                                                                                                                                                                                      |
-| `session.unarchive`           | Optional    | ❌     | [ZCode archive state cannot be changed through the CLI](docs/known-limitations/zcode-session-archive-unsupported.md)                                                                                                                                                 |
-| `permission`                  | Optional    | ✅     |                                                                                                                                                                                                                                                                      |
-| `permission.tool_policy`      | Optional    | ✅     |                                                                                                                                                                                                                                                                      |
-| `request.cancel`              | Optional    | ❌     | Catalog lookup and runtime stop checks run synchronously, so they cannot be canceled while running. Revisited when both become cancellable tasks.                                                                                                                    |
-| `timeline.plugin`             | Optional    | ❌     | Paseo’s built-in tool UI already shows shell commands and output. A PDF creation test produced no ZCode V4 `artifact` rows to render. Revisited when a display need that the built-in tool UI cannot handle is confirmed along with ZCode V4 data for it.            |
+| Capability                    | Requirement | Status | Notes                                                                                                                                                                                                                                                                 |
+| ----------------------------- | ----------- | ------ | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `prompt.message`              | Required    | ✅     |                                                                                                                                                                                                                                                                       |
+| `prompt.command`              | Optional    | ✅     |                                                                                                                                                                                                                                                                       |
+| `prompt.image`                | Optional    | ✅     | Uploads inline images through ZCode V4, up to 20 MiB per image.                                                                                                                                                                                                       |
+| `prompt.output_schema`        | Optional    | ❌     | [ZCode V4 has no output schema field](docs/known-limitations/prompt-output-schemas-unsupported.md)                                                                                                                                                                    |
+| `prompt.steer`                | Optional    | ✅     | ZCode queues messages with image or file attachments for a separate turn.                                                                                                                                                                                             |
+| `session.archive`             | Optional    | ❌     | [ZCode archive state cannot be changed through the CLI](docs/known-limitations/zcode-session-archive-unsupported.md)                                                                                                                                                  |
+| `session.can_stop_runtime`    | Optional    | ✅     | Keeps the runtime while ZCode has running background work, queued input, or an active goal. A goal left active after an error holds the runtime until it is paused.                                                                                                   |
+| `session.configure`           | Optional    | ✅     |                                                                                                                                                                                                                                                                       |
+| `session.launch_wrap`         | Optional    | ❌     | Paseo applies the wrapper when starting a process for an individual session. All sessions on a provider connection share one ZCode app-server process, so a wrapper cannot be applied per session. Not revisited unless the plugin moves to one process per session.  |
+| `session.list`                | Optional    | ✅     | [Import is limited to one directory](docs/known-limitations/session-import-limited-to-one-directory.md), [the cold index includes up to 200 sessions per directory](docs/known-limitations/session-import-cold-index-limited-to-200-sessions.md)                      |
+| `session.metrics`             | Optional    | ✅     | Reports cumulative token usage for the current runtime and adds metrics to successful live turns.                                                                                                                                                                     |
+| `session.persistence`         | Optional    | ✅     | [MCP restoration on resume](docs/decisions/0010-restore-mcp-before-v4-subscription.md).                                                                                                                                                                               |
+| `session.revert.both`         | Optional    | ❌     | [ZCode couples file restoration and history trimming with rerunning the latest user input](docs/known-limitations/session-revert-unsupported.md)                                                                                                                      |
+| `session.revert.conversation` | Optional    | ❌     | [ZCode only trims history when editing and rerunning the latest user input](docs/known-limitations/session-revert-unsupported.md)                                                                                                                                     |
+| `session.revert.files`        | Optional    | ❌     | [ZCode restores file changes from one turn at a time](docs/known-limitations/session-revert-unsupported.md)                                                                                                                                                           |
+| `session.subsession`          | Optional    | ✅     |                                                                                                                                                                                                                                                                       |
+| `session.unarchive`           | Optional    | ❌     | [ZCode archive state cannot be changed through the CLI](docs/known-limitations/zcode-session-archive-unsupported.md)                                                                                                                                                  |
+| `permission`                  | Optional    | ✅     |                                                                                                                                                                                                                                                                       |
+| `permission.tool_policy`      | Optional    | ✅     |                                                                                                                                                                                                                                                                       |
+| `request.cancel`              | Optional    | ❌     | Catalog lookup and runtime stop checks run synchronously, so they cannot be canceled while running. Revisited when both become cancellable tasks.                                                                                                                     |
+| `timeline.plugin`             | Optional    | ❌     | Paseo’s built-in tool UI already covers shell commands and output, and no ZCode V4 `artifact` rows requiring custom rendering have been observed. Revisited when a display need that the built-in tool UI cannot handle is confirmed along with ZCode V4 data for it. |
 
 ZCode tool calls appear in the Paseo timeline as follows.
 

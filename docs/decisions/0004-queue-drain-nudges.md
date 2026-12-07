@@ -12,8 +12,8 @@ states leave the queue undrained while it still holds input:
 - A turn that ZCode starts for a background result (`origin: "backgroundResult"`) does not go
   through v4 `sendText`, so it skips the hook that evaluates the queue at the end of a turn.
 
-The second cause was read from the ZCode V4 reference source. Only the stall and the recovery were
-measured on the installed ZCode.
+The stall and recovery were observed on the installed ZCode; the root cause of the second case comes
+from the ZCode V4 source.
 
 ## Decision
 
