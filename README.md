@@ -141,6 +141,7 @@ paseo plugin logs paseo-plugin-provider-zcode
 - Attach images and use todos, subagents, and context compaction. [Use `/compact <instructions>` when the session is idle](docs/known-limitations/compact-with-instructions-requires-idle.md).
 - [View and stop background work](docs/decisions/0008-background-work-pill.md) from the composer.
 - Use Paseo and ZCode MCP servers in new and resumed sessions. [How MCP is restored before V4 subscription](docs/decisions/0010-restore-mcp-before-v4-subscription.md).
+- Use a Z.ai or BigModel Coding Plan sign-in made in ZCode Desktop.
 - View Z.ai usage in Paseo.
 
 ### Import an existing ZCode session
@@ -148,6 +149,10 @@ paseo plugin logs paseo-plugin-provider-zcode
 Open **Import session** from the Paseo workspace for the directory where the session started.
 Keep the picker scoped to that directory. The **All directories** view does not list ZCode
 sessions. [Session import scope](docs/known-limitations/session-import-limited-to-one-directory.md)
+
+The session starts with the model, thinking level and mode that the composer shows, not with the
+ones it was used with in ZCode. Choose them before the first message to continue as before.
+[Imported session settings](docs/known-limitations/imported-session-takes-the-composer-settings.md)
 
 See the [known limitations](docs/known-limitations/README.md) for details.
 
@@ -186,19 +191,19 @@ and enable specific features when negotiated with Paseo.
 
 ZCode tool calls appear in the Paseo timeline as follows.
 
-| ZCode tool                                                            | Paseo display          |
-| --------------------------------------------------------------------- | ---------------------- |
-| `Bash`, `Shell`                                                       | Shell card             |
-| `Read`                                                                | File read card         |
-| `Edit`                                                                | Edit card              |
-| `Write`                                                               | File write card        |
-| `Grep`, `Glob`, `WebSearch`                                           | Search card            |
-| `WebFetch`, `webReader`                                               | Fetch card             |
-| `Agent`, `Task`                                                       | Subagent card          |
-| `ExitPlanMode`                                                        | Plan approval card     |
-| `Skill`, `AskUserQuestion`, `TaskOutput`, `TaskStop`, `analyze_image` | Text card with a label |
-| `TodoWrite`                                                           | Todo list item         |
-| MCP tools and other tools                                             | Input and output JSON  |
+| ZCode tool                                                            | Paseo display                   |
+| --------------------------------------------------------------------- | ------------------------------- |
+| `Bash`, `Shell`                                                       | Shell card                      |
+| `Read`                                                                | File read card                  |
+| `Edit`                                                                | Edit card                       |
+| `Write`                                                               | File write card                 |
+| `Grep`, `Glob`, `WebSearch`                                           | Search card                     |
+| `WebFetch`, `webReader`                                               | Fetch card                      |
+| `Agent`, `Task`                                                       | Subagent card                   |
+| `ExitPlanMode`                                                        | Plan approval card              |
+| `Skill`, `AskUserQuestion`, `TaskOutput`, `TaskStop`, `analyze_image` | Text card with a label and body |
+| `TodoWrite`                                                           | Todo list item                  |
+| MCP tools and other tools                                             | Input and output JSON           |
 
 </details>
 

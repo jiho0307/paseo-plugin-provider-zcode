@@ -12,3 +12,6 @@ Work started outside the plugin can still race with the check.
 Plain `/compact` uses the V4 command and can queue behind work already in progress.
 
 [Protocol decision](../decisions/0011-forward-custom-compaction-instructions.md)
+
+Revisit when ZCode's V4 `compact` command accepts summary instructions, so that compaction
+with instructions can queue behind running work as well.

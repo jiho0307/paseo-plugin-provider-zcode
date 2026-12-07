@@ -9,7 +9,7 @@ The plugin requires Paseo 0.20.0 or later and ZCode CLI 0.18.3 or later bundled 
 ## Features
 
 - Start or resume ZCode sessions and import saved sessions from the workspace directory where they began.
-- Choose a model, thinking level, and permission mode, and use plan mode, image attachments, and subagents.
+- Choose a model, thinking level, and permission mode, and use plan mode, image attachments, todos, context compaction, and subagents.
 - View and stop background work from the composer, use configured Paseo and ZCode MCP servers, and view Z.ai usage.
 
 ## Data access
