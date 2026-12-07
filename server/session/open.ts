@@ -85,6 +85,8 @@ interface OpenSessionContext {
   openingFrames: Map<string, SessionFrame[]>;
   subsessionContext: SubsessionContext;
   queuedInputs?: QueuedInputsFactory;
+  /** Called once the session takes its frames, before Paseo is told that it opened. */
+  onRegistered(session: ActiveSession): void;
   onReady(agentId: string, session: ActiveSession): void;
   emit: (event: ProviderEvent) => void;
 }
@@ -103,6 +105,7 @@ export async function openSession(
     openingFrames,
     subsessionContext,
     queuedInputs,
+    onRegistered,
     onReady,
     emit,
   }: OpenSessionContext,
@@ -241,6 +244,10 @@ export async function openSession(
       ...(input.config.toolPolicy ? { toolPolicy: input.config.toolPolicy } : {}),
       autoApprovedPermissions: new Set(),
       ...(providerId ? { providerId } : {}),
+      ...(!input.config.persist ? { notPersisted: true } : {}),
+      // A persisted session already exists on disk in ZCode, so idle reclamation applies even when
+      // reopened without replaying its history.
+      ...(persistedSessionId ? { hasUserInput: true } : {}),
       ...(requestedModelId ? { model: requestedModelId } : {}),
       mode,
       planEnabled,
@@ -250,6 +257,7 @@ export async function openSession(
     sessions.set(input.sessionId, session);
     sessionsByTopic.set(topic, session);
     registeredSession = session;
+    onRegistered(session);
 
     const persistence: ProviderPersistence = {
       version: 1,

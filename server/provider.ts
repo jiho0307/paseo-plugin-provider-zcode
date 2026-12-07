@@ -81,6 +81,9 @@ export interface ZCodeProviderDependencies {
   loadMcpConfig?(cwd: string, launch: ProviderLaunch): ZCodeMcpConfig;
   queuedInputs?: QueuedInputsFactory;
   backgroundWork?: ReturnType<typeof createBackgroundWork>;
+  /** Ends a session with nothing to do once it was idle this long, so that ZCode reclaims it. */
+  idleSessionMs?: number;
+  setTimer?(callback: () => void, ms: number): () => void;
 }
 
 function localZCodeRuntime(): ZCodeRuntime {
@@ -232,8 +235,12 @@ export function createZCodeProvider(deps: ZCodeProviderDependencies = {}): Provi
           () => resolveCatalog(pinned.launch),
           () => resolveCatalog(withBuiltinProviderConfigEnv(launch, selectBuiltinConfig(launch))),
           (cwd) => loadMcpConfig(cwd, launch),
-          deps.queuedInputs,
-          deps.backgroundWork,
+          {
+            queuedInputs: deps.queuedInputs,
+            backgroundWork: deps.backgroundWork,
+            idleSessionMs: deps.idleSessionMs,
+            setTimer: deps.setTimer,
+          },
         );
         let closing: Promise<void> | undefined;
         return {

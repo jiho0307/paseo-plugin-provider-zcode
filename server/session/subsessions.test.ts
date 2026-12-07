@@ -54,6 +54,7 @@ interface TopicFixture {
   initialSnapshot?: Record<string, unknown>;
   subscribeError?: Error;
   deferSubscribe?: Promise<void>;
+  deferUnsubscribe?: Promise<void>;
   deferOlderHistory?: Promise<void>;
   olderPages?: Record<
     number,
@@ -117,6 +118,9 @@ function createSubsessionFakeTransport(topics: Record<string, TopicFixture>) {
             logEpoch: "epoch-1",
           },
         };
+      } else if (method === "v4/conversation/unsubscribe") {
+        const { topic } = topicParamsSchema.parse(params);
+        await topics[topic]?.deferUnsubscribe;
       } else if (method === "v4/conversation/rowsRange") {
         const { sessionId, beforeRowId } = rowsRangeParamsSchema.parse(params);
         const fixture = topics[`conversation/${sessionId}`];
@@ -548,6 +552,217 @@ describe("session.subsession support", () => {
         error: { message: "Permission denied" },
       },
     ]);
+
+    await connection.close();
+  });
+
+  it("tells Paseo a subagent session closed before its subscription ends, so the news never reaches one opened again meanwhile", async () => {
+    const unsubscribed = Promise.withResolvers<void>();
+    const fake = createSubsessionFakeTransport({
+      "conversation/zcode-parent": {
+        subscriptionId: "sub-parent",
+        initialSnapshot: {
+          protocolVersion: 1,
+          sessionId: "zcode-parent",
+          logEpoch: "epoch-1",
+          seq: 1,
+          revision: 1,
+          control: { phase: "draft" },
+          rows: { firstRowId: null, window: [] },
+        },
+      },
+      "conversation/z-child": {
+        subscriptionId: "sub-child",
+        deferUnsubscribe: unsubscribed.promise,
+        initialSnapshot: {
+          protocolVersion: 1,
+          sessionId: "z-child",
+          logEpoch: "epoch-1",
+          seq: 1,
+          revision: 1,
+          control: { phase: "running" },
+          rows: { firstRowId: null, window: [] },
+        },
+      },
+    });
+    const provider = createZCodeProvider({
+      createTransport: () => fake.transport,
+      prepareTransport: async () => {},
+      pinBuiltinConfig: keepBuiltinConfigInPlace,
+      resolveCatalog: () => ({ models: [], modes: DEFAULT_ZCODE_MODES }),
+    });
+    const connection = await provider.connect({
+      versions: [1],
+      capabilities: ["prompt.message", "session.subsession"],
+      launch: desktopLaunch(),
+    });
+    const events: ProviderEvent[] = [];
+    connection.onEvent((event) => events.push(event));
+    await connection.send({
+      type: "session.open",
+      requestId: "open-1",
+      sessionId: "paseo-parent",
+      config: DEFAULT_SESSION_CONFIG,
+      history: "skip",
+    });
+    await flushAsync();
+    fake.emitNotification(
+      completeFrame("conversation/zcode-parent", "sub-parent", "online", 1, 2, {
+        kind: "deltas",
+        deltas: [
+          {
+            op: "state.updated",
+            patch: {
+              subagents: {
+                revision: 1,
+                childSessionIds: ["z-child"],
+                running: [
+                  {
+                    childSessionId: "z-child",
+                    toolCallId: "tc-child",
+                    subagentType: "Explore",
+                    title: "Look around",
+                    status: "running",
+                  },
+                ],
+                ended: [],
+              },
+            },
+          },
+        ],
+      }),
+    );
+    await flushAsync();
+    events.length = 0;
+
+    const closing = connection.send({
+      type: "session.close",
+      requestId: "close-1",
+      sessionId: "paseo-parent",
+    });
+    await flushAsync();
+
+    // ZCode has not answered the end of the subscription of the subagent yet.
+    expect(events).toEqual([{ type: "session.closed", sessionId: "z-child" }]);
+
+    unsubscribed.resolve();
+    await closing;
+    await flushAsync();
+    expect(events).toEqual([
+      { type: "session.closed", sessionId: "z-child" },
+      { type: "session.closed", sessionId: "paseo-parent" },
+      { type: "request.completed", requestId: "close-1" },
+    ]);
+
+    await connection.close();
+  });
+
+  it("does not end a subagent session for its idle time, which Paseo would not open again", async () => {
+    const fake = createSubsessionFakeTransport({
+      "conversation/zcode-parent": {
+        subscriptionId: "sub-parent",
+        initialSnapshot: {
+          protocolVersion: 1,
+          sessionId: "zcode-parent",
+          logEpoch: "epoch-1",
+          seq: 1,
+          revision: 1,
+          control: { phase: "draft" },
+          rows: { firstRowId: null, window: [] },
+        },
+      },
+      "conversation/z-child": {
+        subscriptionId: "sub-child",
+        initialSnapshot: {
+          protocolVersion: 1,
+          sessionId: "z-child",
+          logEpoch: "epoch-1",
+          seq: 2,
+          revision: 2,
+          control: { phase: "completedSuccess" },
+          rows: {
+            firstRowId: 1,
+            window: [{ rowId: 1, kind: "userInput", text: "Look around", origin: "mailbox" }],
+          },
+        },
+      },
+    });
+    const timers: Array<{ ms: number; cancelled: boolean }> = [];
+    const provider = createZCodeProvider({
+      createTransport: () => fake.transport,
+      prepareTransport: async () => {},
+      pinBuiltinConfig: keepBuiltinConfigInPlace,
+      resolveCatalog: () => ({ models: [], modes: DEFAULT_ZCODE_MODES }),
+      idleSessionMs: 900_000,
+      setTimer: (_callback, ms) => {
+        const timer = { ms, cancelled: false };
+        timers.push(timer);
+        return () => {
+          timer.cancelled = true;
+        };
+      },
+    });
+    const connection = await provider.connect({
+      versions: [1],
+      capabilities: ["prompt.message", "session.persistence", "session.subsession"],
+      launch: desktopLaunch(),
+    });
+    const events: ProviderEvent[] = [];
+    connection.onEvent((event) => events.push(event));
+    await connection.send({
+      type: "session.open",
+      requestId: "open-1",
+      sessionId: "paseo-parent",
+      config: DEFAULT_SESSION_CONFIG,
+      history: "skip",
+    });
+    await flushAsync();
+    const parentTimers = timers.length;
+
+    fake.emitNotification(
+      completeFrame("conversation/zcode-parent", "sub-parent", "online", 1, 2, {
+        kind: "deltas",
+        deltas: [
+          {
+            op: "state.updated",
+            patch: {
+              subagents: {
+                revision: 1,
+                childSessionIds: ["z-child"],
+                running: [],
+                ended: [
+                  {
+                    childSessionId: "z-child",
+                    toolCallId: "tc-child",
+                    subagentType: "Explore",
+                    title: "Look around",
+                    status: "completed",
+                  },
+                ],
+              },
+            },
+          },
+        ],
+      }),
+    );
+    await flushAsync();
+    // ZCode goes on sending frames of the subagent after it opened.
+    fake.emitNotification(
+      completeFrame("conversation/z-child", "sub-child", "online", 2, 3, {
+        kind: "deltas",
+        deltas: [{ op: "state.updated", patch: { revision: 3 } }],
+      }),
+    );
+    await flushAsync();
+
+    expect(
+      events.filter((event) => event.type === "session.opened").map((event) => event.sessionId),
+    ).toEqual(["paseo-parent", "z-child"]);
+    // The parent frame armed the parent alone: the subagent session counts no idle time.
+    expect(timers.slice(parentTimers).map(({ ms, cancelled }) => [ms, cancelled])).toEqual([
+      [900_000, false],
+    ]);
+    expect(timers.slice(0, parentTimers).every(({ cancelled }) => cancelled)).toBe(true);
 
     await connection.close();
   });

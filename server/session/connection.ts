@@ -59,6 +59,23 @@ export class SessionNotFoundError extends Error {
   }
 }
 
+/** How long a session with nothing to do keeps its subscription before Paseo is told it ended. */
+export const IDLE_SESSION_MS = 15 * 60_000;
+
+function startTimer(callback: () => void, ms: number): () => void {
+  const timer = setTimeout(callback, ms);
+  return () => clearTimeout(timer);
+}
+
+export interface ConnectionOptions {
+  queuedInputs?: QueuedInputsFactory;
+  backgroundWork?: ReturnType<typeof createBackgroundWork>;
+  /** Ends a session with nothing to do once it was idle this long. Zero ends none. */
+  idleSessionMs?: number;
+  /** Schedules the idle time of a session, where a test brings its own clock. */
+  setTimer?(callback: () => void, ms: number): () => void;
+}
+
 /**
  * Starts the ZCode process behind a connection, and readies it to serve requests.
  * See docs/decisions/0017-start-a-new-zcode-process-for-a-connection-whose-process-ended.md.
@@ -71,8 +88,9 @@ export interface ZCodeProcessStarter {
 }
 
 /**
- * Serves the sessions of Paseo over the ZCode process a connection starts, and starts one again
- * when it ends.
+ * Serves the sessions of Paseo over the ZCode process a connection starts, starts one again when
+ * it ends, and ends a session that has nothing to do
+ * (docs/decisions/0018-end-an-idle-session-for-paseo-to-open-again.md).
  */
 export async function createConnection(
   starter: ZCodeProcessStarter,
@@ -80,9 +98,14 @@ export async function createConnection(
   getCatalog: () => ProviderCatalog,
   discoverCatalog: () => ProviderCatalog,
   loadMcpConfig: (cwd: string) => ZCodeMcpConfig,
-  queuedInputs?: QueuedInputsFactory,
-  backgroundWork?: ReturnType<typeof createBackgroundWork>,
+  options: ConnectionOptions = {},
 ): Promise<ProviderConnection> {
+  const { queuedInputs, backgroundWork } = options;
+  const idleSessionMs = options.idleSessionMs ?? IDLE_SESSION_MS;
+  const setTimer = options.setTimer ?? startTimer;
+  // Paseo opens a session again from its persistence, which it can only where this is negotiated.
+  const endsIdleSessions = idleSessionMs > 0 && capabilities.includes("session.persistence");
+  const idleTimers = new Map<ActiveSession, () => void>();
   const connectionId = `paseo-conn-${randomUUID()}`;
   const clientId = `paseo-client-${randomUUID()}`;
   const listeners = new Set<(event: ProviderEvent) => void>();
@@ -176,10 +199,13 @@ export async function createConnection(
     }
     if (event.type === "timeline.item" && event.item.type === "user_message") {
       const session = sessions.get(event.sessionId);
-      if (session && event.item.clientMessageId) {
-        void session.queuedInputs?.remove(event.item.clientMessageId).catch((error) => {
-          console.warn("Failed to remove promoted ZCode queue marker", error);
-        });
+      if (session) {
+        session.hasUserInput = true;
+        if (event.item.clientMessageId) {
+          void session.queuedInputs?.remove(event.item.clientMessageId).catch((error) => {
+            console.warn("Failed to remove promoted ZCode queue marker", error);
+          });
+        }
       }
       if (session?.pendingTitle !== undefined) {
         // ZCode cannot rename a draft until it has persisted the first user input.
@@ -220,6 +246,7 @@ export async function createConnection(
     if (!session || session.subscriptionId !== subscriptionId) {
       return;
     }
+    restartIdleTimer(session);
     const previous = session.projection.getState();
     const previousWork = session.projection.getRunningBackgroundWork();
     const events = applySessionFrame(session, notification.params, frameRecovery);
@@ -260,6 +287,67 @@ export async function createConnection(
     trackedWork.clear();
   }
 
+  /** Counts the idle time of a session from now. */
+  function restartIdleTimer(session: ActiveSession): void {
+    idleTimers.get(session)?.();
+    // A subagent session is not ended for its idle time: Paseo does not open it again, and the next
+    // frame of its parent would open a second session for the same subagent.
+    if (endsIdleSessions && !session.notPersisted && !session.parentSessionId) {
+      idleTimers.set(
+        session,
+        setTimer(() => endIdleSession(session), idleSessionMs),
+      );
+    }
+  }
+
+  function hasNothingToDo(session: ActiveSession): boolean {
+    const state = session.projection.getState();
+    return (
+      state.phase !== null &&
+      state.phase !== "running" &&
+      state.phase !== "prewarming" &&
+      !state.hasPendingWork &&
+      !state.hasInterruptedQueue &&
+      !session.promptRequestsInFlight
+    );
+  }
+
+  function endIdleSession(session: ActiveSession): void {
+    if (closed || sessions.get(session.paseoSessionId) !== session) {
+      idleTimers.delete(session);
+      return;
+    }
+    // ZCode stores a session from its first input on, and one it has not stored is gone once it
+    // reclaims it.
+    if (!session.hasUserInput || !hasNothingToDo(session)) {
+      restartIdleTimer(session);
+      return;
+    }
+    // Forget the session and close descendants before telling Paseo the parent closed, and before
+    // any await, so a message sent right away reopens cleanly and child closures precede the parent.
+    void releaseSession(session, () => {
+      emit({ type: "session.closed", sessionId: session.paseoSessionId });
+    });
+  }
+
+  /** Ends what the connection keeps of a session and of its descendants, then their subscriptions. */
+  async function releaseSession(
+    session: ActiveSession,
+    afterDescendantsClosed?: () => void,
+  ): Promise<void> {
+    const currentTransport = transport;
+    idleTimers.get(session)?.();
+    idleTimers.delete(session);
+    trackedWork.get(session)?.close();
+    trackedWork.delete(session);
+    sessions.delete(session.paseoSessionId);
+    sessionsByTopic.delete(session.topic);
+    const descendantsClosed = closeDescendants(session, subsessionContext);
+    afterDescendantsClosed?.();
+    await descendantsClosed;
+    await unsubscribeV4(currentTransport, session.topic, connectionId, session.subscriptionId);
+  }
+
   function onTransportClose(error?: Error): void {
     // A transport closed without a reason was closed here, after a start that failed.
     processEnd = error ?? new ZCodeTransportClosedError();
@@ -276,6 +364,8 @@ export async function createConnection(
     sessionsByTopic.clear();
     openingFrames.clear();
     openingSubsessions.clear();
+    for (const cancel of idleTimers.values()) cancel();
+    idleTimers.clear();
   }
 
   function attach(next: ZCodeTransport): void {
@@ -546,12 +636,7 @@ export async function createConnection(
   ): Promise<void> {
     const session = sessions.get(input.sessionId);
     if (session) {
-      trackedWork.get(session)?.close();
-      trackedWork.delete(session);
-      sessions.delete(input.sessionId);
-      sessionsByTopic.delete(session.topic);
-      await closeDescendants(session, subsessionContext);
-      await unsubscribeV4(transport, session.topic, connectionId, session.subscriptionId);
+      await releaseSession(session);
     }
 
     emit({ type: "session.closed", sessionId: input.sessionId });
@@ -561,6 +646,12 @@ export async function createConnection(
   function dispatch(input: ProviderInput): void {
     if (closed) {
       return;
+    }
+    // Paseo asks every minute whether a session can stop. The question is no activity, so it
+    // does not count the idle time of the session again, or no idle session would ever be ended.
+    if ("sessionId" in input && input.type !== "session.can_stop_runtime") {
+      const session = sessions.get(input.sessionId);
+      if (session) restartIdleTimer(session);
     }
     switch (input.type) {
       case "catalog":
@@ -591,6 +682,7 @@ export async function createConnection(
             openingFrames,
             subsessionContext,
             queuedInputs,
+            onRegistered: restartIdleTimer,
             onReady(agentId, session) {
               if (!backgroundWork || closed || sessions.get(session.paseoSessionId) !== session)
                 return;
@@ -729,6 +821,8 @@ export async function createConnection(
       openingFrames.clear();
       openingSubsessions.clear();
       listeners.clear();
+      for (const cancel of idleTimers.values()) cancel();
+      idleTimers.clear();
       // `closed` is set first, so `startTransport` starts no process from here on, and a start that
       // began earlier attached its transport as it began. This is the last transport of the
       // connection. Its close fails the RPCs a start in flight waits on, and that start ends when
