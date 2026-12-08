@@ -46,10 +46,11 @@ If you are signed in but no account model is listed, the plugin could not read t
 Desktop sealed the sign-in with. That key sits in the OS keyring, or in the private file
 `credential-secret` next to `credentials.json` when ZCode Desktop found no usable keyring at the
 first sign-in. `paseo plugin logs paseo-plugin-provider-zcode` names a keyring that could not be
-read, and a secret file or a launch that ZCode refuses. On macOS under Paseo Desktop, macOS may
-ask whether the system `security` tool may use the keychain item "ZCode Credential Encryption";
-see the [known limitation](docs/known-limitations/macos-keychain-read-with-security-tool.md) for
-details and security implications.
+read, and a secret file or a launch that ZCode refuses. On macOS, when the keyring binding of ZCode
+cannot be loaded, the key is read with the system `security` tool instead, which macOS may ask to
+allow to use the keychain item "ZCode Credential Encryption"; see the
+[known limitation](docs/known-limitations/macos-keychain-read-with-security-tool.md) for details
+and security implications.
 
 If a turn ends with `No zcode-api-key found`, no prompt was sent in ZCode Desktop since the
 sign-in. ZCode Desktop creates that key when it first asks ZCode for a token, which its first
@@ -237,7 +238,7 @@ neither the keyring, nor that file, nor the credential files. Tokens stay on the
 host. The OS keyring is
 asked asynchronously, and what it answered is remembered for the process
 ([Record 14](docs/decisions/0014-ask-the-os-keyring-asynchronously-and-remember-its-key.md)). On
-macOS under Paseo Desktop the key comes from the `security` tool
+macOS, where the binding cannot be loaded, the key comes from the `security` tool
 ([Record 15](docs/decisions/0015-read-the-macos-keychain-with-the-security-tool-when-the-binding-cannot-be-loaded.md)).
 
 Clone and install the plugin from the local checkout.

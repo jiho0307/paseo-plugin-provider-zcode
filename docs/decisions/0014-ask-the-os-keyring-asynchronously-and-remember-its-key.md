@@ -13,7 +13,8 @@ model catalog and for the cipher of
 ## Decision
 
 - `createDefaultCredentialStoreDependencies` owns every key read, asynchronously through an
-  `AsyncEntry` binding or, on macOS, the `security` tool of Record 15.
+  `AsyncEntry` binding or, on macOS where the binding cannot be loaded, the `security` tool of
+  Record 15.
 - The answer is remembered per file: a key until ZCode resets the directory (a new recovery
   generation), or no key until the file or that generation changes. A reload finding no key
   forgets the key, and a generation changing during a read gives every waiter a new read.

@@ -339,8 +339,9 @@ export function createDefaultCredentialStoreDependencies(
           linux: { store: "secret-service" },
         }).getPassword();
     } else if (sources.platform === "darwin") {
-      // Paseo Desktop is hardened without the entitlement that lets a process load the native
-      // modules of other teams, so the key comes from the keychain tool of the system instead.
+      // Under the hardened runtime of Paseo Desktop, a process without the entitlement for the
+      // native modules of other teams cannot load the binding, so the key comes from the keychain
+      // tool of the system instead.
       warnAboutReader(
         `Cannot load ZCode's keyring binding (${failure}). The macOS keychain is read with the security tool instead, which macOS may ask to allow.`,
       );
