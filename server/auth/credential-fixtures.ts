@@ -78,6 +78,36 @@ export function notFound(): Error {
   return Object.assign(new Error("ENOENT"), { code: "ENOENT" });
 }
 
+/** A clock that moves only when the test moves it, and the timers set on it. */
+export function fakeClock() {
+  let time = 0;
+  const timers: { readonly at: number; readonly run: () => void }[] = [];
+  return {
+    timer: {
+      now: () => time,
+      setTimer(callback: () => void, ms: number): () => void {
+        const timer = { at: time + ms, run: callback };
+        timers.push(timer);
+        return () => {
+          const index = timers.indexOf(timer);
+          if (index >= 0) timers.splice(index, 1);
+        };
+      },
+    },
+    /** Moves the clock forward, and runs the timers that fell due. */
+    advance(ms: number): void {
+      time += ms;
+      for (const timer of timers.splice(0)) {
+        if (timer.at <= time) {
+          timer.run();
+        } else {
+          timers.push(timer);
+        }
+      }
+    },
+  };
+}
+
 /** What a load or a reload of the keyring answers, which a test may leave to a promise it settles. */
 export type KeyAnswer = Buffer | null | Promise<Buffer | null>;
 
@@ -107,6 +137,9 @@ export function storeDependencies(osKey: Buffer | null, answers: KeyAnswers = {}
       asked.loaded.push(filePath);
       asked.reloaded += 1;
       return answers.reload ? answers.reload() : osKey;
+    },
+    waitForOsKey(filePath) {
+      return deps.loadOsKey(filePath);
     },
     resolvedOsKey: () => undefined,
     resolveManagedSecret: () => null,
@@ -218,6 +251,7 @@ export function fakeSources(options: FakeSourcesOptions = {}) {
     secretFiles: [] as string[],
   };
   const warnings: string[] = [];
+  const clock = fakeClock();
   const keyring: KeyringModule = {
     AsyncEntry: class {
       constructor(...args: unknown[]) {
@@ -256,8 +290,9 @@ export function fakeSources(options: FakeSourcesOptions = {}) {
       return options.keychain ? options.keychain(account) : null;
     },
     warn: (message) => warnings.push(message),
+    ...clock.timer,
   };
-  return { sources, asked, warnings };
+  return { sources, asked, warnings, advance: clock.advance };
 }
 
 export function freshMemory(): OsKeyMemory {

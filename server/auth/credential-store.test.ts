@@ -11,13 +11,18 @@ import {
   keyringKey,
   refusedBothWays,
   refusedDiscoveredFile,
+  sealedForFile,
   sealedForKeyring,
   sourceFile,
   storeDependencies,
   withManagedSecret,
 } from "./credential-fixtures";
 import type { ManagedSecret, ManagedSecretResolution } from "./credential-secret";
-import { readCredentialStore, readCredentialStoreWithOsKey } from "./credential-store";
+import {
+  readCredentialStore,
+  readCredentialStoreWithOsKey,
+  waitForStoreOsKey,
+} from "./credential-store";
 
 describe("readCredentialStore", () => {
   it("decrypts plaintext, enc:v1, and enc:v2:os entries while skipping unknown enc prefixes", async () => {
@@ -321,5 +326,39 @@ describe("readCredentialStoreWithOsKey", () => {
       ),
     ).toEqual({ v2EnvKey: "v2-env-secret" });
     expect(asked.loaded).toEqual([]);
+  });
+});
+
+describe("waitForStoreOsKey", () => {
+  it("waits for the key only in a directory that holds a value the key sealed", async () => {
+    const key = Promise.withResolvers<Buffer | null | undefined>();
+    const { deps } = storeDependencies(null);
+    const waits: string[] = [];
+    const waiting = {
+      ...deps,
+      waitForOsKey(filePath: string) {
+        waits.push(filePath);
+        return key.promise;
+      },
+    };
+
+    await expect(waitForStoreOsKey(credentialsFile, waiting, 1_000)).resolves.toBeNull();
+    await expect(
+      waitForStoreOsKey(
+        credentialsFile,
+        inDirectory(waiting, { [credentialsFile]: sealedForFile }),
+        1_000,
+      ),
+    ).resolves.toBeNull();
+    expect(waits).toEqual([]);
+
+    const bound = waitForStoreOsKey(
+      credentialsFile,
+      inDirectory(waiting, { [credentialsFile]: sealedForKeyring }),
+      1_000,
+    );
+    key.resolve(keyringKey);
+    await expect(bound).resolves.toEqual(keyringKey);
+    expect(waits).toEqual([credentialsFile]);
   });
 });

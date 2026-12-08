@@ -21,6 +21,10 @@ const OS_SOURCE_MARKER = "os\n";
 
 const rawCredentialsFileSchema = z.record(z.string(), z.unknown());
 
+// Reading the OS keyring may wait for a person. Each load of a key is waited on this long from
+// when it began, by the catalogue key of Paseo and by the preparation of a connection together.
+export const OS_KEY_BUDGET_MS = 15_000;
+
 export interface CredentialStoreDependencies {
   readFile(filePath: string): string;
   /**
@@ -30,6 +34,12 @@ export interface CredentialStoreDependencies {
   loadOsKey(filePath: string): Promise<Buffer | null>;
   /** Reads the key again, past the outcome that an earlier load settled on. */
   reloadOsKey(filePath: string): Promise<Buffer | null>;
+  /**
+   * The key, or null, once the keyring answers the load under way or starting now, and undefined
+   * when it did not answer within `budgetMs` of when that load began. The budget of a load is
+   * spent once, whoever waits on it.
+   */
+  waitForOsKey(filePath: string, budgetMs: number): Promise<Buffer | null | undefined>;
   /** The key that an earlier load settled on in this process, or undefined when none did. */
   resolvedOsKey(filePath: string): Buffer | null | undefined;
   /**
@@ -268,6 +278,19 @@ function decryptCredentialRecord(
   return decrypted;
 }
 
+/**
+ * The values of a credentials file that ZCode asks the keyring for. ZCode asks only for a directory
+ * that is bound to its key, and only for the values that key sealed.
+ */
+function valuesSealedByOsKey(record: Record<string, unknown>, source: KeySource): string[] {
+  if ("refused" in source || source.source !== "os") {
+    return [];
+  }
+  return Object.values(record).filter(
+    (value): value is string => typeof value === "string" && value.startsWith(V2_OS_PREFIX),
+  );
+}
+
 /** The decrypted credentials, after the OS keyring answered for every key the file names. */
 export async function readCredentialStore(
   filePath: string,
@@ -279,17 +302,11 @@ export async function readCredentialStore(
   }
   const source = resolveKeySource(filePath, deps);
 
-  // ZCode asks the keyring only for a directory that is bound to its key.
   const osKeys = new Map<string, Buffer | null>();
-  if (!("refused" in source) && source.source === "os") {
-    for (const rawValue of Object.values(record)) {
-      if (typeof rawValue !== "string" || !rawValue.startsWith(V2_OS_PREFIX)) {
-        continue;
-      }
-      const fingerprint = v2Fingerprint(rawValue, V2_OS_PREFIX);
-      if (fingerprint !== undefined && !osKeys.has(fingerprint)) {
-        osKeys.set(fingerprint, await keyForFingerprint(filePath, deps, fingerprint));
-      }
+  for (const rawValue of valuesSealedByOsKey(record, source)) {
+    const fingerprint = v2Fingerprint(rawValue, V2_OS_PREFIX);
+    if (fingerprint !== undefined && !osKeys.has(fingerprint)) {
+      osKeys.set(fingerprint, await keyForFingerprint(filePath, deps, fingerprint));
     }
   }
 
@@ -299,6 +316,26 @@ export async function readCredentialStore(
       fingerprint === undefined ? null : (osKeys.get(fingerprint) ?? null),
     ),
   );
+}
+
+/**
+ * The key of the OS keyring for a credentials file, or null, once the keyring answers the load
+ * under way or starting now, and undefined when it did not answer within `budgetMs` of when that
+ * load began. A directory ZCode asks no key for answers null at once.
+ */
+export async function waitForStoreOsKey(
+  filePath: string,
+  deps: CredentialStoreDependencies,
+  budgetMs: number,
+): Promise<Buffer | null | undefined> {
+  const record = readCredentialRecord(filePath, deps);
+  if (
+    record === null ||
+    valuesSealedByOsKey(record, resolveKeySource(filePath, deps)).length === 0
+  ) {
+    return null;
+  }
+  return deps.waitForOsKey(filePath, budgetMs);
 }
 
 /**

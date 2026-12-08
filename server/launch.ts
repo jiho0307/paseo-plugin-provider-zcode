@@ -1,4 +1,3 @@
-import { addAbortListener } from "node:events";
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
 import { join } from "node:path";
@@ -6,7 +5,14 @@ import type { ProviderLaunch } from "@getpaseo/plugin/server/provider";
 import { resolveAccountProviderAuth, detectEntitledCodingPlanFamilies } from "./auth/account";
 import { createCredentialCipher } from "./auth/credential-cipher";
 import { createDefaultCredentialStoreDependencies } from "./auth/credential-keyring";
-import { defaultCredentialsFilePath, readCredentialStore } from "./auth/credential-store";
+import { MANAGED_SECRET_KEYS } from "./auth/credential-secret";
+import {
+  defaultCredentialsFilePath,
+  OS_KEY_BUDGET_MS,
+  readCredentialStore,
+  waitForStoreOsKey,
+  type CredentialStoreDependencies,
+} from "./auth/credential-store";
 import { createDefaultFetchJson, createProjectTokenResolver } from "./auth/project-token";
 import { buildAccountProviderConfig, readBuiltinProviderConfigFile } from "./auth/provider-config";
 import { attachHostReverseRpcResponders } from "./auth/runtime-headers";
@@ -79,28 +85,106 @@ export function defaultCreateTransport(launch: ProviderLaunch): ZCodeTransport {
   return transport;
 }
 
+// The variables of a launch that say which credentials are read, and how they are sealed.
+const CREDENTIAL_ENV_KEYS: readonly string[] = ["ZCODE_DATA_BASE_DIR", ...MANAGED_SECRET_KEYS];
+
+/** What says which credentials a launch reads, whichever else its environment names. */
+function credentialIdentity(launch: ProviderLaunch): string {
+  const env = Object.fromEntries(
+    Object.entries(launch.env)
+      .filter(([name]) => CREDENTIAL_ENV_KEYS.includes(name.toUpperCase()))
+      .sort(([a], [b]) => a.localeCompare(b)),
+  );
+  const installation = installationForLaunch(launch);
+  return JSON.stringify([env, installation?.unpackedNodeModulesDir]);
+}
+
+export interface LaunchReaders {
+  /**
+   * The key of the OS keyring for the credentials of a launch, or null when the keyring holds none,
+   * as the key of the catalogue of the launch names it. Before the first connection of a launch it
+   * waits on the load of the key, within the budget of that load, and the connection takes the load
+   * over, so that Paseo files a catalogue under the key it is read with. A later key names the key
+   * on hand, and asks the keyring for nothing: each connection asks in its turn.
+   */
+  catalogueOsKey(launch: ProviderLaunch): Promise<Buffer | null>;
+  /**
+   * The reader of the credentials of the connection of a launch. The first connection takes the
+   * reader the key of its catalogue waited on, which keeps what that wait settled on, such as a
+   * refusal to answer. Every later connection has its own, as
+   * [Record 14](../docs/decisions/0014-ask-the-os-keyring-asynchronously-and-remember-its-key.md)
+   * keeps a refusal to the connection that was refused.
+   */
+  connectionReader(launch: ProviderLaunch): CredentialStoreDependencies;
+}
+
+/** A reader of the credentials of a launch, which reads nothing until it is asked to. */
+export type CredentialReaderFactory = (launch: ProviderLaunch) => CredentialStoreDependencies;
+
+interface LaunchReader {
+  readonly reader: CredentialStoreDependencies;
+  /** True once a connection of the launch took the reader over. */
+  connected: boolean;
+}
+
+export function createLaunchReaders(create: CredentialReaderFactory): LaunchReaders {
+  const readers = new Map<string, LaunchReader>();
+
+  function readersOf(launch: ProviderLaunch): LaunchReader {
+    const id = credentialIdentity(launch);
+    let entry = readers.get(id);
+    if (entry === undefined) {
+      entry = { reader: create(launch), connected: false };
+      readers.set(id, entry);
+    }
+    return entry;
+  }
+
+  return {
+    async catalogueOsKey(launch) {
+      const { reader, connected } = readersOf(launch);
+      const credentialsPath = defaultCredentialsFilePath(launch.env);
+      return connected
+        ? (reader.resolvedOsKey(credentialsPath) ?? null)
+        : ((await waitForStoreOsKey(credentialsPath, reader, OS_KEY_BUDGET_MS)) ?? null);
+    },
+    connectionReader(launch) {
+      const entry = readersOf(launch);
+      const reader = entry.connected ? create(launch) : entry.reader;
+      entry.connected = true;
+      return reader;
+    },
+  };
+}
+
+const localLaunchReaders = createLaunchReaders((launch) =>
+  createDefaultCredentialStoreDependencies(launch.env, installationForLaunch(launch)),
+);
+
+export const catalogueOsKey = localLaunchReaders.catalogueOsKey;
+export const connectionCredentialReader = localLaunchReaders.connectionReader;
+
 export async function defaultPrepareTransport(
   transport: ZCodeTransport,
   launch: ProviderLaunch,
   {
-    startupDeadline = AbortSignal.timeout(15_000),
+    storeDependencies = connectionCredentialReader,
     readStore: readCredentials,
     readBuiltin = readBuiltinProviderConfigFile,
     resolveBuiltin = resolveBuiltinConfig,
     fetchJson = createDefaultFetchJson(),
+    budgetMs = OS_KEY_BUDGET_MS,
   }: {
-    startupDeadline?: AbortSignal;
+    storeDependencies?: (launch: ProviderLaunch) => CredentialStoreDependencies;
     readStore?: () => Promise<Record<string, string>>;
     readBuiltin?: typeof readBuiltinProviderConfigFile;
     resolveBuiltin?: typeof resolveBuiltinConfig;
     fetchJson?: (url: string, init: RequestInit) => Promise<unknown>;
+    budgetMs?: number;
   } = {},
 ): Promise<void> {
   const credentialsPath = defaultCredentialsFilePath(launch.env);
-  const storeDeps = createDefaultCredentialStoreDependencies(
-    launch.env,
-    installationForLaunch(launch),
-  );
+  const storeDeps = storeDependencies(launch);
   function readStore(): Promise<Record<string, string>> {
     return readCredentials ? readCredentials() : readCredentialStore(credentialsPath, storeDeps);
   }
@@ -142,14 +226,29 @@ export async function defaultPrepareTransport(
     }
   }
 
-  // Paseo gives connect 30 seconds. A keychain prompt can outlive it, so let API providers
-  // connect and apply the account configuration to this transport when the keyring answers.
-  const deadline = Promise.withResolvers<void>();
-  const listener = addAbortListener(startupDeadline, () => deadline.resolve());
-  const preparation = prepareAccountConfig();
+  // Paseo gives connect 30 seconds. A keychain prompt (including a reload after key rotation) can
+  // outlive it, so the process serves once the budget is spent, and gets the account configuration
+  // when the keyring answers. The catalogue key of Paseo waits on the same load with the same budget.
+  const preparation = prepareAccountConfig().catch((error: unknown) => {
+    warn(
+      `Failed to prepare ZCode account configuration: ${error instanceof Error ? error.message : String(error)}`,
+    );
+  });
+  const answered = waitForStoreOsKey(credentialsPath, storeDeps, budgetMs).then(
+    (key) => key !== undefined,
+  );
+  let budgetTimer: ReturnType<typeof setTimeout> | undefined;
+  const budgetExpired = new Promise<void>((resolve) => {
+    budgetTimer = setTimeout(resolve, budgetMs);
+    budgetTimer.unref();
+  });
   try {
-    await Promise.race([preparation, deadline.promise]);
+    await Promise.race([
+      answered.then((inTime) => (inTime ? preparation : undefined)),
+      preparation,
+      budgetExpired,
+    ]);
   } finally {
-    listener[Symbol.dispose]();
+    clearTimeout(budgetTimer);
   }
 }

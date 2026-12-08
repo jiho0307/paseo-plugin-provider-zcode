@@ -3,10 +3,19 @@ import { join, resolve } from "node:path";
 import type { ProviderLaunch } from "@getpaseo/plugin/server/provider";
 import { describe, expect, it } from "vitest";
 import {
+  deferred,
+  fakeClock,
+  fakeSources,
+  freshMemory,
+  inDirectory,
+  installation,
+} from "./auth/credential-fixtures";
+import {
   createDefaultCredentialStoreDependencies,
   type KeyringSources,
   type OsKeyMemory,
 } from "./auth/credential-keyring";
+import { OS_KEY_BUDGET_MS, waitForStoreOsKey } from "./auth/credential-store";
 import { installationFromEntry } from "./install";
 import {
   DEFAULT_ZCODE_MODES,
@@ -149,6 +158,7 @@ function keyringHolding(key: Buffer): CountingKeyring {
     recoveryGeneration: () => "",
     readSecretFile: () => null,
     readKeychain: () => Promise.resolve(null),
+    ...fakeClock().timer,
     warn() {},
   };
   return { sources, asked: () => asked };
@@ -280,24 +290,52 @@ describe("defaultResolveCatalog", () => {
 });
 
 describe("defaultOsKeyFingerprint", () => {
-  it("returns null before a key is loaded and distinguishes rotated keys afterwards", async () => {
+  /** A reader of the directory of the launch, which ZCode bound to the key of the keyring. */
+  function readerIn(keyring: KeyringSources, memory: OsKeyMemory) {
+    const deps = createDefaultCredentialStoreDependencies(
+      launch.env,
+      installation,
+      keyring,
+      memory,
+    );
+    const bound = JSON.stringify({
+      "oauth:zai:access_token": sealedFor(randomBytes(32), "Bearer"),
+    });
+    return inDirectory(deps, { [credentialsPath]: bound });
+  }
+  const fingerprint = (key: Buffer) => createHash("sha256").update(key).digest("hex").slice(0, 24);
+
+  it("waits for the load of the key, and names no key once its budget was spent", async () => {
+    const key = randomBytes(32);
+    const read = deferred<string | null>();
+    const keyring = fakeSources({ read: () => read.promise });
+    const reader = readerIn(keyring.sources, freshMemory());
+    const readOsKey = async () =>
+      (await waitForStoreOsKey(credentialsPath, reader, OS_KEY_BUDGET_MS)) ?? null;
+
+    const computing = defaultOsKeyFingerprint(launch, readOsKey);
+    keyring.advance(OS_KEY_BUDGET_MS);
+    await expect(computing).resolves.toBeNull();
+
+    // The keyring answers after the budget was spent, which the next key finds on hand.
+    read.settle(key.toString("base64url"));
+    await expect(defaultOsKeyFingerprint(launch, readOsKey)).resolves.toBe(fingerprint(key));
+  });
+
+  it("names the key on hand, and another one once ZCode rotated it", async () => {
     const firstKey = randomBytes(32);
     const secondKey = randomBytes(32);
     const memory: OsKeyMemory = { keys: new Map() };
-    const firstSources = sourcesOf(keyringHolding(firstKey).sources, memory, "{}");
+    const reader = readerIn(keyringHolding(firstKey).sources, memory);
+    const readOsKey = async () =>
+      (await waitForStoreOsKey(credentialsPath, reader, OS_KEY_BUDGET_MS)) ?? null;
 
-    expect(defaultOsKeyFingerprint(launch, firstSources)).toBeNull();
-
-    await firstSources.storeDependencies(launch).loadOsKey(credentialsPath);
-    const firstFingerprint = defaultOsKeyFingerprint(launch, firstSources);
-    expect(firstFingerprint).toBe(createHash("sha256").update(firstKey).digest("hex").slice(0, 24));
+    await expect(defaultOsKeyFingerprint(launch, readOsKey)).resolves.toBe(fingerprint(firstKey));
 
     const secondSources = sourcesOf(keyringHolding(secondKey).sources, memory, "{}");
     await secondSources.storeDependencies(launch).reloadOsKey(credentialsPath);
-    const secondFingerprint = defaultOsKeyFingerprint(launch, secondSources);
-    expect(secondFingerprint).toBe(
-      createHash("sha256").update(secondKey).digest("hex").slice(0, 24),
-    );
-    expect(secondFingerprint).not.toBe(firstFingerprint);
+    const second = await defaultOsKeyFingerprint(launch, readOsKey);
+    expect(second).toBe(fingerprint(secondKey));
+    expect(second).not.toBe(fingerprint(firstKey));
   });
 });

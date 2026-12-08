@@ -24,7 +24,7 @@ import {
   resolveBuiltinConfig,
   type BuiltinConfigSources,
 } from "./builtin-config";
-import { personalProviderConfigFilePath } from "./launch";
+import { catalogueOsKey, personalProviderConfigFilePath } from "./launch";
 
 // Mirrors the permission modes and labels the ZCode desktop app exposes; it hides "edit". Paseo
 // derives the permission tier of a mode from its color only until 2027-06, so each names its own.
@@ -96,16 +96,14 @@ const localCatalogSources: CatalogSources = {
 };
 
 /**
- * The fingerprint of the OS keyring key on hand for the credentials of a launch, or null when none
- * was loaded or ZCode reset the directory since. It never waits on the OS keyring.
+ * The fingerprint of the OS keyring key for the credentials of a launch, or null when the keyring
+ * holds none or did not answer within its budget.
  */
-export function defaultOsKeyFingerprint(
+export async function defaultOsKeyFingerprint(
   launch: ProviderLaunch,
-  sources: CatalogSources = localCatalogSources,
-): string | null {
-  const key = sources
-    .storeDependencies(launch)
-    .resolvedOsKey(defaultCredentialsFilePath(launch.env));
+  readOsKey: (launch: ProviderLaunch) => Promise<Buffer | null> = catalogueOsKey,
+): Promise<string | null> {
+  const key = await readOsKey(launch);
   return key ? keyFingerprint(key) : null;
 }
 
