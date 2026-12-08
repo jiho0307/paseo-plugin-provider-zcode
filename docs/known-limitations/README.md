@@ -3,6 +3,7 @@
 ## Installation
 
 - [ZCode updates are managed outside Paseo](zcode-updates-managed-outside-paseo.md)
+- [The plugin list shows a letter in place of the icon](plugin-list-shows-a-letter.md)
 
 ## Sign-in
 
