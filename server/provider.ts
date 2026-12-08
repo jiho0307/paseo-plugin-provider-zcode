@@ -134,7 +134,7 @@ export function createZCodeProvider(deps: ZCodeProviderDependencies = {}): Provi
     label: "ZCode",
     description: "ZCode provider connecting directly to ZCode app-server over stdio",
     icon: "icon.svg",
-    docsUrl: "https://github.com/jiho0307/paseo-plugin-provider-zcode#requirements",
+    docsUrl: "https://github.com/jiho0307/paseo-plugin-provider-zcode#quick-start",
     command,
     // The catalogue ignores cwd, so every target with the same launch can share one discovery.
     async getCatalogCacheKey({ launch }) {

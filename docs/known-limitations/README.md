@@ -31,4 +31,4 @@
 - [`/compact` with instructions requires an idle session](compact-with-instructions-requires-idle.md)
 - [`/goal clear` is unsupported](goal-clear-unsupported.md)
 - [ZCode's Cron tools are unavailable in Paseo sessions](zcode-cron-tools-unsupported.md)
-- ZCode can retain a committed inline image in its session storage if the process is killed before the message is sent. An upload interrupted before commit must start again.
+- [An inline image can stay in ZCode's storage after an interrupted prompt](inline-image-kept-after-interrupted-prompt.md)

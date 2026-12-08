@@ -45,7 +45,7 @@ describe("ZCode provider launch", () => {
       "--stdio",
     ]);
     expect(provider.docsUrl).toBe(
-      "https://github.com/jiho0307/paseo-plugin-provider-zcode#requirements",
+      "https://github.com/jiho0307/paseo-plugin-provider-zcode#quick-start",
     );
   });
 

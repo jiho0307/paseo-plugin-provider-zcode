@@ -52,7 +52,6 @@ export function pinBuiltinConfig(launch: ProviderLaunch, config: BuiltinConfig) 
 
   // app-server locks and watches this path. Keep Desktop's cache read-only and pin this revision.
   const directory = mkdtempSync(join(tmpdir(), "paseo-zcode-config-"));
-  const dispose = () => rmSync(directory, { recursive: true, force: true });
   const path = join(directory, "zcode-builtin.json");
   try {
     writeFileSync(path, config.cachedContent, { mode: 0o600 });
@@ -63,6 +62,10 @@ export function pinBuiltinConfig(launch: ProviderLaunch, config: BuiltinConfig) 
   } catch (error) {
     dispose();
     throw error;
+  }
+
+  function dispose(): void {
+    rmSync(directory, { recursive: true, force: true });
   }
 }
 
@@ -94,7 +97,9 @@ export async function defaultPrepareTransport(
     launch.env,
     installationForLaunch(launch),
   );
-  const readStore = readCredentials ?? (() => readCredentialStore(credentialsPath, storeDeps));
+  function readStore(): Promise<Record<string, string>> {
+    return readCredentials ? readCredentials() : readCredentialStore(credentialsPath, storeDeps);
+  }
 
   const tokenResolver = createProjectTokenResolver({
     readStore,
