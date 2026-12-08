@@ -69,7 +69,10 @@ ZCode Desktop is found without configuration when it is installed in a standard 
 
 The search happens once, when the plugin loads. After installing ZCode, run
 `paseo plugin reload paseo-plugin-provider-zcode`. A connection that is open keeps the release of
-ZCode it started with, so run the same command after an update of ZCode.
+ZCode it started with, so run the same command after an update of ZCode. A reload of the plugin
+ends the ZCode process of every agent that runs through it, with the background work and
+subagents those agents are running, so wait for those to finish first. See the
+[known limitation](docs/known-limitations/plugin-reload-ends-running-work.md).
 
 ### Another installation
 

@@ -17,6 +17,7 @@
 - [Paseo cannot change ZCode Desktop's archive state](zcode-session-archive-unsupported.md)
 - [Session revert is unsupported](session-revert-unsupported.md)
 - [Background work status is only partially visible](background-work-status-partially-visible.md)
+- [A plugin reload ends running background work and subagents](plugin-reload-ends-running-work.md)
 - [ZCode subagent cards have limited details and actions](zcode-subagent-card-limitations.md)
 
 ## MCP servers
