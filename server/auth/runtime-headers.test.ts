@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import type { AccountProviderAuth } from "./account";
 import { ProjectTokenError, type ProjectTokenResolveOptions } from "./project-token";
+import type { OfficialMcpAuthAnswer, OfficialMcpAuthRequest } from "./official-mcp-auth";
 import { attachHostReverseRpcResponders } from "./runtime-headers";
 import { createFakeTransport, flush } from "./runtime-headers-fixtures";
 
@@ -365,6 +366,107 @@ describe("runtime-headers", () => {
           errorMessage: "EACCES: permission denied, open 'credentials.json'",
         },
       },
+    ]);
+    expect(errors).toEqual([]);
+  });
+});
+
+describe("official MCP auth", () => {
+  const request = {
+    requestId: "official-mcp-auth:1",
+    workspace: { workspacePath: "/work", workspaceKey: "/work" },
+    pluginId: "zcode-site",
+    consumer: "plugin-command",
+    targetOrigin: "https://zcode.z.ai",
+  };
+  const headers: OfficialMcpAuthAnswer = {
+    ok: true,
+    headers: { Authorization: "Bearer zcode-jwt" },
+  };
+
+  it("answers with what its host resolved once that did", async () => {
+    const { transport, responses, errors, emitServerRequest } = createFakeTransport();
+    const asked: OfficialMcpAuthRequest[] = [];
+    attachHostReverseRpcResponders(transport, {
+      resolveAccountAuth: async () => {
+        throw new Error("Unexpected account auth request");
+      },
+      resolveProjectToken: async () => {
+        throw new Error("Unexpected project token request");
+      },
+      resolveOfficialMcpAuth: async (parsed) => {
+        asked.push(parsed);
+        return headers;
+      },
+    });
+
+    emitServerRequest({
+      id: "official-1",
+      method: "interaction/requestOfficialMcpAuthHeaders",
+      params: request,
+    });
+    // The OS keyring may hold the account, so nothing is answered before the host did.
+    expect(responses).toEqual([]);
+
+    await flush();
+
+    expect(asked).toEqual([request]);
+    expect(responses).toEqual([{ id: "official-1", result: headers }]);
+    expect(errors).toEqual([]);
+  });
+
+  it("rejects a request outside the contract, and asks its host for nothing", () => {
+    const { transport, responses, errors, emitServerRequest } = createFakeTransport();
+    let asked = 0;
+    attachHostReverseRpcResponders(transport, {
+      resolveAccountAuth: async () => null,
+      resolveProjectToken: async () => {
+        throw new Error("Unexpected project token request");
+      },
+      resolveOfficialMcpAuth: async () => {
+        asked += 1;
+        return headers;
+      },
+    });
+
+    emitServerRequest({
+      id: "official-2",
+      method: "interaction/requestOfficialMcpAuthHeaders",
+      params: { ...request, mcpKey: "sites" },
+    });
+
+    expect(asked).toBe(0);
+    expect(responses).toEqual([]);
+    expect(errors).toEqual([
+      {
+        id: "official-2",
+        code: -32602,
+        message: "Invalid interaction/requestOfficialMcpAuthHeaders params",
+      },
+    ]);
+  });
+
+  it("answers that the auth is unavailable when its host fails, as ZCode does for a host that cannot resolve it", async () => {
+    const { transport, responses, errors, emitServerRequest } = createFakeTransport();
+    attachHostReverseRpcResponders(transport, {
+      resolveAccountAuth: async () => null,
+      resolveProjectToken: async () => {
+        throw new Error("Unexpected project token request");
+      },
+      resolveOfficialMcpAuth: async () => {
+        throw new Error("EACCES: permission denied, open 'credentials.json'");
+      },
+    });
+
+    emitServerRequest({
+      id: "official-3",
+      method: "interaction/requestOfficialMcpAuthHeaders",
+      params: request,
+    });
+    await flush();
+
+    expect(responses).toEqual([
+      { id: "official-3", result: { ok: false, reason: "official_auth_unavailable" } },
     ]);
     expect(errors).toEqual([]);
   });

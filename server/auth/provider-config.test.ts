@@ -2,12 +2,75 @@ import { createHash } from "node:crypto";
 import { resolve } from "node:path";
 import { describe, expect, it } from "vitest";
 import {
+  accountProviderRules,
   buildAccountProviderConfig,
   findPersonalCodingPlanApiKey,
   resolveBuiltinModelCatalog,
 } from "./provider-config";
 
 describe("provider-config", () => {
+  it("names each provider of the built-in configuration that runs on a ZCode account", () => {
+    expect(
+      accountProviderRules({
+        revision: 47,
+        config: {
+          providerConfigRules: {
+            providerRules: [
+              {
+                providerId: "custom:openai",
+                config: { access: { type: "api-key" } },
+              },
+              {
+                providerId: "account:zai-individual-coding-plan",
+                providerName: "Z.AI Individual Coding Plan",
+                config: {
+                  builtinModelIds: ["glm-5", "glm-4.7"],
+                  access: {
+                    type: "zhipu-account",
+                    accountType: "zai",
+                    mode: "individual-coding-plan",
+                  },
+                },
+              },
+              {
+                providerId: "account:zai-highspeed-card",
+                config: {
+                  access: { type: "zhipu-account", accountType: "zai", mode: "highspeed" },
+                },
+              },
+              {
+                providerId: "account:bigmodel-individual-coding-plan",
+                config: {
+                  access: {
+                    type: "zhipu-account",
+                    accountType: "bigmodel",
+                    mode: "individual-coding-plan",
+                  },
+                },
+              },
+            ],
+          },
+        },
+      }),
+    ).toEqual([
+      {
+        providerId: "account:zai-individual-coding-plan",
+        builtinModelIds: ["glm-5", "glm-4.7"],
+      },
+      { providerId: "account:zai-highspeed-card", builtinModelIds: undefined },
+      {
+        providerId: "account:bigmodel-individual-coding-plan",
+        builtinModelIds: undefined,
+      },
+    ]);
+  });
+
+  it("names no rule in a configuration that cannot be read as one", () => {
+    for (const builtin of [null, "{", { revision: 47 }, { config: { providerConfigRules: {} } }]) {
+      expect(accountProviderRules(builtin)).toEqual([]);
+    }
+  });
+
   it("builds provider/updateAccountConfig payload from zcode-builtin.json", () => {
     const builtin = {
       revision: 47,

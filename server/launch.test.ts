@@ -57,7 +57,52 @@ describe("withBuiltinProviderConfigEnv", () => {
         ZCODE_BUILTIN_PROVIDER_CONFIG_FILE: "/builtin.json",
         ZCODE_PERSONAL_PROVIDER_CONFIG_FILE: join("/data", ".zcode", "v2", "provider_config.json"),
         ZCODE_APP_VERSION: "4.1.2",
+        ZCODE_BASE_URL: "https://zcode.z.ai",
       },
+    });
+  });
+
+  it("names the ZCode API for the process from the endpoint the launch names", () => {
+    expect(
+      withBuiltinProviderConfigEnv(
+        {
+          ...launch,
+          env: { ...launch.env, ZCODE_ENV: "test", ZCODE_TEST_BASE_URL: "https://test.example" },
+        },
+        { path: "/builtin.json", revision: 47 },
+      ).env,
+    ).toEqual({
+      PATH: "/usr/bin",
+      ZCODE_DATA_BASE_DIR: "/data",
+      ZCODE_ENV: "test",
+      ZCODE_TEST_BASE_URL: "https://test.example",
+      ZCODE_BUILTIN_PROVIDER_CONFIG_FILE: "/builtin.json",
+      ZCODE_PERSONAL_PROVIDER_CONFIG_FILE: join("/data", ".zcode", "v2", "provider_config.json"),
+      ZCODE_BASE_URL: "https://test.example",
+    });
+  });
+
+  it("keeps a ZCODE_BASE_URL that the launch names as it is named", () => {
+    expect(
+      withBuiltinProviderConfigEnv(
+        { ...launch, env: { ...launch.env, ZCODE_BASE_URL: "https://zcode.example/api" } },
+        { path: "/builtin.json", revision: 47 },
+      ).env.ZCODE_BASE_URL,
+    ).toBe("https://zcode.example/api");
+  });
+
+  it("names no ZCode API while the launch names none that is a URL over http or https", () => {
+    expect(
+      withBuiltinProviderConfigEnv(
+        { ...launch, env: { ...launch.env, ZCODE_ENDPOINT_ORIGIN: "ftp://zcode.example" } },
+        { path: "/builtin.json", revision: 47 },
+      ).env,
+    ).toEqual({
+      PATH: "/usr/bin",
+      ZCODE_DATA_BASE_DIR: "/data",
+      ZCODE_ENDPOINT_ORIGIN: "ftp://zcode.example",
+      ZCODE_BUILTIN_PROVIDER_CONFIG_FILE: "/builtin.json",
+      ZCODE_PERSONAL_PROVIDER_CONFIG_FILE: join("/data", ".zcode", "v2", "provider_config.json"),
     });
   });
 
@@ -199,7 +244,7 @@ describe("defaultPrepareTransport", () => {
             providerId: "account:zai-individual-coding-plan",
             config: {
               builtinModelIds: ["GLM-5.3-Flash"],
-              access: { type: "zhipu-account", accountType: "zai" },
+              access: { type: "zhipu-account", accountType: "zai", mode: "individual-coding-plan" },
             },
           },
         ],
@@ -350,5 +395,100 @@ describe("defaultPrepareTransport", () => {
     await flush();
 
     expect(tokenBodies).toEqual([JSON.stringify({ clientType: "zcode", clientVersion: "4.2.0" })]);
+  });
+
+  describe("the identity of an official MCP server", () => {
+    const account = {
+      "oauth:active_provider": "zai",
+      "oauth:zai:user_info": JSON.stringify({ user_id: "user-1" }),
+      "oauth:zai:access_token": "zai-login-token",
+      zcodejwttoken: "zcode-jwt",
+    };
+    const resolved = {
+      ok: true,
+      headers: {
+        Authorization: "Bearer zcode-jwt",
+        "X-Bigmodel-Authorization": "Bearer zai-login-token",
+        "Bigmodel-Target-Type": "PERSONAL",
+      },
+    };
+
+    it.each<{ what: string; env: Record<string, string>; origin: string }>([
+      {
+        what: "the ZCode API of the launch",
+        env: { ZCODE_BASE_URL: "https://zcode.example" },
+        origin: "https://zcode.example",
+      },
+      {
+        what: "a ZCode API on the loopback interface that the launch lists for development",
+        env: {
+          ZCODE_BASE_URL: "http://127.0.0.1:3999",
+          ZCODE_OFFICIAL_MCP_DEV_TRUSTED_ORIGINS: "http://127.0.0.1:3999",
+        },
+        origin: "http://127.0.0.1:3999",
+      },
+    ])(
+      "answers a server that names $what with the account and its Coding Plan",
+      async ({ env, origin }) => {
+        const { transport, responses, emitServerRequest } = createFakeTransport();
+        await defaultPrepareTransport(
+          transport,
+          { ...launch, env: { ...launch.env, ...env } },
+          {
+            storeDependencies: () => answered,
+            readStore: async () => account,
+            readBuiltin: () => builtin,
+          },
+        );
+
+        emitServerRequest({
+          id: 1,
+          method: "interaction/requestOfficialMcpAuthHeaders",
+          params: {
+            requestId: "official-mcp-auth:1",
+            workspace: { workspacePath: "/work", workspaceKey: "/work" },
+            pluginId: "image-search",
+            mcpKey: "image_search",
+            targetOrigin: origin,
+          },
+        });
+        await flush();
+
+        expect(responses).toEqual([{ id: 1, result: resolved }]);
+      },
+    );
+
+    it("refuses a server of another origin before it reads the account", async () => {
+      const { transport, responses, emitServerRequest } = createFakeTransport();
+      let reads = 0;
+      await defaultPrepareTransport(transport, launch, {
+        storeDependencies: () => answered,
+        readStore: async () => {
+          reads += 1;
+          return account;
+        },
+        readBuiltin: () => builtin,
+      });
+      // The account configuration of the connection read the account first.
+      expect(reads).toBe(1);
+
+      emitServerRequest({
+        id: 1,
+        method: "interaction/requestOfficialMcpAuthHeaders",
+        params: {
+          requestId: "official-mcp-auth:1",
+          workspace: { workspacePath: "/work", workspaceKey: "/work" },
+          pluginId: "image-search",
+          mcpKey: "image_search",
+          targetOrigin: "https://other.example",
+        },
+      });
+      await flush();
+
+      expect(responses).toEqual([
+        { id: 1, result: { ok: false, reason: "official_mcp_origin_untrusted" } },
+      ]);
+      expect(reads).toBe(1);
+    });
   });
 });

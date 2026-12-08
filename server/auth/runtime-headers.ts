@@ -3,6 +3,8 @@ import type { ZCodeServerRequest } from "../transport/protocol";
 import { ZCodeTransportClosedError, type ZCodeTransport } from "../transport/stdio";
 import { familyForProviderId, type AccountProviderAuth, type CodingPlanFamily } from "./account";
 import type { CredentialCipherResult } from "./credential-cipher";
+import type { OfficialMcpAuthAnswer, OfficialMcpAuthRequest } from "./official-mcp-auth";
+import { officialMcpAuthRequestSchema } from "./official-mcp-auth";
 import {
   isProjectTokenTransportFailureCode,
   ProjectTokenError,
@@ -64,6 +66,11 @@ export interface HostReverseRpcResponderOptions {
   replyLanguage?: string;
   /** Serves the credential cipher that app-server delegates to its host. */
   runCredentialCipher?(request: CredentialCipherRequest): Promise<CredentialCipherResult>;
+  /**
+   * Resolves the identity that an official MCP server of ZCode is told, for a destination its host
+   * found trusted. It reads the ZCode account, which may wait on the OS keyring.
+   */
+  resolveOfficialMcpAuth?(request: OfficialMcpAuthRequest): Promise<OfficialMcpAuthAnswer>;
   /** Receives the name of each request that has no responder, once per method. */
   warn?: (message: string) => void;
 }
@@ -223,6 +230,31 @@ export function attachHostReverseRpcResponders(
         () =>
           answerLate(transport, () =>
             transport.respondError(request.id, -32603, "Credential cipher is unavailable"),
+          ),
+      );
+      return;
+    }
+
+    if (
+      request.method === "interaction/requestOfficialMcpAuthHeaders" &&
+      options.resolveOfficialMcpAuth
+    ) {
+      const parsed = officialMcpAuthRequestSchema.safeParse(request.params);
+      if (!parsed.success) {
+        // The error the Desktop host answers, which makes the process give up on the server.
+        transport.respondError(
+          request.id,
+          -32602,
+          "Invalid interaction/requestOfficialMcpAuthHeaders params",
+        );
+        return;
+      }
+      void options.resolveOfficialMcpAuth(parsed.data).then(
+        (answer) => answerLate(transport, () => transport.respond(request.id, answer)),
+        // ZCode takes a failure of its host for one it cannot reach, and says so in place of it.
+        () =>
+          answerLate(transport, () =>
+            transport.respond(request.id, { ok: false, reason: "official_auth_unavailable" }),
           ),
       );
       return;

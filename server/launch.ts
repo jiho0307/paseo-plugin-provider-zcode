@@ -13,10 +13,18 @@ import {
   waitForStoreOsKey,
   type CredentialStoreDependencies,
 } from "./auth/credential-store";
+import {
+  isOfficialMcpOriginTrusted,
+  resolveOfficialMcpAuthHeaders,
+} from "./auth/official-mcp-auth";
 import { createDefaultFetchJson, createProjectTokenResolver } from "./auth/project-token";
-import { buildAccountProviderConfig, readBuiltinProviderConfigFile } from "./auth/provider-config";
+import {
+  accountProviderRules,
+  buildAccountProviderConfig,
+  readBuiltinProviderConfigFile,
+} from "./auth/provider-config";
 import { attachHostReverseRpcResponders } from "./auth/runtime-headers";
-import { type BuiltinConfig, resolveBuiltinConfig } from "./builtin-config";
+import { type BuiltinConfig, resolveBuiltinConfig, zcodeApiOrigin } from "./builtin-config";
 import { installationForLaunch } from "./install";
 import { forwardStderrLines } from "./transport/stderr";
 import { spawnZCodeProcessChannel } from "./transport/process-channel";
@@ -35,6 +43,7 @@ export function withBuiltinProviderConfigEnv(
   launch: ProviderLaunch,
   config: BuiltinConfig,
 ): ProviderLaunch {
+  const apiOrigin = launch.env.ZCODE_BASE_URL?.trim() ? undefined : zcodeApiOrigin(launch.env);
   return {
     ...launch,
     env: {
@@ -47,6 +56,10 @@ export function withBuiltinProviderConfigEnv(
       ...(config.appVersion && !launch.env.ZCODE_APP_VERSION?.trim()
         ? { ZCODE_APP_VERSION: config.appVersion }
         : {}),
+      // Desktop names the ZCode API for the process it starts. The configuration of the official
+      // plugins of ZCode reads it, and so does the trust in an official MCP server. A base URL the
+      // launch names is kept as named.
+      ...(apiOrigin ? { ZCODE_BASE_URL: apiOrigin } : {}),
     },
   };
 }
@@ -200,17 +213,29 @@ export async function defaultPrepareTransport(
   function warn(message: string): void {
     console.warn(`[zcode] ${message}`);
   }
+  const builtinPath = builtin.path;
+  const builtinRaw = readBuiltin(builtinPath);
+  // The process of ZCode looks at the destination of an official MCP server before it asks. Its
+  // host looks too, before the account is read.
+  const officialMcpHost = {
+    zcodeApiOrigin: zcodeApiOrigin(launch.env),
+    devTrustedOrigins: launch.env.ZCODE_OFFICIAL_MCP_DEV_TRUSTED_ORIGINS,
+  };
+
   const credentialCipher = createCredentialCipher(credentialsPath, storeDeps, warn);
   attachHostReverseRpcResponders(transport, {
     resolveAccountAuth: async (providerId) =>
       resolveAccountProviderAuth(providerId, await readStore()),
     resolveProjectToken: (family, options) => tokenResolver.resolve(family, options),
     runCredentialCipher: ({ operation, value }) => credentialCipher.run(operation, value),
+    resolveOfficialMcpAuth: async (request) => {
+      if (!isOfficialMcpOriginTrusted(request.targetOrigin, officialMcpHost)) {
+        return { ok: false, reason: "official_mcp_origin_untrusted" };
+      }
+      return resolveOfficialMcpAuthHeaders(await readStore(), accountProviderRules(builtinRaw));
+    },
     warn,
   });
-
-  const builtinPath = builtin.path;
-  const builtinRaw = readBuiltin(builtinPath);
 
   async function prepareAccountConfig(): Promise<void> {
     const entitledFamilies = detectEntitledCodingPlanFamilies(await readStore());

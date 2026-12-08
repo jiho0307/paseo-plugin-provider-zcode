@@ -170,7 +170,11 @@ function readBytes(path: string, position: number, length: number): Buffer | und
   }
 }
 
-function endpointKey(env: ProviderLaunch["env"]): string | undefined {
+/**
+ * The origin of the ZCode API that a launch names, as the process of ZCode resolves it from its
+ * environment: a base URL, then an endpoint origin, then that of the environment ZCode runs in.
+ */
+export function zcodeApiOrigin(env: ProviderLaunch["env"]): string | undefined {
   const scoped =
     env.ZCODE_ENV?.trim().toLowerCase() === "test"
       ? env.ZCODE_TEST_BASE_URL
@@ -182,11 +186,17 @@ function endpointKey(env: ProviderLaunch["env"]): string | undefined {
         scoped?.trim() ||
         "https://zcode.z.ai",
     );
-    if (url.protocol !== "https:" && url.protocol !== "http:") return undefined;
-    return `endpoint-${createHash("sha256").update(url.origin).digest("hex").slice(0, 32)}`;
+    return url.protocol === "https:" || url.protocol === "http:" ? url.origin : undefined;
   } catch {
     return undefined;
   }
+}
+
+function endpointKey(env: ProviderLaunch["env"]): string | undefined {
+  const origin = zcodeApiOrigin(env);
+  return origin
+    ? `endpoint-${createHash("sha256").update(origin).digest("hex").slice(0, 32)}`
+    : undefined;
 }
 
 function cachePlatform(sources: BuiltinConfigSources): string {

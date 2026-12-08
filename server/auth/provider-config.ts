@@ -133,6 +133,28 @@ export interface AccountProviderConfigPayload {
   >;
 }
 
+/** A provider of the built-in configuration that runs on a ZCode account. */
+export interface AccountProviderRule {
+  readonly providerId: string;
+  readonly builtinModelIds: string[] | undefined;
+}
+
+function accountRulesOfConfig(
+  config: z.infer<typeof builtinProviderConfigSchema>,
+): AccountProviderRule[] {
+  return (config.config?.providerConfigRules?.providerRules ?? []).flatMap((rule) =>
+    rule.config?.access?.type === "zhipu-account"
+      ? [{ providerId: rule.providerId, builtinModelIds: rule.config.builtinModelIds }]
+      : [],
+  );
+}
+
+/** The providers of a built-in configuration that run on a ZCode account, none when it holds none. */
+export function accountProviderRules(builtinRaw: unknown): AccountProviderRule[] {
+  const parsed = builtinProviderConfigSchema.safeParse(builtinRaw);
+  return parsed.success ? accountRulesOfConfig(parsed.data) : [];
+}
+
 export function buildAccountProviderConfig(
   builtinRaw: unknown,
   builtinPath: string,
@@ -143,10 +165,7 @@ export function buildAccountProviderConfig(
   if (!parsed.success) {
     return null;
   }
-  const rules =
-    parsed.data.config?.providerConfigRules?.providerRules?.filter(
-      (rule) => rule.config?.access?.type === "zhipu-account",
-    ) ?? [];
+  const rules = accountRulesOfConfig(parsed.data);
   if (rules.length === 0) {
     return null;
   }
@@ -158,7 +177,7 @@ export function buildAccountProviderConfig(
     const family = familyForProviderId(rule.providerId);
     const entitled = family !== null && entitledFamilies.has(family);
     providers[rule.providerId] = {
-      ...(rule.config?.builtinModelIds ? { builtinModelIds: rule.config.builtinModelIds } : {}),
+      ...(rule.builtinModelIds ? { builtinModelIds: rule.builtinModelIds } : {}),
       access: { type: "zhipu-account", entitled },
     };
     states[rule.providerId] = {
