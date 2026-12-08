@@ -14,6 +14,7 @@ export const builtinProviderConfigSchema = z.object({
             .array(
               z.object({
                 templateId: z.string().min(1),
+                templateNameMap: z.object({ "en-US": z.string().min(1).optional() }).optional(),
                 config: z
                   .object({ builtinModelIds: z.array(z.string().min(1)).optional() })
                   .optional(),
@@ -24,6 +25,7 @@ export const builtinProviderConfigSchema = z.object({
             .array(
               z.object({
                 providerId: z.string().min(1),
+                providerName: z.string().min(1).optional(),
                 config: z
                   .object({
                     builtinModelIds: z.array(z.string().min(1)).optional(),
@@ -92,6 +94,7 @@ const personalProviderConfigSchema = z.object({
             .array(
               z.object({
                 providerId: z.string().min(1),
+                providerName: z.string().min(1).optional(),
                 templateId: z.string().min(1).optional(),
                 config: z
                   .object({
@@ -178,6 +181,8 @@ export function buildAccountProviderConfig(
 export interface BuiltinModelEntry {
   providerId: string;
   modelId: string;
+  /** The name ZCode gives the provider that runs the model, when its configuration has one. */
+  providerName?: string;
   reasoningLevels: string[];
   defaultReasoningLevel?: string;
   contextWindowMaxTokens?: number;
@@ -248,6 +253,7 @@ export function resolveBuiltinModelCatalog(
     })
     .map((rule) => ({
       providerId: rule.providerId,
+      providerName: rule.providerName,
       modelIds: rule.config?.builtinModelIds ?? [],
     }));
 
@@ -259,6 +265,8 @@ export function resolveBuiltinModelCatalog(
     const modelIds = rule.config?.builtinModelIds ?? template?.config?.builtinModelIds ?? [];
     return {
       providerId: rule.providerId,
+      // ZCode names a provider made from a template after the template, unless its rule names it.
+      providerName: rule.providerName ?? template?.templateNameMap?.["en-US"],
       modelIds: modelIds.filter(
         (modelId) =>
           !templateModelRules.some(
@@ -304,6 +312,9 @@ export function resolveBuiltinModelCatalog(
       entries.push({
         providerId: providerRule.providerId,
         modelId,
+        ...(providerRule.providerName !== undefined
+          ? { providerName: providerRule.providerName }
+          : {}),
         reasoningLevels,
         ...(defaultReasoningLevel ? { defaultReasoningLevel } : {}),
         ...(contextWindowMaxTokens !== undefined ? { contextWindowMaxTokens } : {}),

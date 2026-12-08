@@ -135,6 +135,8 @@ export function defaultResolveCatalog(
     return {
       id: entry.modelId,
       label: entry.modelId,
+      // Paseo shows the id again beside the label of a model that has no description.
+      ...(entry.providerName !== undefined ? { description: entry.providerName } : {}),
       ...(index === 0 ? { isDefault: true } : {}),
       ...(entry.contextWindowMaxTokens !== undefined
         ? { contextWindowMaxTokens: entry.contextWindowMaxTokens }
