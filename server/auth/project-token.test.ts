@@ -1,6 +1,12 @@
 import { createHash } from "node:crypto";
 import { describe, expect, it } from "vitest";
-import { createProjectTokenResolver, transportFailureCode } from "./project-token";
+import {
+  createDefaultFetchJson,
+  createProjectTokenResolver,
+  ProjectTokenError,
+  retryAfterMs,
+  transportFailureCode,
+} from "./project-token";
 
 const START_MS = 1_700_000_000_000;
 const START_SEC = START_MS / 1000;
@@ -16,12 +22,51 @@ function envelope(code: unknown, data: unknown) {
   return { code, data };
 }
 
-/** A resolver signed in to Z.AI that has ZCode answer its token requests from `bodies` in order. */
-function createResolver(bodies: unknown[], nowMs: () => number, beforeTokenResponse?: () => void) {
+/** What ZCode answers a token request with, or the error it fails with. */
+type TokenAnswer = unknown | Error;
+
+/** An answer that refuses the request with a status, and says after what time to ask again. */
+function refused(status: number, retryAfter?: number): ProjectTokenError {
+  return new ProjectTokenError(
+    "project_token_http_error",
+    `ZCode token exchange failed with HTTP ${status}`,
+    { status, retryAfterMs: retryAfter },
+  );
+}
+
+const noAnswer = new ProjectTokenError(
+  "project_token_network_error",
+  "project_token_network_error",
+);
+
+/** How many of the requests of a resolver asked for the token. */
+function tokenRequests(requests: readonly string[]): string[] {
+  return requests.filter((url) => url.endsWith("/access_tokens"));
+}
+
+/**
+ * A resolver signed in to Z.AI that has ZCode answer its token requests from `answers` in
+ * order, and waits as `sleep` says.
+ */
+function createResolver(
+  answers: TokenAnswer[],
+  nowMs: () => number,
+  {
+    beforeTokenResponse,
+    sleep = async () => {},
+    random,
+  }: {
+    beforeTokenResponse?(): void;
+    sleep?(ms: number): Promise<void>;
+    random?(): number;
+  } = {},
+) {
   const requests: string[] = [];
   const resolver = createProjectTokenResolver({
     readStore: async () => ({ "oauth:zai:access_token": "zai-login-jwt" }),
     now: nowMs,
+    sleep,
+    random,
     fetchJson: async (url) => {
       requests.push(url);
       if (url.endsWith("/api/biz/customer/getCustomerInfo")) {
@@ -42,9 +87,10 @@ function createResolver(bodies: unknown[], nowMs: () => number, beforeTokenRespo
       }
       if (url.endsWith("/access_tokens")) {
         beforeTokenResponse?.();
-        const body = bodies.shift();
-        if (body === undefined) throw new Error(`Unexpected token request: ${url}`);
-        return body;
+        const answer = answers.shift();
+        if (answer === undefined) throw new Error(`Unexpected token request: ${url}`);
+        if (answer instanceof Error) throw answer;
+        return answer;
       }
       throw new Error(`Unexpected URL: ${url}`);
     },
@@ -248,9 +294,11 @@ describe("project-token", () => {
         envelope(200, { ...ENABLED_TOKEN, accessToken: "pat-token-2" }),
       ],
       () => nowMs,
-      // The answer takes 30s to arrive.
-      () => {
-        nowMs += 30_000;
+      {
+        // The answer takes 30s to arrive.
+        beforeTokenResponse: () => {
+          nowMs += 30_000;
+        },
       },
     );
     await resolver.resolve("zai");
@@ -261,6 +309,130 @@ describe("project-token", () => {
 
     expect(material.token).toBe("pat-token-2");
     expect(requests).toHaveLength(4);
+  });
+});
+
+describe("a token request that failed", () => {
+  it("is made once more after a request that brought no answer", async () => {
+    const { resolver, requests } = createResolver(
+      [noAnswer, envelope(200, ENABLED_TOKEN)],
+      () => START_MS,
+    );
+
+    const material = await resolver.resolve("zai");
+
+    expect(material.token).toBe("pat-token-1");
+    // The account was asked for its organization and its key once, and for the token twice.
+    expect(requests).toHaveLength(4);
+    expect(tokenRequests(requests)).toHaveLength(2);
+  });
+
+  it("is made twice at the most", async () => {
+    const { resolver, requests } = createResolver([noAnswer, noAnswer], () => START_MS);
+
+    const failure: unknown = await resolver.resolve("zai").catch((error: unknown) => error);
+
+    expect(failure).toMatchObject({
+      name: "ProjectTokenError",
+      code: "project_token_network_error",
+    });
+    expect(tokenRequests(requests)).toHaveLength(2);
+  });
+
+  it("is not made again after an answer that refuses the request", async () => {
+    const { resolver, requests } = createResolver(
+      [refused(403), envelope(200, ENABLED_TOKEN)],
+      () => START_MS,
+    );
+
+    await expect(resolver.resolve("zai")).rejects.toMatchObject({
+      name: "ProjectTokenError",
+      code: "project_token_http_error",
+      status: 403,
+    });
+    expect(tokenRequests(requests)).toHaveLength(1);
+  });
+
+  it("is made again at once after a server error", async () => {
+    const waits: number[] = [];
+    const { resolver, requests } = createResolver(
+      [refused(503), envelope(200, ENABLED_TOKEN)],
+      () => START_MS,
+      { sleep: async (ms) => void waits.push(ms) },
+    );
+
+    const material = await resolver.resolve("zai");
+
+    expect(material.token).toBe("pat-token-1");
+    expect(waits).toEqual([]);
+    expect(tokenRequests(requests)).toHaveLength(2);
+  });
+
+  it.each([
+    { asks: "nothing", retryAfterMs: undefined, random: 0.5, waits: 625 },
+    { asks: "600ms", retryAfterMs: 600, random: 0, waits: 600 },
+    { asks: "600ms", retryAfterMs: 600, random: 1, waits: 1000 },
+  ])(
+    "waits $waits ms behind a rate limit that asks for $asks",
+    async ({ retryAfterMs, random, waits }) => {
+      const waited: number[] = [];
+      const { resolver, requests } = createResolver(
+        [refused(429, retryAfterMs), envelope(200, ENABLED_TOKEN)],
+        () => START_MS,
+        { sleep: async (ms) => void waited.push(ms), random: () => random },
+      );
+
+      const material = await resolver.resolve("zai");
+
+      expect(material.token).toBe("pat-token-1");
+      expect(waited).toEqual([waits]);
+      expect(tokenRequests(requests)).toHaveLength(2);
+    },
+  );
+
+  it("is not made again behind a rate limit that asks for longer than a second", async () => {
+    const waited: number[] = [];
+    const { resolver, requests } = createResolver([refused(429, 5_000)], () => START_MS, {
+      sleep: async (ms) => void waited.push(ms),
+    });
+
+    await expect(resolver.resolve("zai")).rejects.toMatchObject({
+      code: "project_token_http_error",
+      status: 429,
+    });
+    expect(waited).toEqual([]);
+    expect(tokenRequests(requests)).toHaveLength(1);
+  });
+});
+
+describe("what a rate limit asks for", () => {
+  it.each<[string, string | null, number | undefined]>([
+    ["a number of seconds", " 1.5 ", 1_500],
+    ["a whole second", "3", 3_000],
+    ["a date", "Tue, 14 Nov 2023 22:30:10 GMT", 10_000],
+    ["nothing", null, undefined],
+    ["words", "soon", undefined],
+    ["a number it cannot hold", "1e308", undefined],
+  ])("reads %s", (_, value, expected) => {
+    expect(retryAfterMs(value, Date.parse("2023-11-14T22:30:00Z"))).toBe(expected);
+  });
+
+  it("names the status and the wait on the error of a failed request", async () => {
+    const fetchJson = createDefaultFetchJson(
+      async () => new Response(null, { status: 429, headers: { "Retry-After": "2" } }),
+    );
+
+    const failure: unknown = await fetchJson("https://api.z.ai/api/biz/x", {
+      method: "GET",
+    }).catch((error: unknown) => error);
+
+    expect(failure).toMatchObject({
+      name: "ProjectTokenError",
+      code: "project_token_http_error",
+      message: "ZCode token exchange failed with HTTP 429",
+      status: 429,
+      retryAfterMs: 2_000,
+    });
   });
 });
 

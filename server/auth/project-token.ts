@@ -13,15 +13,54 @@ const DEFAULT_PROJECT_NAME = "默认项目";
 const TEAM_PROJECT_TYPE = "2";
 const REFRESH_LEAD_MS = 120_000;
 const REQUEST_TIMEOUT_MS = 15_000;
+// ZCode asks for a token twice at the most. Behind a rate limit it waits from a quarter of a
+// second to a whole one, and gives up on one that asks for longer.
+const MAX_TOKEN_ISSUE_ATTEMPTS = 2;
+const MIN_RATE_LIMIT_RETRY_DELAY_MS = 250;
+const MAX_RATE_LIMIT_RETRY_DELAY_MS = 1_000;
+
+/** What an answer that refused the request says about asking again. Neither is a credential. */
+interface ProjectTokenRefusal {
+  readonly status: number;
+  readonly retryAfterMs?: number;
+}
 
 export class ProjectTokenError extends Error {
   readonly code: string;
+  /** The status of an answer that refused the request. */
+  readonly status?: number;
+  /** How long an answer that refused the request asked to wait before another one. */
+  readonly retryAfterMs?: number;
 
-  constructor(code: string, message: string) {
+  constructor(code: string, message: string, refusal?: ProjectTokenRefusal) {
     super(message);
     this.name = "ProjectTokenError";
     this.code = code;
+    if (refusal) {
+      this.status = refusal.status;
+      if (refusal.retryAfterMs !== undefined) {
+        this.retryAfterMs = refusal.retryAfterMs;
+      }
+    }
   }
+}
+
+/**
+ * How long a `Retry-After` header asks to wait, in milliseconds. ZCode takes a number of seconds
+ * or a date, and nothing from a value that is neither. Only the wait is kept, not the header.
+ */
+export function retryAfterMs(
+  value: string | null | undefined,
+  now = Date.now(),
+): number | undefined {
+  const text = value?.trim();
+  if (!text) return undefined;
+  if (/^\d+(?:\.\d+)?$/.test(text)) {
+    const milliseconds = Number(text) * 1_000;
+    return Number.isFinite(milliseconds) ? milliseconds : undefined;
+  }
+  const timestamp = Date.parse(text);
+  return Number.isFinite(timestamp) ? Math.max(0, timestamp - now) : undefined;
 }
 
 /** The two codes ZCode gives a token request that brought no HTTP response. */
@@ -69,7 +108,32 @@ export interface ProjectTokenResolverDependencies {
   readStore(): Promise<Record<string, string>>;
   fetchJson(url: string, init: RequestInit): Promise<unknown>;
   now?(): number;
+  /** Waits as long as a rate limit asks before the token is requested again. */
+  sleep?(ms: number): Promise<void>;
+  /** Spreads the wait behind a rate limit, from 0 to 1. */
+  random?(): number;
   clientVersion?: string;
+}
+
+/** A failure that may have passed when the token is asked for again, as ZCode judges them. */
+type FailureThatMayPass =
+  | { readonly kind: "no answer" }
+  | ({ readonly kind: "refused" } & ProjectTokenRefusal);
+
+function failureThatMayPass(error: unknown): FailureThatMayPass | null {
+  if (!(error instanceof ProjectTokenError)) return null;
+  if (isProjectTokenTransportFailureCode(error.code)) return { kind: "no answer" };
+  const { status, retryAfterMs } = error;
+  if (status === undefined || (status !== 429 && !(status >= 500 && status < 600))) return null;
+  return {
+    kind: "refused",
+    status,
+    ...(retryAfterMs !== undefined ? { retryAfterMs } : {}),
+  };
+}
+
+function sleepMs(ms: number): Promise<void> {
+  return new Promise((resolve) => setTimeout(resolve, ms));
 }
 
 const customerInfoResponseSchema = z.object({
@@ -126,11 +190,13 @@ function invalidTokenResponse(): ProjectTokenError {
   );
 }
 
-export function createDefaultFetchJson(): (url: string, init: RequestInit) => Promise<unknown> {
+export function createDefaultFetchJson(
+  request: typeof fetch = fetch,
+): (url: string, init: RequestInit) => Promise<unknown> {
   return async function fetchJson(url: string, init: RequestInit): Promise<unknown> {
     let response: Response;
     try {
-      response = await fetch(url, {
+      response = await request(url, {
         ...init,
         signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS),
       });
@@ -144,9 +210,14 @@ export function createDefaultFetchJson(): (url: string, init: RequestInit) => Pr
       throw new ProjectTokenError(code, code);
     }
     if (!response.ok) {
+      const requested = retryAfterMs(response.headers.get("Retry-After"));
       throw new ProjectTokenError(
         "project_token_http_error",
         `ZCode token exchange failed with HTTP ${response.status}`,
+        {
+          status: response.status,
+          ...(requested !== undefined ? { retryAfterMs: requested } : {}),
+        },
       );
     }
     return response.json();
@@ -175,6 +246,8 @@ export function createProjectTokenResolver(
   deps: ProjectTokenResolverDependencies,
 ): ProjectTokenResolver {
   const now = deps.now ?? Date.now;
+  const sleep = deps.sleep ?? sleepMs;
+  const random = deps.random ?? Math.random;
   const clientVersion = deps.clientVersion ?? "4.1.2";
   const locations = new Map<CodingPlanFamily, CachedLocation>();
   const tokens = new Map<CodingPlanFamily, CachedToken>();
@@ -267,6 +340,44 @@ export function createProjectTokenResolver(
     return location;
   }
 
+  /** The token ZCode issues for a key, which is asked for again after a failure that may pass. */
+  async function issueToken(
+    family: CodingPlanFamily,
+    location: CachedLocation,
+    loginToken: string,
+  ): Promise<unknown> {
+    const origin = FAMILY_ORIGIN[family];
+    for (let attempt = 1; ; attempt++) {
+      try {
+        return await deps.fetchJson(
+          `${origin}/api/biz/v1/organization/${encodeURIComponent(location.organizationId)}/projects/${encodeURIComponent(location.projectId)}/api_keys/${encodeURIComponent(location.apiKeyId)}/access_tokens`,
+          {
+            method: "POST",
+            headers: {
+              Authorization: `Bearer ${loginToken}`,
+              "Content-Type": "application/json",
+              Accept: "application/json",
+            },
+            body: JSON.stringify({ clientType: "zcode", clientVersion }),
+          },
+        );
+      } catch (error) {
+        const failure = failureThatMayPass(error);
+        if (attempt >= MAX_TOKEN_ISSUE_ATTEMPTS || failure === null) throw error;
+        if (failure.kind === "refused" && failure.status === 429) {
+          // A rate limit is not asked again right away. One that asks for longer than the wait
+          // ZCode allows ends the request instead of being waited for.
+          const minimumDelay = Math.max(MIN_RATE_LIMIT_RETRY_DELAY_MS, failure.retryAfterMs ?? 0);
+          if (minimumDelay > MAX_RATE_LIMIT_RETRY_DELAY_MS) throw error;
+          const spread = Math.max(0, Math.min(1, random()));
+          await sleep(
+            minimumDelay + Math.floor((MAX_RATE_LIMIT_RETRY_DELAY_MS - minimumDelay) * spread),
+          );
+        }
+      }
+    }
+  }
+
   return {
     async resolve(family, options = {}) {
       const store = await deps.readStore();
@@ -294,23 +405,8 @@ export function createProjectTokenResolver(
       }
 
       const location = await resolveLocation(family, loginToken, loginHash);
-      const origin = FAMILY_ORIGIN[family];
       const requestedAt = now();
-      const tokenRaw = await deps.fetchJson(
-        `${origin}/api/biz/v1/organization/${encodeURIComponent(location.organizationId)}/projects/${encodeURIComponent(location.projectId)}/api_keys/${encodeURIComponent(location.apiKeyId)}/access_tokens`,
-        {
-          method: "POST",
-          headers: {
-            Authorization: `Bearer ${loginToken}`,
-            "Content-Type": "application/json",
-            Accept: "application/json",
-          },
-          body: JSON.stringify({
-            clientType: "zcode",
-            clientVersion,
-          }),
-        },
-      );
+      const tokenRaw = await issueToken(family, location, loginToken);
       const parsedToken = accessTokenResponseSchema.safeParse(tokenRaw);
       if (!parsedToken.success) {
         throw invalidTokenResponse();
