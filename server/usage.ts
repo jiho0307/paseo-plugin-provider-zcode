@@ -23,6 +23,7 @@ import {
   findPersonalCodingPlanApiKey,
   readPersonalProviderConfigFile,
 } from "./auth/provider-config";
+import { localBuiltinConfigSources } from "./builtin-config";
 import { defaultResolveCatalog } from "./catalog";
 import { personalProviderConfigFilePath } from "./launch";
 import { ZCODE_PROVIDER_ID } from "./provider";
@@ -176,6 +177,8 @@ export interface ZaiUsageSourceDependencies {
   ): CredentialStoreDependencies;
   /** Reads the personal provider configuration of a data directory. */
   readPersonalProviderConfigFile?(filePath: string): unknown;
+  /** Reads the version of the Desktop app that owns an installation, when its archive holds one. */
+  desktopVersion?(installation: ZCodeInstallation): string | undefined;
   /** Sends a request to the ZCode account, which mints the token a report is asked with. */
   fetchJson?(url: string, init: RequestInit): Promise<unknown>;
   /** Asks Z.ai for the quota, which a report is made of. */
@@ -186,6 +189,8 @@ export interface ZaiUsageSourceDependencies {
 interface LoginReader {
   readonly env: LaunchEnv;
   readonly storeDeps: CredentialStoreDependencies;
+  /** The version of the Desktop app that owns the installation of the reader, if it belongs to one. */
+  readonly appVersion: string | undefined;
 }
 
 /**
@@ -201,6 +206,7 @@ export function createZaiUsageSource(
   const readPersonalConfig = deps.readPersonalProviderConfigFile ?? readPersonalProviderConfigFile;
   const fetchJson = deps.fetchJson ?? createDefaultFetchJson();
   const quotaRequest = deps.fetch ?? fetch;
+  const desktopVersion = deps.desktopVersion ?? localBuiltinConfigSources.desktopVersion;
   // One reader per data directory and entry, so that a keychain request which is refused is not
   // repeated by every poll of the usage, while a report that names another entry is read through
   // the installation of that entry. Paseo asks for the report of an account only after the
@@ -224,7 +230,11 @@ export function createZaiUsageSource(
     if (known && isDeepStrictEqual(known.env, env)) {
       return known;
     }
-    const reader = { env, storeDeps: createDependencies(env, installation) };
+    const reader = {
+      env,
+      storeDeps: createDependencies(env, installation),
+      appVersion: installation ? desktopVersion(installation) : undefined,
+    };
     readers.set(key, reader);
     return reader;
   }
@@ -318,6 +328,7 @@ export function createZaiUsageSource(
                 await createProjectTokenResolver({
                   readStore: logins.readStore,
                   fetchJson,
+                  clientVersion: reader.appVersion,
                 }).resolve("zai")
               ).token;
         const response = await quotaRequest("https://api.z.ai/api/monitor/usage/quota/limit", {

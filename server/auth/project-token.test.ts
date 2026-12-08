@@ -60,6 +60,8 @@ interface ResolverHooks {
   store?(): Record<string, string>;
   /** The organizations of the account, in the order ZCode lists them. */
   organizations?(): readonly unknown[];
+  /** The version a token is asked for in the name of, which is that of the Desktop app. */
+  clientVersion?: string;
   /** Runs before ZCode answers a request for the token. */
   beforeTokenResponse?(): void;
   sleep?(ms: number): Promise<void>;
@@ -72,12 +74,14 @@ interface ResolverHooks {
  */
 function createResolver(answers: TokenAnswer[], nowMs: () => number, hooks: ResolverHooks = {}) {
   const requests: string[] = [];
+  const tokenBodies: string[] = [];
   const resolver = createProjectTokenResolver({
     readStore: async () => hooks.store?.() ?? SIGNED_IN,
     now: nowMs,
     sleep: hooks.sleep ?? (async () => {}),
     random: hooks.random,
-    fetchJson: async (url) => {
+    clientVersion: hooks.clientVersion,
+    fetchJson: async (url, init) => {
       requests.push(url);
       if (url.endsWith("/api/biz/customer/getCustomerInfo")) {
         return {
@@ -89,6 +93,7 @@ function createResolver(answers: TokenAnswer[], nowMs: () => number, hooks: Reso
       }
       if (url.endsWith("/access_tokens")) {
         hooks.beforeTokenResponse?.();
+        tokenBodies.push(String(init.body));
         const answer = answers.shift();
         if (answer === undefined) throw new Error(`Unexpected token request: ${url}`);
         if (answer instanceof Error) throw answer;
@@ -97,7 +102,7 @@ function createResolver(answers: TokenAnswer[], nowMs: () => number, hooks: Reso
       throw new Error(`Unexpected URL: ${url}`);
     },
   });
-  return { resolver, requests };
+  return { resolver, requests, tokenBodies };
 }
 
 describe("project-token", () => {
@@ -365,6 +370,25 @@ describe("the organization a token is asked for", () => {
       code: "project_token_no_project",
       message: "No personal ZCode project found for the signed-in account",
     });
+  });
+});
+
+describe("the version a token is asked for in the name of", () => {
+  it.each([
+    { known: "the version it is given", clientVersion: "4.2.0", named: "4.2.0" },
+    { known: "no version", clientVersion: undefined, named: "4.1.2" },
+  ])("names $named where the resolver knows $known", async ({ clientVersion, named }) => {
+    const { resolver, tokenBodies } = createResolver(
+      [envelope(200, ENABLED_TOKEN)],
+      () => START_MS,
+      {
+        clientVersion,
+      },
+    );
+
+    await resolver.resolve("zai");
+
+    expect(tokenBodies).toEqual([JSON.stringify({ clientType: "zcode", clientVersion: named })]);
   });
 });
 

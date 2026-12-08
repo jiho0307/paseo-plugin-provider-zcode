@@ -227,6 +227,41 @@ describe("the Z.ai usage source", () => {
     ]);
   });
 
+  it("asks for the token of a report in the name of the Desktop app that owns the installation", async () => {
+    const tokenBodies: string[] = [];
+    const exchange = tokenExchange();
+    const entries: Array<string | undefined> = [];
+    const quota = quotaServer(200, {
+      code: 200,
+      success: true,
+      data: { level: "max", limits: [] },
+    });
+    const usage = createZaiUsageSource({
+      createCredentialStoreDependencies: () =>
+        storeIn({
+          [credentialsPath]: JSON.stringify({ "oauth:zai:access_token": "Bearer zai-jwt" }),
+        }),
+      readPersonalProviderConfigFile: () => null,
+      desktopVersion: (installation) => {
+        entries.push(installation?.entry);
+        return "4.2.0";
+      },
+      fetchJson: async (url, init) => {
+        if (url.endsWith("/access_tokens")) {
+          tokenBodies.push(String(init.body));
+        }
+        return exchange(url, init);
+      },
+      fetch: quota.fetch,
+    });
+    const account = sole(await usage.discover({ kind: "global", launch }));
+
+    await usage.fetch(account.input);
+
+    expect(entries).toEqual([entry]);
+    expect(tokenBodies).toEqual([JSON.stringify({ clientType: "zcode", clientVersion: "4.2.0" })]);
+  });
+
   it("reads a report through the environment that discovery found the account with", async () => {
     const secret = "the-secret-of-the-launch";
     const sealedLaunch: ProviderLaunch = {
