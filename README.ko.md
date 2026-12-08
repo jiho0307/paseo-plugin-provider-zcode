@@ -42,7 +42,7 @@
 ZCode가 프로바이더 목록에 보이지 않으면 `paseo plugin ls`로 대상 데몬에서 플러그인이
 실행 중인지 확인하세요. 같은 호스트에서 ZCode Desktop에 로그인했는지도 확인하세요.
 
-로그인했는데도 계정 모델이 목록에 보이지 않으면, 플러그인이 ZCode Desktop이 로그인을 봉인할 때 쓴 키를 읽지 못한 것입니다. 이 키는 OS 키링에 있고, ZCode Desktop이 첫 로그인 때 쓸 수 있는 키링을 찾지 못했으면 `credentials.json` 옆의 비공개 파일 `credential-secret`에 있습니다. `paseo plugin logs paseo-plugin-provider-zcode` 명령으로 읽지 못한 키링과 ZCode가 거부하는 비밀 파일이나 실행 설정을 확인할 수 있습니다. macOS에서 Paseo Desktop을 쓸 때는 시스템 `security` 도구의 "ZCode Credential Encryption" 키체인 항목 접근 허용을 물을 수 있습니다. 자세한 동작과 보안 영향은 [알려진 제한 문서](docs/known-limitations/macos-keychain-read-with-security-tool.md)를 참고하세요.
+로그인했는데도 계정 모델이 목록에 보이지 않으면, 플러그인이 ZCode Desktop이 로그인을 봉인할 때 쓴 키를 읽지 못한 것입니다. 이 키는 OS 키링에 있고, ZCode Desktop이 첫 로그인 때 쓸 수 있는 키링을 찾지 못했으면 `credentials.json` 옆의 비공개 파일 `credential-secret`에 있습니다. `paseo plugin logs paseo-plugin-provider-zcode` 명령으로 불러오지 못한 키링 바인딩과 읽지 못한 키링, ZCode가 거부하는 비밀 파일이나 실행 설정을 확인할 수 있습니다.
 
 턴이 `No zcode-api-key found`로 끝나면 로그인한 뒤 ZCode Desktop에서 프롬프트를 아직 한 번도 보내지 않았기 때문입니다. ZCode Desktop은 첫 프롬프트로 토큰을 요청할 때 그 키를 만들며, 플러그인은 그 키로 토큰만 요청할 뿐 키를 새로 만들지 않습니다. ZCode Desktop에서 프롬프트를 한 번 보낸 뒤 다시 시도하세요. 자세한 내용은 [알려진 제약사항](docs/known-limitations/account-models-need-a-prompt-in-zcode-desktop.md)을 참고하세요.
 
@@ -208,7 +208,7 @@ Paseo는 설치 시 데몬 호스트에서 `npm ci`로 런타임 의존성을 �
 자격 증명과 설정은 읽기 전용으로 접근합니다. 또한 ZCode Desktop이 쓰는 키, 즉 OS 키링의 키나 비공개 파일 `credential-secret`의 비밀로 그 하위 프로세스의
 자격 증명 값을 [암호화하고 복호화합니다](docs/decisions/0013-serve-the-credential-cipher-that-app-server-delegates-to-its-host.md)([결정 기록 16](docs/decisions/0016-take-the-key-of-enc-v2-env-values-from-the-managed-secret-of-zcode.md)).
 ZCode가 거부하는 저장소는 플러그인도 거부하며, 그 이유는 플러그인 로그에 남습니다.
-키링과 그 파일, 자격 증명 파일은 쓰지 않습니다. 토큰은 데몬 호스트에 머뭅니다. OS 키링은 비동기로 요청하고, 키링이 답한 내용은 프로세스가 종료될 때까지 기억합니다([결정 기록 14](docs/decisions/0014-ask-the-os-keyring-asynchronously-and-remember-its-key.md)). macOS에서 Paseo Desktop을 쓸 때는 키를 `security` 도구로 읽습니다([결정 기록 15](docs/decisions/0015-read-the-macos-keychain-with-the-security-tool-when-the-binding-cannot-be-loaded.md)).
+키링과 그 파일, 자격 증명 파일은 쓰지 않습니다. 토큰은 데몬 호스트에 머뭅니다. OS 키링은 비동기로 요청하고, 키링이 답한 내용은 프로세스가 종료될 때까지 기억합니다([결정 기록 14](docs/decisions/0014-ask-the-os-keyring-asynchronously-and-remember-its-key.md)).
 
 저장소를 클론한 뒤 체크아웃 경로에서 설치하세요.
 

@@ -231,8 +231,6 @@ export interface FakeSourcesOptions {
   readError?: Error;
   /** Replaces the read of the binding with a promise the test settles. */
   read?: () => Promise<string | null>;
-  /** The password the macOS keychain tool answers with. */
-  keychain?: (account: string) => Promise<string | null>;
   /** What the credentials file currently looks like to the file system. */
   fileState?: () => string | undefined;
   /** The content of the file ZCode changes whenever it resets a credentials directory. */
@@ -243,7 +241,7 @@ export interface FakeSourcesOptions {
   secretFileError?: Error;
 }
 
-/** Sources whose keyring, keychain, and file state are variables, recording what they were asked. */
+/** Sources whose keyring and file state are variables, recording what they were asked. */
 export function fakeSources(options: FakeSourcesOptions = {}) {
   const platform = options.platform ?? "linux";
   const arch = options.arch ?? "x64";
@@ -253,7 +251,6 @@ export function fakeSources(options: FakeSourcesOptions = {}) {
   const asked = {
     loaded: [] as string[],
     constructed: [] as unknown[][],
-    keychain: [] as string[],
     secretFiles: [] as string[],
   };
   const warnings: string[] = [];
@@ -290,10 +287,6 @@ export function fakeSources(options: FakeSourcesOptions = {}) {
       asked.secretFiles.push(secretPath);
       if (options.secretFileError) throw options.secretFileError;
       return options.secretFile ?? null;
-    },
-    async readKeychain(_service, account) {
-      asked.keychain.push(account);
-      return options.keychain ? options.keychain(account) : null;
     },
     warn: (message) => warnings.push(message),
     ...clock.timer,

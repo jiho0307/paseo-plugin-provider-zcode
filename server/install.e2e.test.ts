@@ -1,5 +1,5 @@
 import { execFile } from "node:child_process";
-import { createCipheriv, createHash, randomBytes, randomUUID } from "node:crypto";
+import { createCipheriv, createHash, randomBytes } from "node:crypto";
 import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { createRequire } from "node:module";
 import { tmpdir } from "node:os";
@@ -10,7 +10,6 @@ import { z } from "zod";
 import {
   createDefaultCredentialStoreDependencies,
   keyringBindingPath,
-  readMacKeychain,
   type KeyringSources,
 } from "./auth/credential-keyring";
 import { fakeClock } from "./auth/credential-fixtures";
@@ -37,9 +36,6 @@ const ENTRY_TIMEOUT_MS = 60_000;
 // ZCode's key owner stores the key of a credentials file under this service, in an account that
 // hashes the absolute path of that file.
 const KEYRING_SERVICE = "ZCode Credential Encryption";
-const SECURITY_TOOL = "/usr/bin/security";
-// The keychain tool answers at once while nobody has to approve a prompt, which these calls avoid.
-const KEYCHAIN_TOOL_TIMEOUT_MS = 20_000;
 const STORE_TIMEOUT_MS = 30_000;
 
 // The class is checked and left as it is. z.function would wrap it, and the wrapper cannot be
@@ -92,7 +88,6 @@ function bindingSources(warnings: string[]) {
     recoveryGeneration: () => "",
     // No private file sits in a directory whose key this check keeps in the keyring.
     readSecretFile: () => null,
-    readKeychain: () => Promise.resolve(null),
     ...fakeClock().timer,
     warn: (message) => warnings.push(message),
   };
@@ -365,94 +360,6 @@ describe("an installed ZCode Desktop", () => {
             credentialsPath,
           ),
         ).toBeNull();
-      } finally {
-        rmSync(dataDirectory, { recursive: true, force: true });
-      }
-    },
-  );
-
-  it.runIf(process.platform === "darwin")(
-    "stores a key that the security tool finds by the names the plugin asks with",
-    { timeout: STORE_TIMEOUT_MS },
-    async () => {
-      const installation = foundInstallation();
-      const dataDirectory = temporaryDirectory();
-      const credentialsPath = join(dataDirectory, ".zcode", "v2", "credentials.json");
-      try {
-        const stored = storedKeyFor(installation, credentialsPath);
-        try {
-          await stored.entry.setPassword(randomBytes(32).toString("base64url"));
-          // Without -w the tool lists the item, which asks nobody for access to the key itself.
-          const { stdout } = await run(
-            SECURITY_TOOL,
-            ["find-generic-password", "-s", KEYRING_SERVICE, "-a", stored.account],
-            { timeout: KEYCHAIN_TOOL_TIMEOUT_MS },
-          );
-          expect(stdout).toContain(stored.account);
-          expect(stdout).toContain(KEYRING_SERVICE);
-        } finally {
-          await stored.entry.deletePassword();
-        }
-      } finally {
-        rmSync(dataDirectory, { recursive: true, force: true });
-      }
-    },
-  );
-
-  it.runIf(process.platform === "darwin")(
-    "reads the macOS keychain with the security tool when the binding cannot be loaded",
-    { timeout: STORE_TIMEOUT_MS },
-    async () => {
-      const installation = foundInstallation();
-      const dataDirectory = temporaryDirectory();
-      const credentialsPath = join(dataDirectory, ".zcode", "v2", "credentials.json");
-      const account = createHash("sha256").update(resolve(credentialsPath)).digest("hex");
-      const expected = randomBytes(32);
-      try {
-        await run(
-          SECURITY_TOOL,
-          [
-            "add-generic-password",
-            "-s",
-            KEYRING_SERVICE,
-            "-a",
-            account,
-            "-w",
-            expected.toString("base64url"),
-          ],
-          { timeout: KEYCHAIN_TOOL_TIMEOUT_MS },
-        );
-        try {
-          const warnings: string[] = [];
-          const sources: KeyringSources = {
-            platform: "darwin",
-            arch: process.arch,
-            load() {
-              throw new Error("dlopen refused a module of another team");
-            },
-            fileState: () => undefined,
-            recoveryGeneration: () => "",
-            readSecretFile: () => null,
-            readKeychain: readMacKeychain,
-            ...fakeClock().timer,
-            warn: (message) => warnings.push(message),
-          };
-
-          expect(
-            await readerFor(installation, dataDirectory, sources).loadOsKey(credentialsPath),
-          ).toEqual(expected);
-          expect(warnings).toEqual([
-            "Cannot load ZCode's keyring binding (cannot be loaded: dlopen refused a module of another team). The macOS keychain is read with the security tool instead, which macOS may ask to allow.",
-          ]);
-          // An item the keychain does not hold is no failure, so it must not be reported as one.
-          expect(await readMacKeychain(KEYRING_SERVICE, randomUUID())).toBeNull();
-        } finally {
-          await run(
-            SECURITY_TOOL,
-            ["delete-generic-password", "-s", KEYRING_SERVICE, "-a", account],
-            { timeout: KEYCHAIN_TOOL_TIMEOUT_MS },
-          );
-        }
       } finally {
         rmSync(dataDirectory, { recursive: true, force: true });
       }

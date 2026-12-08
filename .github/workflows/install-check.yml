@@ -2,7 +2,8 @@ name: Install check
 
 # Runs the install detection against real ZCode Desktop packages. `workflow_dispatch` works only
 # once this file is on the default branch, so pull requests that change the detection, or the code
-# its test reads the keyring and the credential store with, run it too.
+# its test reads the keyring and the credential store with, run it too. On macOS the latest Paseo
+# Desktop is unpacked as well, to check the helper that runs plugins with ZCode's keyring binding.
 on:
   workflow_dispatch:
   pull_request:
@@ -17,7 +18,9 @@ on:
       - "server/auth/provider-config.ts"
       - "server/builtin-config.ts"
       - "server/auth/credential-crypto.ts"
+      - "server/auth/credential-fixtures.ts"
       - "server/auth/credential-keyring.ts"
+      - "server/auth/credential-keyring.e2e.test.ts"
       - "server/auth/credential-secret.ts"
       - "server/auth/credential-store.ts"
       - "server/transport/process-channel.ts"
@@ -301,3 +304,98 @@ jobs:
       - name: Check that the plugin finds the installation
         shell: bash
         run: npx vitest run server/install.e2e.test.ts
+
+      # On macOS the daemon and the plugin workers it forks are the plugin helper of Paseo Desktop,
+      # so what that helper may load is checked against the app that was shipped and not its source.
+      - name: Unpack the latest Paseo Desktop and verify its sha512
+        if: runner.os == 'macOS'
+        shell: bash
+        run: |
+          node --input-type=module <<'EOF'
+          import { execFileSync } from "node:child_process";
+          import { createHash } from "node:crypto";
+          import { appendFileSync, existsSync, mkdirSync, mkdtempSync, readdirSync, writeFileSync } from "node:fs";
+          import { tmpdir } from "node:os";
+          import { join } from "node:path";
+
+          const releases = "https://github.com/getpaseo/paseo/releases";
+          const arch = process.env.RUNNER_ARCH.toLowerCase();
+          async function fetchWithRetry(url) {
+            let lastError;
+            for (let attempt = 1; attempt <= 5; attempt++) {
+              try {
+                const res = await fetch(url, { signal: AbortSignal.timeout(60_000) });
+                if (res.ok || (res.status >= 400 && res.status < 500 && res.status !== 429)) return res;
+                lastError = new Error(`HTTP ${res.status} for ${url}`);
+              } catch (error) {
+                lastError = error;
+              }
+              if (attempt < 5) await new Promise((r) => setTimeout(r, 5_000));
+            }
+            throw lastError;
+          }
+          const release = await fetchWithRetry(`${releases}/latest`);
+          if (!release.ok) throw new Error(`The request for the latest release failed with HTTP ${release.status}`);
+          const tag = /\/tag\/([^/]+)$/.exec(release.url)?.[1];
+          if (!tag) throw new Error(`The latest release is at ${release.url}, which names no tag`);
+          const metadataResponse = await fetchWithRetry(`${releases}/download/${tag}/latest-mac.yml`);
+          if (!metadataResponse.ok) throw new Error(`The request for the metadata failed with HTTP ${metadataResponse.status}`);
+          const metadata = await metadataResponse.text();
+          const version = /^version: (\S+)\r?$/m.exec(metadata)?.[1];
+          if (!version) throw new Error("The metadata names no version");
+          const file = `Paseo-${version}-${arch}.zip`;
+          const escapedFile = file.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+          const sha512 = new RegExp(`- url: ['"]?${escapedFile}['"]?\\r?\\n(?:\\s+[^\\r\\n]+\\r?\\n)*?\\s+sha512: (\\S+)`).exec(metadata)?.[1];
+          if (!sha512) throw new Error(`The metadata names no sha512 for ${file}`);
+
+          const response = await fetchWithRetry(`${releases}/download/${tag}/${file}`);
+          if (!response.ok) throw new Error(`The request for ${file} failed with HTTP ${response.status}`);
+          const archive = Buffer.from(await response.arrayBuffer());
+          const actual = createHash("sha512").update(archive).digest("base64");
+          if (actual !== sha512) throw new Error(`${file} does not match the sha512 in the metadata`);
+
+          // The package goes into its own new directory. The helper it is checked with is run by
+          // its path, from outside that directory.
+          const unpack = mkdtempSync(join(tmpdir(), "paseo-"));
+          mkdirSync(join(unpack, "package"));
+          const archivePath = join(unpack, "package", file);
+          writeFileSync(archivePath, archive);
+          mkdirSync(join(unpack, "app"));
+          execFileSync("unzip", ["-q", archivePath, "-d", join(unpack, "app")]);
+          const app = join(unpack, "app", "Paseo.app");
+          if (!existsSync(join(app, "Contents", "MacOS"))) {
+            throw new Error(`The archive holds no Paseo.app. It holds: ${readdirSync(join(unpack, "app")).join(", ")}`);
+          }
+          const reported = execFileSync(
+            "/usr/libexec/PlistBuddy",
+            ["-c", "Print CFBundleShortVersionString", join(app, "Contents", "Info.plist")],
+            { encoding: "utf8" },
+          ).trim();
+          if (reported !== version) throw new Error(`The app reports ${reported} and the release names ${version}`);
+          appendFileSync(process.env.GITHUB_ENV, `PASEO_TEST_DESKTOP_APP=${app}\n`);
+          console.log(`Paseo Desktop ${version} for ${process.env.RUNNER_ARCH} is at ${app}`);
+          EOF
+
+      - name: Show the helpers of Paseo Desktop and what each is signed to load
+        if: runner.os == 'macOS'
+        shell: bash
+        env:
+          APP: ${{ env.PASEO_TEST_DESKTOP_APP }}
+        run: |
+          # The kernel enforces library validation only where SIP is on. The macOS runners of
+          # GitHub have it off, so a helper loads the binding of ZCode there with or without the
+          # entitlement, and the signing below is what says which helper may load it on a Mac that
+          # a person uses.
+          shopt -s nullglob
+          csrutil status
+          codesign --verify --strict "$APP/Contents/Frameworks/Paseo Helper (Plugin).app"
+          for helper in "$APP/Contents/Frameworks/Paseo Helper"*.app; do
+            echo "--- ${helper##*/}"
+            codesign -dv "$helper" 2>&1 | grep -E '^(TeamIdentifier|CodeDirectory v)=' || true
+            codesign -d --entitlements :- "$helper" 2>/dev/null | grep -o '<key>[^<]*</key>' || echo "(none)"
+          done
+
+      - name: Check that the helper of Paseo Desktop that runs plugins loads the keyring binding
+        if: runner.os == 'macOS'
+        shell: bash
+        run: npx vitest run server/auth/credential-keyring.e2e.test.ts

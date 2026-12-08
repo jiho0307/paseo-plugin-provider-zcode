@@ -6,7 +6,6 @@
 
 ## Sign-in
 
-- [On macOS under Paseo Desktop the key is read with the security tool](macos-keychain-read-with-security-tool.md)
 - [Account models need a prompt in ZCode Desktop first](account-models-need-a-prompt-in-zcode-desktop.md)
 
 ## Sessions
