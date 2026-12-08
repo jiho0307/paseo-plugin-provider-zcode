@@ -1,7 +1,7 @@
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
-import { spawnZCodeProcessChannel } from "./process-channel";
+import { spawnZCodeProcessChannel, ZCodeProcessDidNotEndError } from "./process-channel";
 
 /** The environment of the test process, with the entries a launch can name. */
 const env = Object.fromEntries(
@@ -9,6 +9,21 @@ const env = Object.fromEntries(
 );
 
 // The channel runs the Node that runs these tests as its child, so no ZCode installation is needed.
+
+/** Ends the process of a test that the channel left alone, where it is still there. */
+function endLeftProcess(pid: number | undefined): void {
+  if (pid === undefined) {
+    return;
+  }
+  try {
+    process.kill(pid);
+  } catch (error) {
+    if (error instanceof Error && "code" in error && error.code === "ESRCH") {
+      return;
+    }
+    throw error;
+  }
+}
 
 describe("ZCode process channel", () => {
   it("reports a command that cannot start, and needs no exit to end", async () => {
@@ -93,5 +108,35 @@ describe("ZCode process channel", () => {
     });
     channel.endStdin();
     await channel.terminate();
+  });
+
+  it("ends by force a process that stays after the end of its input", async () => {
+    // The signal that ends it by force differs between platforms, so only the fact of its end.
+    const stays = "process.stdin.on('data', () => {}); setInterval(() => {}, 1_000);";
+    const channel = spawnZCodeProcessChannel(
+      { command: process.execPath, args: ["-e", stays], env },
+      { gracefulCloseMs: 20 },
+    );
+    const exits: Array<[number | null, NodeJS.Signals | null]> = [];
+    channel.onExit((code, signal) => exits.push([code, signal]));
+
+    await channel.terminate();
+
+    expect(exits).toHaveLength(1);
+  });
+
+  it("stops waiting for a process that the forced stop did not end", async () => {
+    // A process that the kernel cannot end yet reports no exit, and no wait brings that about.
+    const stays = "setInterval(() => {}, 1_000);";
+    const channel = spawnZCodeProcessChannel(
+      { command: process.execPath, args: ["-e", stays], env },
+      { gracefulCloseMs: 20, forcedCloseMs: 40, terminate: async () => {} },
+    );
+    const pid = channel.pid;
+    try {
+      await expect(channel.terminate()).rejects.toEqual(new ZCodeProcessDidNotEndError(40));
+    } finally {
+      endLeftProcess(pid);
+    }
   });
 });
