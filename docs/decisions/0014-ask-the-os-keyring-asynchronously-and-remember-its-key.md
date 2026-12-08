@@ -31,10 +31,10 @@ model catalog and for the cipher of
 ## Alternatives considered
 
 - Synchronous reads: block the plugin event loop while a prompt stays open.
-- Asynchronous catalog: Paseo reads the catalog synchronously while opening a session.
+- A catalog that waits for the keyring: an open prompt would keep Paseo waiting up to 120 seconds.
 - Per-connection caching: each connection prompted the keyring again.
 - Process-wide refusal caching (as ZCode does): one declined prompt would break all later agents.
 
 ## Revisit when
 
-- Paseo lets a provider answer the catalog asynchronously, or ZCode stops using the OS keyring.
+- Paseo stops re-reading a catalog whose cache key changed, or ZCode stops using the OS keyring.
