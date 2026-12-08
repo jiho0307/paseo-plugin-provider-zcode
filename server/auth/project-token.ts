@@ -434,11 +434,14 @@ export function createProjectTokenResolver(
       const cached = tokens.get(family);
       const rejected =
         rejectedFingerprint !== undefined && cached?.fingerprint === rejectedFingerprint;
-
-      if (
+      // A token the model rejected is forgotten before another is asked for, as ZCode forgets it,
+      // so that a request which fails leaves nothing to hand out again. A rejection that names a
+      // token replaced already leaves the replacement alone.
+      if (rejected) {
+        tokens.delete(family);
+      } else if (
         cached &&
         cached.loginHash === loginHash &&
-        !rejected &&
         cached.expiresAtMs - now() > REFRESH_LEAD_MS
       ) {
         return cached.material;

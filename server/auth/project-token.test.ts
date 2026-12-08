@@ -496,6 +496,52 @@ describe("a retry made after a project token was rejected", () => {
     expect(current.accountScope).not.toBe(first.accountScope);
     expect(tokenRequests(requests)).toHaveLength(3);
   });
+
+  it("forgets the rejected token before another is asked for, so a failed request is not answered with it again", async () => {
+    const { resolver, requests } = createResolver(
+      [
+        envelope(200, ENABLED_TOKEN),
+        refused(503),
+        refused(503),
+        envelope(200, { ...ENABLED_TOKEN, accessToken: "pat-2" }),
+      ],
+      () => START_MS,
+    );
+    const first = await resolver.resolve("zai");
+
+    const failure: unknown = await resolver
+      .resolve("zai", {
+        rejectedFingerprint: fingerprintOf(first.token),
+        expectedAccountScope: first.accountScope,
+      })
+      .catch((error: unknown) => error);
+
+    expect(failure).toMatchObject({ code: "project_token_http_error", status: 503 });
+    // Only the retry after a 401 names a token. A model call that comes next asks without one.
+    const next = await resolver.resolve("zai");
+    expect(next.token).toBe("pat-2");
+    expect(tokenRequests(requests)).toHaveLength(4);
+  });
+
+  it("leaves the token that replaced the rejected one, where a late rejection names the old token", async () => {
+    const { resolver, requests } = createResolver(
+      [envelope(200, ENABLED_TOKEN), envelope(200, { ...ENABLED_TOKEN, accessToken: "pat-2" })],
+      () => START_MS,
+    );
+    const first = await resolver.resolve("zai");
+    await resolver.resolve("zai", {
+      rejectedFingerprint: fingerprintOf(first.token),
+      expectedAccountScope: first.accountScope,
+    });
+
+    const current = await resolver.resolve("zai", {
+      rejectedFingerprint: fingerprintOf(first.token),
+      expectedAccountScope: first.accountScope,
+    });
+
+    expect(current.token).toBe("pat-2");
+    expect(tokenRequests(requests)).toHaveLength(2);
+  });
 });
 
 describe("what a rate limit asks for", () => {
