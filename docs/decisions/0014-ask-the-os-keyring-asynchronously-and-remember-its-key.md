@@ -1,7 +1,7 @@
 # 14. Ask the OS keyring asynchronously and remember its key
 
 In force since 2026-12-07. Verified against ZCode Desktop 4.1.2 (ZCode CLI 0.18.3), Paseo
-0.19.1, and Secret Service on Linux.
+0.20.1, and Secret Service on Linux.
 
 ## Context
 
