@@ -171,6 +171,12 @@ export const refusedDiscoveredFile: ManagedSecretRefusal = {
 };
 
 export const credentialsFile = resolve("/fake/home", ".zcode", "v2", "credentials.json");
+/**
+ * The data directory of a launch whose credentials file is `credentialsFile`. It is read off that
+ * path instead of being written as `/fake/home`: on Windows a rooted path without a drive letter
+ * resolves to a path with one and joins to a path without, and the plugin joins.
+ */
+export const fakeHome = dirname(dirname(dirname(credentialsFile)));
 /** The file whose content binds a credentials directory to the key of the OS keyring. */
 export const sourceFile = join(dirname(credentialsFile), "credential-source");
 export const keyringKey = randomBytes(32);
