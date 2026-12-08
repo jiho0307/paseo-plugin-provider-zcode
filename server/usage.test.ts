@@ -176,6 +176,32 @@ describe("the Z.ai usage source", () => {
     );
   });
 
+  it("reports an input that this version did not write, instead of rejecting it", async () => {
+    const created: string[] = [];
+    const usage = createZaiUsageSource({
+      createCredentialStoreDependencies: (env) => {
+        created.push(env.ZCODE_DATA_BASE_DIR ?? "");
+        return storeIn({});
+      },
+      readPersonalProviderConfigFile: () => null,
+    });
+    // An account found before the entry of the launch was recorded in it names no entry.
+    const report = await usage.fetch({
+      baseDir: dataDirectory,
+      personalConfigFile,
+      source: "account",
+    });
+
+    expect(report).toEqual(
+      unavailable({
+        kind: "no_quota",
+        detail: "The stored Z.ai account is not one this version of the plugin can read.",
+      }),
+    );
+    // Nothing of the login is read for an account that cannot be told apart.
+    expect(created).toEqual([]);
+  });
+
   it("reads a report through the installation that its entry names after one that named another", async () => {
     const moved = join(directory, "Moved", "resources", "glm", "zcode.cjs");
     const installed: Array<ZCodeInstallation | undefined> = [];

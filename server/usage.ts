@@ -252,7 +252,16 @@ export function createZaiUsageSource(
       ];
     },
     async fetch(input) {
-      const { baseDir, personalConfigFile, source, entry } = inputSchema.parse(input);
+      // Read before anything of the login, so that an account another version of this plugin
+      // stored is reported in the plugin's words rather than rejected with the schema's.
+      const stored = inputSchema.safeParse(input);
+      if (!stored.success) {
+        return unavailable({
+          kind: "no_quota",
+          detail: "The stored Z.ai account is not one this version of the plugin can read.",
+        });
+      }
+      const { baseDir, personalConfigFile, source, entry } = stored.data;
       try {
         const logins = await zaiLogins(baseDir, personalConfigFile, installationOfEntry(entry));
         const auth: AccountProviderAuth | null =
