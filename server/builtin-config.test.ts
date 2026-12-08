@@ -5,6 +5,7 @@ import {
   desktopVersionFromInfoPlist,
   MissingZCodeEntryError,
   resolveBuiltinConfig,
+  zcodeApiOrigin,
   type BuiltinConfigSources,
   type DesktopBundleSources,
 } from "./builtin-config";
@@ -253,6 +254,78 @@ describe("a reader of the Desktop version", () => {
       "4.1.2",
     ]);
     expect(bundle.reads).toHaveLength(6);
+  });
+});
+
+describe("zcodeApiOrigin", () => {
+  it.each<{ what: string; env: Record<string, string>; origin: string }>([
+    { what: "the origin ZCode is served from", env: {}, origin: "https://zcode.z.ai" },
+    {
+      what: "the base URL the launch names, by its origin",
+      env: { ZCODE_BASE_URL: "https://zcode.example/api" },
+      origin: "https://zcode.example",
+    },
+    {
+      what: "the base URL the launch names without the user and the password in it",
+      env: { ZCODE_BASE_URL: "https://user:pass@zcode.example/api" },
+      origin: "https://zcode.example",
+    },
+    {
+      what: "the endpoint origin the launch names when it names no base URL",
+      env: { ZCODE_ENDPOINT_ORIGIN: "https://endpoint.example" },
+      origin: "https://endpoint.example",
+    },
+    {
+      what: "a base URL over the endpoint origin",
+      env: {
+        ZCODE_BASE_URL: "https://zcode.example",
+        ZCODE_ENDPOINT_ORIGIN: "https://endpoint.example",
+      },
+      origin: "https://zcode.example",
+    },
+    {
+      what: "the base URL of the production environment",
+      env: {
+        ZCODE_PRODUCTION_BASE_URL: "https://prod.example",
+        ZCODE_TEST_BASE_URL: "https://test.example",
+      },
+      origin: "https://prod.example",
+    },
+    {
+      what: "the base URL of the test environment, which the launch names with space and capitals",
+      env: {
+        ZCODE_ENV: " Test ",
+        ZCODE_PRODUCTION_BASE_URL: "https://prod.example",
+        ZCODE_TEST_BASE_URL: "https://test.example",
+      },
+      origin: "https://test.example",
+    },
+    {
+      what: "a base URL over the base URL of the environment",
+      env: {
+        ZCODE_ENV: "test",
+        ZCODE_BASE_URL: "https://zcode.example",
+        ZCODE_TEST_BASE_URL: "https://test.example",
+      },
+      origin: "https://zcode.example",
+    },
+    {
+      what: "the endpoint origin while the base URL is blank",
+      env: { ZCODE_BASE_URL: "  ", ZCODE_ENDPOINT_ORIGIN: "https://endpoint.example" },
+      origin: "https://endpoint.example",
+    },
+  ])("resolves $what", ({ env, origin }) => {
+    expect(zcodeApiOrigin(env)).toBe(origin);
+  });
+
+  it.each<{ what: string; env: Record<string, string> }>([
+    {
+      what: "names a protocol other than http and https",
+      env: { ZCODE_BASE_URL: "ftp://zcode.example" },
+    },
+    { what: "names no URL", env: { ZCODE_BASE_URL: "zcode.example" } },
+  ])("resolves no origin while the launch $what", ({ env }) => {
+    expect(zcodeApiOrigin(env)).toBeUndefined();
   });
 });
 

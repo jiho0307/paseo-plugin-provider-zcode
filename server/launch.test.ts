@@ -57,7 +57,52 @@ describe("withBuiltinProviderConfigEnv", () => {
         ZCODE_BUILTIN_PROVIDER_CONFIG_FILE: "/builtin.json",
         ZCODE_PERSONAL_PROVIDER_CONFIG_FILE: join("/data", ".zcode", "v2", "provider_config.json"),
         ZCODE_APP_VERSION: "4.1.2",
+        ZCODE_BASE_URL: "https://zcode.z.ai",
       },
+    });
+  });
+
+  it("names the ZCode API for the process from the endpoint the launch names", () => {
+    expect(
+      withBuiltinProviderConfigEnv(
+        {
+          ...launch,
+          env: { ...launch.env, ZCODE_ENV: "test", ZCODE_TEST_BASE_URL: "https://test.example" },
+        },
+        { path: "/builtin.json", revision: 47 },
+      ).env,
+    ).toEqual({
+      PATH: "/usr/bin",
+      ZCODE_DATA_BASE_DIR: "/data",
+      ZCODE_ENV: "test",
+      ZCODE_TEST_BASE_URL: "https://test.example",
+      ZCODE_BUILTIN_PROVIDER_CONFIG_FILE: "/builtin.json",
+      ZCODE_PERSONAL_PROVIDER_CONFIG_FILE: join("/data", ".zcode", "v2", "provider_config.json"),
+      ZCODE_BASE_URL: "https://test.example",
+    });
+  });
+
+  it("keeps a ZCODE_BASE_URL that the launch names as it is named", () => {
+    expect(
+      withBuiltinProviderConfigEnv(
+        { ...launch, env: { ...launch.env, ZCODE_BASE_URL: "https://zcode.example/api" } },
+        { path: "/builtin.json", revision: 47 },
+      ).env.ZCODE_BASE_URL,
+    ).toBe("https://zcode.example/api");
+  });
+
+  it("names no ZCode API while the launch names none that is a URL over http or https", () => {
+    expect(
+      withBuiltinProviderConfigEnv(
+        { ...launch, env: { ...launch.env, ZCODE_ENDPOINT_ORIGIN: "ftp://zcode.example" } },
+        { path: "/builtin.json", revision: 47 },
+      ).env,
+    ).toEqual({
+      PATH: "/usr/bin",
+      ZCODE_DATA_BASE_DIR: "/data",
+      ZCODE_ENDPOINT_ORIGIN: "ftp://zcode.example",
+      ZCODE_BUILTIN_PROVIDER_CONFIG_FILE: "/builtin.json",
+      ZCODE_PERSONAL_PROVIDER_CONFIG_FILE: join("/data", ".zcode", "v2", "provider_config.json"),
     });
   });
 
