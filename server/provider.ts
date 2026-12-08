@@ -8,7 +8,7 @@ import {
   type ProviderLaunch,
   type ProviderRegistration,
 } from "@getpaseo/plugin/server/provider";
-import { MissingZCodeEntryError, resolveBuiltinConfig } from "./builtin-config";
+import { MissingZCodeEntryError, resolveBuiltinConfig, type BuiltinConfig } from "./builtin-config";
 import { defaultOsKeyFingerprint, defaultResolveCatalog } from "./catalog";
 import {
   installationFromLaunch,
@@ -128,6 +128,13 @@ export function createZCodeProvider(deps: ZCodeProviderDependencies = {}): Provi
   const loadMcpConfig =
     deps.loadMcpConfig ??
     ((cwd: string, launch: ProviderLaunch) => loadLocalZCodeMcpConfig(cwd, launch.env));
+  // The release each open connection runs, by its launch. The connection answers catalogue
+  // requests from it, so the key Paseo files that catalogue under names it too.
+  const runningReleases = new Map<string, BuiltinConfig>();
+  function launchIdentity(launch: ProviderLaunch): string {
+    const env = Object.entries(launch.env).sort(([a], [b]) => a.localeCompare(b));
+    return JSON.stringify([launch.command, launch.args, env]);
+  }
 
   return {
     id: ZCODE_PROVIDER_ID,
@@ -140,7 +147,8 @@ export function createZCodeProvider(deps: ZCodeProviderDependencies = {}): Provi
     async getCatalogCacheKey({ launch }) {
       if (!launch) return undefined;
       const env = Object.entries(launch.env).sort(([a], [b]) => a.localeCompare(b));
-      const { path, revision } = selectBuiltinConfig(launch);
+      const { path, revision } =
+        runningReleases.get(launchIdentity(launch)) ?? selectBuiltinConfig(launch);
       // A catalogue is read without waiting for the OS keyring, and lists no account model before
       // the key is on hand, so a catalogue must not be reused across a missing or rotated key.
       return createHash("sha256")
@@ -224,7 +232,13 @@ export function createZCodeProvider(deps: ZCodeProviderDependencies = {}): Provi
         request.capabilities,
         SUPPORTED_CAPABILITIES,
       );
-      const pinned = pin(launch, selectBuiltinConfig(launch));
+      const release = selectBuiltinConfig(launch);
+      const pinned = pin(launch, release);
+      const identity = launchIdentity(request.launch);
+      runningReleases.set(identity, release);
+      function forgetRelease(): void {
+        if (runningReleases.get(identity) === release) runningReleases.delete(identity);
+      }
       try {
         const connection = await createConnection(
           {
@@ -232,8 +246,9 @@ export function createZCodeProvider(deps: ZCodeProviderDependencies = {}): Provi
             prepare: (transport) => prepareTransport(transport, pinned.launch),
           },
           capabilities,
+          // The list describes what the process of this connection runs, so a release that the
+          // cache of Desktop gains meanwhile shows on the next connection.
           () => resolveCatalog(pinned.launch),
-          () => resolveCatalog(withBuiltinProviderConfigEnv(launch, selectBuiltinConfig(launch))),
           (cwd) => loadMcpConfig(cwd, launch),
           {
             queuedInputs: deps.queuedInputs,
@@ -246,10 +261,14 @@ export function createZCodeProvider(deps: ZCodeProviderDependencies = {}): Provi
         return {
           ...connection,
           close() {
-            return (closing ??= connection.close().finally(pinned.dispose));
+            return (closing ??= connection.close().finally(() => {
+              forgetRelease();
+              pinned.dispose();
+            }));
           },
         };
       } catch (error) {
+        forgetRelease();
         pinned.dispose();
         throw error;
       }

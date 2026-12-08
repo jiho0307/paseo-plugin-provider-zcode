@@ -20,16 +20,18 @@ not be passed as it is.
   release for the Desktop version of that installation, the platform, and the endpoint is
   selected when it is valid and newer than the bundled file.
 - A selected cache release is copied to a temporary path per connection. The `app-server`, the
-  account overlay, and the catalog read that copy, which is removed with the connection.
+  account overlay, and the catalog read that copy, which is removed with the connection. The
+  catalog thus lists what the process runs, and a newer release shows on the next connection.
 - The launch names both the built-in and the personal config path. ZCode uses a given built-in
   path as it is only when both are explicit.
-- The catalog cache key is derived from `command`, `args`, the whole `env`, its selected path and
-  revision, and the keyring key. `catalogRefresh` is left undeclared, the default `background`.
+- The catalog cache key is derived from `command`, `args`, the whole `env`, the path and revision
+  of the release, and the keyring key. The release is the one an open connection of the launch
+  runs, which answers the catalog, and the selected one otherwise; a catalog of the old release
+  filed under the key of the new one would outlive the connection. `catalogRefresh` is left undeclared, the default `background`.
 
 ## Alternatives considered
 
-- Pinning the bundled file: when Desktop's cache holds a newer release, pinned bundled limits lag
-  behind Desktop.
+- Pinning the bundled file: its limits lag behind Desktop when the cache holds a newer release.
 - Passing the cache path itself: ZCode would lock and watch a file that belongs to Desktop.
 - `catalogRefresh: "on_demand"`: the catalog varies with the Coding Plan tier and with personal
   API keys, so a change of account would go unnoticed until a manual refresh.

@@ -62,7 +62,8 @@ ZCode Desktop is found without configuration when it is installed in a standard 
 | Linux    | `/opt/ZCode` (official .deb, .rpm, and pacman packages), `/usr/share/zcode`, `/usr/lib/zcode` (AUR `zcode-bin`)              |
 
 The search happens once, when the plugin loads. After installing ZCode, run
-`paseo plugin reload paseo-plugin-provider-zcode`.
+`paseo plugin reload paseo-plugin-provider-zcode`. A connection that is open keeps the release of
+ZCode it started with, so run the same command after an update of ZCode.
 
 ### Another installation
 

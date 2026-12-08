@@ -96,7 +96,6 @@ export async function createConnection(
   starter: ZCodeProcessStarter,
   capabilities: readonly string[],
   getCatalog: () => ProviderCatalog,
-  discoverCatalog: () => ProviderCatalog,
   loadMcpConfig: (cwd: string) => ZCodeMcpConfig,
   options: ConnectionOptions = {},
 ): Promise<ProviderConnection> {
@@ -662,7 +661,7 @@ export async function createConnection(
         emit({
           type: "catalog",
           requestId: input.requestId,
-          catalog: discoverCatalog(),
+          catalog: getCatalog(),
         });
         emit({
           type: "request.completed",
