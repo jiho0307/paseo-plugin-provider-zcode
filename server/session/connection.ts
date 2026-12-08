@@ -633,7 +633,9 @@ export async function createConnection(
     if (closed) {
       return;
     }
-    if ("sessionId" in input) {
+    // Paseo asks every minute whether a session can stop. The question is no activity, so it
+    // does not count the idle time of the session again, or no idle session would ever be ended.
+    if ("sessionId" in input && input.type !== "session.can_stop_runtime") {
       const session = sessions.get(input.sessionId);
       if (session) restartIdleTimer(session);
     }

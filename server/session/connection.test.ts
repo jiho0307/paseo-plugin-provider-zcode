@@ -615,7 +615,7 @@ describe("a session with nothing to do", () => {
     await connection.close();
   });
 
-  it("counts its idle time again from every frame and from every input Paseo sends", async () => {
+  it("counts its idle time again from every frame and from every message Paseo sends", async () => {
     const timers = createFakeTimers();
     const { first, connection, events } = await openSessionWithIdleTimer(timers);
     expect(timers.timers.map(({ ms }) => ms)).toEqual([IDLE_MS]);
@@ -632,6 +632,39 @@ describe("a session with nothing to do", () => {
     await connection.close();
     expect(timers.timers.every(({ cancelled }) => cancelled)).toBe(true);
     expect(lines(events)).not.toContain("session.closed paseo-1");
+  });
+
+  it("is not kept by the question Paseo asks every minute about whether it can stop", async () => {
+    const timers = createFakeTimers();
+    const { first, connection, events } = await openSessionWithIdleTimer(timers, {
+      capabilities: [...CAPABILITIES, "session.can_stop_runtime"],
+    });
+    first.emitNotification(userInput(2));
+
+    await connection.send({
+      type: "session.can_stop_runtime",
+      requestId: "can-stop-1",
+      sessionId: "paseo-1",
+    });
+    await flushMicrotasks();
+
+    expect(events).toContainEqual({
+      type: "session.can_stop_runtime",
+      requestId: "can-stop-1",
+      sessionId: "paseo-1",
+      canStop: true,
+    });
+    // Armed at the open and at the message alone: a question about the session is no activity.
+    expect(timers.timers.map(({ ms, cancelled }) => [ms, cancelled])).toEqual([
+      [IDLE_MS, true],
+      [IDLE_MS, false],
+    ]);
+
+    timers.timers.at(-1)?.callback();
+    await flushMicrotasks();
+
+    expect(lines(events)).toContain("session.closed paseo-1");
+    await connection.close();
   });
 
   it("is not ended when Paseo asked that its session not be persisted", async () => {

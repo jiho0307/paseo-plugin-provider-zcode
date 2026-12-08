@@ -15,10 +15,10 @@ is gone once reclaimed.
 
 ## Decision
 
-- A session is ended with `session.closed` without an error, and its subscription ends, once it
-  has received a user message, has nothing to do, and has seen neither a frame nor an input from
-  Paseo for fifteen minutes. Having nothing to do is what `session.can_stop_runtime` asks about,
-  and no turn running.
+- Fifteen minutes after a session with a user message and nothing to do, which is what
+  `session.can_stop_runtime` asks about, has seen its last frame or input from Paseo, it is ended
+  with `session.closed` without an error and its subscription ends. The question Paseo asks every
+  minute about stopping counts for none, or no idle session would ever be ended.
 - Paseo opens the session again from its persistence on the next message, as after a plugin reload
   ([Record 17](0017-start-a-new-zcode-process-for-a-connection-whose-process-ended.md)).
 - No session is ended where Paseo could not open it again: on a connection without
