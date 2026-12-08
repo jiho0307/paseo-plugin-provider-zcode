@@ -311,7 +311,7 @@ describe("session.subsession support", () => {
         sessionId: "z-child-1",
         parentSessionId: "paseo-parent",
         toolCallId: "tc-agent-1",
-        title: "Explore \u00B7 Ask before changes",
+        title: "Explore",
         description: "Inspect directory",
         capabilities: ["session.subsession"],
         restoration: "parent",
@@ -465,14 +465,13 @@ describe("session.subsession support", () => {
     );
     await flushAsync();
 
-    // A subagent runs in the mode of its parent: ZCode names `build` in the frame of a live one.
     expect(events.filter((event) => event.type === "session.opened")).toEqual([
       {
         type: "session.opened",
         sessionId: "z-child-1",
         parentSessionId: "paseo-parent",
         toolCallId: "tc-agent-1",
-        title: "Explore \u00B7 GLM-5.3-Flash \u00B7 Low \u00B7 Full access",
+        title: "Explore \u00B7 GLM-5.3-Flash \u00B7 Low",
         description: "Inspect directory",
         capabilities: ["session.subsession"],
         restoration: "parent",
@@ -643,7 +642,7 @@ describe("session.subsession support", () => {
         sessionId: "z-child-fast",
         parentSessionId: "paseo-parent",
         toolCallId: "tc-fast",
-        title: "Explore \u00B7 Ask before changes",
+        title: "Explore",
         description: "Quick check",
         capabilities: ["session.subsession"],
         restoration: "parent",
@@ -796,7 +795,7 @@ describe("session.subsession support", () => {
         sessionId: "z-child-1",
         parentSessionId: "paseo-parent",
         toolCallId: "tc-child-1",
-        title: "Explore \u00B7 Ask before changes",
+        title: "Explore",
         description: "Explore root",
         capabilities: ["session.subsession"],
         restoration: "parent",
@@ -817,7 +816,7 @@ describe("session.subsession support", () => {
         sessionId: "z-grandchild-1",
         parentSessionId: "z-child-1",
         toolCallId: "tc-grand-1",
-        title: "Search \u00B7 Ask before changes",
+        title: "Search",
         description: "Nested search",
         capabilities: ["session.subsession"],
         restoration: "parent",
@@ -1198,7 +1197,7 @@ describe("session.subsession support", () => {
         sessionId: "z-child-corrupt",
         parentSessionId: "paseo-parent",
         toolCallId: "tc-corrupt",
-        title: "Explore \u00B7 Ask before changes",
+        title: "Explore",
         description: "Corrupt child",
         capabilities: ["session.subsession"],
         restoration: "parent",
@@ -1270,10 +1269,8 @@ describe("the title of a subagent", () => {
 
   it("leaves out the model and the thinking level ZCode named none of", () => {
     // ZCode names both as empty strings until a subagent runs with one.
-    expect(subagentTitle(EXPLORE, { model: "", thought: "" }, "yolo", CATALOG)).toBe(
-      "Explore \u00B7 Full access",
-    );
-    expect(subagentTitle(EXPLORE, undefined, "yolo", CATALOG)).toBe("Explore \u00B7 Full access");
+    expect(subagentTitle(EXPLORE, { model: "", thought: "" }, CATALOG)).toBe("Explore");
+    expect(subagentTitle(EXPLORE, undefined, CATALOG)).toBe("Explore");
   });
 
   it("names as ZCode did what the catalogue has no label for", () => {
@@ -1282,11 +1279,8 @@ describe("the title of a subagent", () => {
       title: "Reviewer",
       status: "running",
     };
-    expect(
-      subagentTitle(reviewer, { model: "glm-x", thought: "ultra" }, "yolo", {
-        models: [],
-        modes: [],
-      }),
-    ).toBe("Reviewer \u00B7 glm-x \u00B7 ultra \u00B7 yolo");
+    expect(subagentTitle(reviewer, { model: "glm-x", thought: "ultra" }, CATALOG)).toBe(
+      "Reviewer \u00B7 glm-x \u00B7 ultra",
+    );
   });
 });

@@ -45,17 +45,16 @@ function labelOf(id: string, options: ReadonlyArray<{ id: string; label: string 
 }
 
 /**
- * The title of a subagent, which Paseo shows under its description: its type, then what it runs
- * with.
+ * The title of a subagent, which Paseo shows under its description: its type, then the model and
+ * the thinking level it runs with, as ZCode names both in the first frame of the subagent.
  *
- * ZCode names the model and the thinking level of a subagent in the first frame of it. It names
- * `build` as the mode of every subagent until the subagent changes it, so the mode is the one of
- * the parent, which is the mode of a subagent whose profile declares none.
+ * The permission mode is left out. ZCode names `build` as the mode of every subagent until the
+ * subagent changes it, and the profile of a subagent can set a mode of its own, so neither what
+ * the subagent reports nor the mode of its parent says which one it runs in.
  */
 export function subagentTitle(
   descriptor: V4SubagentDescriptor,
   runConfig: SubagentRunConfig | undefined,
-  parentMode: string,
   catalog: ProviderCatalog,
 ): string {
   const model = named(runConfig?.model);
@@ -64,7 +63,6 @@ export function subagentTitle(
     descriptor.title,
     model ? labelOf(model, catalog.models) : undefined,
     thought ? labelOf(thought, resolveThinkingOptionsForModel(catalog, model)) : undefined,
-    labelOf(parentMode, catalog.modes),
   ].flatMap((part) => (part ? [part] : []));
   // Escaped on purpose: the agent tools that edit this workspace turn a middle dot into ASCII.
   return parts.join(" \u00B7 ");
@@ -217,7 +215,7 @@ async function openSubsession(
       sessionId: childId,
       parentSessionId: parent.paseoSessionId,
       ...(descriptor.toolCallId ? { toolCallId: descriptor.toolCallId } : {}),
-      title: subagentTitle(descriptor, subscribed.snapshot.config, parent.mode, context.catalog()),
+      title: subagentTitle(descriptor, subscribed.snapshot.config, context.catalog()),
       ...(descriptor.description ? { description: descriptor.description } : {}),
       capabilities: ["session.subsession"],
       restoration: "parent",
