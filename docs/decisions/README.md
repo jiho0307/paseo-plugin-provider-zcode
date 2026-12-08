@@ -29,6 +29,7 @@ record is an event, not a step: most commits need none.
 - [17. Start a new ZCode process for a connection whose process ended](0017-start-a-new-zcode-process-for-a-connection-whose-process-ended.md)
 - [18. End an idle session for Paseo to open again](0018-end-an-idle-session-for-paseo-to-open-again.md)
 - [19. Stand in for ZCode Desktop in the token exchange, and create no API key](0019-stand-in-for-zcode-desktop-in-the-token-exchange-and-create-no-api-key.md)
+- [20. Tell an official MCP server of the account on the strength of its destination](0020-tell-an-official-mcp-server-of-the-account-on-the-strength-of-its-destination.md)
 
 ## Writing a record
 

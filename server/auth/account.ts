@@ -45,6 +45,21 @@ function resolveActiveAccountId(store: Record<string, string>): string | null {
   return null;
 }
 
+// The providers a login to ZCode is made through.
+const LOGIN_PROVIDERS: ReadonlySet<string> = new Set(["zai", "bigmodel", "zai_cn"]);
+
+/**
+ * The token of the ZCode session an account is logged into, which tells an official MCP server of
+ * ZCode who asks, or null when the login is not whole.
+ */
+export function zcodeSessionToken(store: Record<string, string>): string | null {
+  if (!LOGIN_PROVIDERS.has(store["oauth:active_provider"]?.trim() ?? "")) {
+    return null;
+  }
+  const token = store.zcodejwttoken?.trim();
+  return token && resolveActiveAccountId(store) ? token : null;
+}
+
 export function extractCodingPlanLoginToken(
   store: Record<string, string>,
   family: CodingPlanFamily,
