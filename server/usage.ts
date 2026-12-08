@@ -1,5 +1,6 @@
 import { homedir } from "node:os";
 import { resolve } from "node:path";
+import { isDeepStrictEqual } from "node:util";
 import {
   hashAccountKey,
   unavailable,
@@ -17,7 +18,7 @@ import {
   type CredentialStoreDependencies,
 } from "./auth/credential-store";
 import { createDefaultFetchJson, createProjectTokenResolver } from "./auth/project-token";
-import { installationFromEntry, installationForLaunch, type ZCodeInstallation } from "./install";
+import { installationForLaunch, type ZCodeInstallation } from "./install";
 import {
   findPersonalCodingPlanApiKey,
   readPersonalProviderConfigFile,
@@ -155,14 +156,36 @@ export function pickZaiUsageSource(
   return logins.personal?.providerId === modelProviderId ? "personal" : null;
 }
 
+type LaunchEnv = Readonly<Record<string, string | undefined>>;
+
+/** A report was asked for an account that no discovery of this process found. */
+export class UnknownUsageAccountError extends Error {
+  constructor(input: { baseDir: string; entry: string }) {
+    super(
+      `No discovery of this process found the Z.ai account of ${input.baseDir}, run from ${input.entry || "no entry"}`,
+    );
+    this.name = "UnknownUsageAccountError";
+  }
+}
+
 export interface ZaiUsageSourceDependencies {
   /** The readers of the OS keyring, which the logins of a data directory are read with. */
   createCredentialStoreDependencies?(
-    env: Readonly<Record<string, string | undefined>>,
+    env: LaunchEnv,
     installation: ZCodeInstallation | undefined,
   ): CredentialStoreDependencies;
   /** Reads the personal provider configuration of a data directory. */
   readPersonalProviderConfigFile?(filePath: string): unknown;
+  /** Sends a request to the ZCode account, which mints the token a report is asked with. */
+  fetchJson?(url: string, init: RequestInit): Promise<unknown>;
+  /** Asks Z.ai for the quota, which a report is made of. */
+  fetch?(url: string, init: RequestInit): Promise<Response>;
+}
+
+/** How the logins of a data directory are read, made with the environment of a launch. */
+interface LoginReader {
+  readonly env: LaunchEnv;
+  readonly storeDeps: CredentialStoreDependencies;
 }
 
 /**
@@ -176,28 +199,42 @@ export function createZaiUsageSource(
   const createDependencies =
     deps.createCredentialStoreDependencies ?? createDefaultCredentialStoreDependencies;
   const readPersonalConfig = deps.readPersonalProviderConfigFile ?? readPersonalProviderConfigFile;
+  const fetchJson = deps.fetchJson ?? createDefaultFetchJson();
+  const quotaRequest = deps.fetch ?? fetch;
   // One reader per data directory and entry, so that a keychain request which is refused is not
   // repeated by every poll of the usage, while a report that names another entry is read through
-  // the installation of that entry.
-  const readers = new Map<string, CredentialStoreDependencies>();
+  // the installation of that entry. Paseo asks for the report of an account only after the
+  // discovery that found it, so the reader keeps the environment of the launch that found it,
+  // which names the secret the store of the directory is sealed with. The input Paseo stores for
+  // the account cannot carry that secret.
+  const readers = new Map<string, LoginReader>();
+
+  function readerKey(baseDir: string, entry: string): string {
+    return JSON.stringify([baseDir, entry]);
+  }
+
+  /** The reader of the data directory of a launch, made again when that environment changed. */
+  function readerFor(
+    baseDir: string,
+    env: LaunchEnv,
+    installation: ZCodeInstallation | undefined,
+  ): LoginReader {
+    const key = readerKey(baseDir, installation?.entry ?? "");
+    const known = readers.get(key);
+    if (known && isDeepStrictEqual(known.env, env)) {
+      return known;
+    }
+    const reader = { env, storeDeps: createDependencies(env, installation) };
+    readers.set(key, reader);
+    return reader;
+  }
 
   /** The logins a usage report can be read with, from the data directory they live in. */
-  async function zaiLogins(
-    baseDir: string,
-    personalConfigFile: string,
-    installation: ZCodeInstallation | undefined,
-  ) {
-    const env = { ZCODE_DATA_BASE_DIR: baseDir };
-    const credentialsPath = defaultCredentialsFilePath(env);
-    const reader = JSON.stringify([baseDir, installation?.entry]);
-    const known = readers.get(reader);
-    const storeDeps = known ?? createDependencies(env, installation);
-    if (known === undefined) {
-      readers.set(reader, storeDeps);
-    }
+  async function zaiLogins(baseDir: string, personalConfigFile: string, reader: LoginReader) {
+    const credentialsPath = defaultCredentialsFilePath({ ZCODE_DATA_BASE_DIR: baseDir });
 
     function readStore(): Promise<Record<string, string>> {
-      return readCredentialStore(credentialsPath, storeDeps);
+      return readCredentialStore(credentialsPath, reader.storeDeps);
     }
 
     return {
@@ -206,11 +243,6 @@ export function createZaiUsageSource(
       accountAuth: resolveAccountProviderAuth(ZAI_ACCOUNT_PROVIDER_ID, await readStore()),
       personal: findPersonalCodingPlanApiKey(readPersonalConfig(personalConfigFile), "zai-api"),
     };
-  }
-
-  /** The installation that the entry of an account names, or none where the launch named no entry. */
-  function installationOfEntry(entry: string): ZCodeInstallation | undefined {
-    return entry === "" ? undefined : installationFromEntry(entry, process.platform);
   }
 
   return {
@@ -231,7 +263,11 @@ export function createZaiUsageSource(
       });
       // Reading the logins first loads the key that the catalog of the models is read with below.
       const installation = installationForLaunch(scope.launch);
-      const logins = await zaiLogins(baseDir, personalConfigFile, installation);
+      const logins = await zaiLogins(
+        baseDir,
+        personalConfigFile,
+        readerFor(baseDir, env, installation),
+      );
       let modelProviderId: string | undefined;
       if (scope.kind === "session" && scope.model && scope.launch) {
         const model = defaultResolveCatalog(scope.launch).models.find(
@@ -262,8 +298,12 @@ export function createZaiUsageSource(
         });
       }
       const { baseDir, personalConfigFile, source, entry } = stored.data;
+      const reader = readers.get(readerKey(baseDir, entry));
+      if (!reader) {
+        throw new UnknownUsageAccountError({ baseDir, entry });
+      }
       try {
-        const logins = await zaiLogins(baseDir, personalConfigFile, installationOfEntry(entry));
+        const logins = await zaiLogins(baseDir, personalConfigFile, reader);
         const auth: AccountProviderAuth | null =
           source === "account"
             ? logins.accountAuth
@@ -277,10 +317,10 @@ export function createZaiUsageSource(
             : (
                 await createProjectTokenResolver({
                   readStore: logins.readStore,
-                  fetchJson: createDefaultFetchJson(),
+                  fetchJson,
                 }).resolve("zai")
               ).token;
-        const response = await fetch("https://api.z.ai/api/monitor/usage/quota/limit", {
+        const response = await quotaRequest("https://api.z.ai/api/monitor/usage/quota/limit", {
           headers: { Authorization: apiKey, Accept: "application/json" },
           redirect: "error",
           signal: AbortSignal.timeout(8_000),
