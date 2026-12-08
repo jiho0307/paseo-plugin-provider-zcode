@@ -1,4 +1,8 @@
-import type { ProviderEvent, ProviderSessionConfig } from "@getpaseo/plugin/server/provider";
+import type {
+  ProviderCatalog,
+  ProviderEvent,
+  ProviderSessionConfig,
+} from "@getpaseo/plugin/server/provider";
 import { describe, expect, it } from "vitest";
 import { z } from "zod";
 import { DEFAULT_ZCODE_MODES } from "../catalog";
@@ -6,6 +10,8 @@ import { createZCodeProvider } from "../provider";
 import { desktopLaunch, keepBuiltinConfigInPlace } from "../provider-fixtures";
 import type { ZCodeNotification, ZCodeServerRequest } from "../transport/protocol";
 import type { ZCodeTransport } from "../transport/stdio";
+import type { V4SubagentDescriptor } from "../v4/subagents";
+import { subagentTitle } from "./subsessions";
 
 const DEFAULT_SESSION_CONFIG: ProviderSessionConfig = {
   cwd: "/tmp/workspace",
@@ -363,6 +369,118 @@ describe("session.subsession support", () => {
         topic: "conversation/zcode-parent",
         subscriptionId: "sub-parent",
       }),
+    ]);
+
+    await connection.close();
+  });
+
+  it("names what a subagent runs with in its title, next to its type", async () => {
+    // Paseo shows the title of a provider subagent as the second line of the row of the subagent.
+    const fake = createSubsessionFakeTransport({
+      "conversation/zcode-parent": {
+        subscriptionId: "sub-parent",
+        initialSnapshot: {
+          protocolVersion: 1,
+          sessionId: "zcode-parent",
+          logEpoch: "epoch-1",
+          seq: 1,
+          revision: 1,
+          control: { phase: "draft" },
+          rows: { firstRowId: null, window: [] },
+        },
+      },
+      "conversation/z-child-1": {
+        subscriptionId: "sub-child-1",
+        initialSnapshot: {
+          protocolVersion: 1,
+          sessionId: "z-child-1",
+          logEpoch: "epoch-1",
+          seq: 1,
+          revision: 1,
+          control: { phase: "running" },
+          // The first frame of a subagent names the model and the thinking level it runs with.
+          config: { mode: "build", model: "GLM-5.3-Flash", thought: "low" },
+          rows: { firstRowId: null, window: [] },
+        },
+      },
+    });
+    const provider = createZCodeProvider({
+      createTransport: () => fake.transport,
+      prepareTransport: async () => {},
+      pinBuiltinConfig: keepBuiltinConfigInPlace,
+      resolveCatalog: () => ({
+        models: [
+          {
+            id: "GLM-5.3-Flash",
+            label: "GLM-5.3-Flash",
+            thinkingOptions: [{ id: "low", label: "Low" }],
+          },
+        ],
+        modes: DEFAULT_ZCODE_MODES,
+      }),
+    });
+    const connection = await provider.connect({
+      versions: [1],
+      capabilities: ["prompt.message", "session.persistence", "session.subsession"],
+      launch: desktopLaunch(),
+    });
+    const events: ProviderEvent[] = [];
+    connection.onEvent((event) => events.push(event));
+
+    await connection.send({
+      type: "session.open",
+      requestId: "open-1",
+      sessionId: "paseo-parent",
+      config: { ...DEFAULT_SESSION_CONFIG, mode: "yolo" },
+      history: "replay",
+    });
+    await flushAsync();
+    events.length = 0;
+
+    fake.emitNotification(
+      completeFrame("conversation/zcode-parent", "sub-parent", "online", 1, 2, {
+        kind: "deltas",
+        deltas: [
+          {
+            op: "row.appended",
+            row: {
+              rowId: 1,
+              kind: "toolCall",
+              toolCallId: "tc-agent-1",
+              toolName: "Agent",
+              status: "running",
+              input: { subagent_type: "Explore", description: "Inspect directory" },
+            },
+          },
+          {
+            op: "row.appended",
+            row: {
+              rowId: 2,
+              kind: "subagent",
+              parentToolCallId: "tc-agent-1",
+              subagentType: "Explore",
+              status: "running",
+              summaryText: "Inspect directory",
+              childSessionId: "z-child-1",
+            },
+          },
+        ],
+      }),
+    );
+    await flushAsync();
+
+    expect(events.filter((event) => event.type === "session.opened")).toEqual([
+      {
+        type: "session.opened",
+        sessionId: "z-child-1",
+        parentSessionId: "paseo-parent",
+        toolCallId: "tc-agent-1",
+        title: "Explore \u00B7 GLM-5.3-Flash \u00B7 Low",
+        description: "Inspect directory",
+        capabilities: ["session.subsession"],
+        restoration: "parent",
+        cwd: "/tmp/workspace",
+      },
     ]);
 
     await connection.close();
@@ -1344,5 +1462,40 @@ describe("session.subsession support", () => {
     expect(childUnsubscribes()).toBe(1);
 
     await connection.close();
+  });
+});
+
+describe("the title of a subagent", () => {
+  const CATALOG: ProviderCatalog = {
+    models: [
+      {
+        id: "GLM-5.3-Flash",
+        label: "GLM-5.3-Flash",
+        thinkingOptions: [{ id: "low", label: "Low" }],
+      },
+    ],
+    modes: DEFAULT_ZCODE_MODES,
+  };
+  const EXPLORE: V4SubagentDescriptor = {
+    childSessionId: "z-child-1",
+    title: "Explore",
+    status: "running",
+  };
+
+  it("leaves out the model and the thinking level ZCode named none of", () => {
+    // ZCode names both as empty strings until a subagent runs with one.
+    expect(subagentTitle(EXPLORE, { model: "", thought: "" }, CATALOG)).toBe("Explore");
+    expect(subagentTitle(EXPLORE, undefined, CATALOG)).toBe("Explore");
+  });
+
+  it("names as ZCode did what the catalogue has no label for", () => {
+    const reviewer: V4SubagentDescriptor = {
+      childSessionId: "z-child-2",
+      title: "Reviewer",
+      status: "running",
+    };
+    expect(subagentTitle(reviewer, { model: "glm-x", thought: "ultra" }, CATALOG)).toBe(
+      "Reviewer \u00B7 glm-x \u00B7 ultra",
+    );
   });
 });

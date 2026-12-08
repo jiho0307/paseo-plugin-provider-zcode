@@ -139,6 +139,7 @@ export async function createConnection(
     openingSubsessions,
     isClosed: () => closed,
     emit,
+    catalog: getCatalog,
   };
 
   const frameRecovery: FrameRecoveryContext = {

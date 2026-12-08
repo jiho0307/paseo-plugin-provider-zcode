@@ -26,6 +26,10 @@ export const sessionConfigSchema = z.object({
   mode: z.string(),
   planEnabled: z.boolean().optional(),
   planTransition: z.object({ toolCallId: z.string() }).optional(),
+  // ZCode names the model a session runs with in the first frame of it, and empty strings until
+  // one is chosen.
+  model: z.string().optional(),
+  thought: z.string().optional(),
 });
 
 export const pendingInteractionSchema = z.object({

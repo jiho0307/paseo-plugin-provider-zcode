@@ -1,4 +1,4 @@
-import type { ProviderEvent } from "@getpaseo/plugin/server/provider";
+import type { ProviderCatalog, ProviderEvent } from "@getpaseo/plugin/server/provider";
 import type { ZCodeTransport } from "../transport/stdio";
 import type { V4SessionPhase } from "../v4/conversation-frame";
 import { historySnapshotFrameSchema, readOlderHistory } from "../v4/history";
@@ -9,6 +9,7 @@ import {
   type V4SubagentStatus,
 } from "../v4/subagents";
 import { subscribeToSnapshot, unsubscribeV4 } from "../v4/subscription";
+import { resolveThinkingOptionsForModel } from "./configuration";
 import { createFrameRecovery } from "./recovery";
 import { findRootSessionId, type ActiveSession, type SessionFrame } from "./state";
 
@@ -22,10 +23,50 @@ export interface SubsessionContext {
   openingSubsessions: Set<string>;
   isClosed: () => boolean;
   emit: (event: ProviderEvent) => void;
+  catalog: () => ProviderCatalog;
 }
 
 export function isSubsessionEvent(event: ProviderEvent): boolean {
   return event.type === "timeline.item" || event.type === "session.turn";
+}
+
+/** What ZCode named in the first frame of a subagent, of what the subagent runs with. */
+interface SubagentRunConfig {
+  model?: string;
+  thought?: string;
+}
+
+function named(value: string | undefined): string | undefined {
+  const trimmed = value?.trim();
+  return trimmed ? trimmed : undefined;
+}
+
+function labelOf(id: string, options: ReadonlyArray<{ id: string; label: string }>): string {
+  return options.find((option) => option.id === id)?.label ?? id;
+}
+
+/**
+ * The title of a subagent, which Paseo shows under its description: its type, then the model and
+ * the thinking level it runs with, as ZCode names both in the first frame of the subagent.
+ *
+ * The permission mode is left out. ZCode names `build` as the mode of every subagent until the
+ * subagent changes it, and the profile of a subagent can set a mode of its own, so neither what
+ * the subagent reports nor the mode of its parent says which one it runs in.
+ */
+export function subagentTitle(
+  descriptor: V4SubagentDescriptor,
+  runConfig: SubagentRunConfig | undefined,
+  catalog: ProviderCatalog,
+): string {
+  const model = named(runConfig?.model);
+  const thought = named(runConfig?.thought);
+  const parts = [
+    descriptor.title,
+    model ? labelOf(model, catalog.models) : undefined,
+    thought ? labelOf(thought, resolveThinkingOptionsForModel(catalog, model)) : undefined,
+  ].flatMap((part) => (part ? [part] : []));
+  // Escaped on purpose: the agent tools that edit this workspace turn a middle dot into ASCII.
+  return parts.join(" \u00B7 ");
 }
 
 export function mergeSubagentDescriptors(
@@ -170,12 +211,13 @@ async function openSubsession(
     context.sessionsByTopic.set(topic, childSession);
     parent.childSessionIds.add(childId);
 
+    const title = subagentTitle(descriptor, subscribed.snapshot.config, context.catalog());
     context.emit({
       type: "session.opened",
       sessionId: childId,
       parentSessionId: parent.paseoSessionId,
       ...(descriptor.toolCallId ? { toolCallId: descriptor.toolCallId } : {}),
-      ...(descriptor.title ? { title: descriptor.title } : {}),
+      ...(title ? { title } : {}),
       ...(descriptor.description ? { description: descriptor.description } : {}),
       capabilities: ["session.subsession"],
       restoration: "parent",

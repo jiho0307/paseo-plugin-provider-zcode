@@ -4,9 +4,10 @@ Applies to Paseo 0.20.0 and the Paseo plugin SDK 0.20.0.
 
 ZCode owns the subagents it creates. The plugin exposes their conversations
 in Paseo through `session.subsession`, so users can open a child session and
-read its timeline. The plugin supplies the subagent type and any distinct task
-description. A card may show only the type, such as `general-purpose`, when
-there is no separate description.
+read its timeline. The subagent track row shows the type, model, and thinking level via
+the subsession title when a task description is present, while the inline card
+shows the subagent type and any distinct task description (or only the type,
+such as `general-purpose`, when there is no separate description).
 
 The provider plugin API has no way to supply model, reasoning mode, permission
 mode, or token usage for the built-in subagent card. It also has no way to add

@@ -1,6 +1,7 @@
 import { z } from "zod";
 import type { ProviderTimelineItem } from "@getpaseo/plugin/server/provider";
 import type { ZCodeTransport } from "../transport/stdio";
+import { sessionConfigSchema } from "./conversation-frame";
 import { conversationRowSchema, type V4Row, type V4ToolCallRow } from "./rows";
 import {
   descriptorFromSubagentRow,
@@ -24,6 +25,9 @@ export const historySnapshotFrameSchema = z
       snapshot: z.object({
         logEpoch: z.string(),
         revision: z.number(),
+        // Read where the first frame of a session is read, because a subagent is told of Paseo
+        // before any other frame of it is applied.
+        config: sessionConfigSchema.optional(),
         rows: z.object({
           firstRowId: z.number().nullish(),
           window: z.array(z.object({ rowId: z.number() })),
