@@ -54,7 +54,7 @@ ZCode가 프로바이더 목록에 보이지 않으면 `paseo plugin ls`로 대�
 | Windows | `%LOCALAPPDATA%\Programs\ZCode`, `%ProgramFiles%\ZCode`, 그다음은 설치 프로그램이 레지스트리에 적은 설치 디렉터리 |
 | Linux   | `/opt/ZCode`(공식 .deb, .rpm, pacman 패키지), `/usr/share/zcode`, `/usr/lib/zcode`(AUR `zcode-bin`)               |
 
-찾는 시점은 플러그인이 로드될 때 한 번입니다. ZCode를 나중에 설치했다면 `paseo plugin reload paseo-plugin-provider-zcode`를 실행하세요.
+찾는 시점은 플러그인이 로드될 때 한 번입니다. ZCode를 나중에 설치했다면 `paseo plugin reload paseo-plugin-provider-zcode`를 실행하세요. 열려 있는 연결은 시작할 때의 ZCode 릴리스로 계속 도니, ZCode를 업데이트한 뒤에도 같은 명령을 실행하세요.
 
 ### 다른 설치본 사용하기
 

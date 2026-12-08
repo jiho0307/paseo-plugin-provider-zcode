@@ -353,35 +353,37 @@ describe("ZCode provider launch", () => {
     expect(await provider.getCatalogCacheKey?.({ scope: "global", launch })).toBe(keyRotated);
   });
 
-  it("uses the current revision for discovery on a connection with an older runtime", async () => {
+  it("answers a catalog request from the configuration the process of the connection runs", async () => {
     const { transport } = createFakeZCodeTransport();
     const launch = { command: "/fixture/zcode", args: [], env: {} };
-    const oldPath = "/fixture/bundled.json";
-    const newPath = "/fixture/cache.json";
-    let selection = { path: oldPath, revision: 47 };
+    const startedPath = "/fixture/bundled.json";
+    const newerPath = "/fixture/cache.json";
+    let selection = { path: startedPath, revision: 47 };
+    const catalogPaths: (string | undefined)[] = [];
     const provider = createZCodeProvider({
       selectBuiltinConfig: () => selection,
       osKeyFingerprint: () => null,
       createTransport(runtimeLaunch) {
-        expect(runtimeLaunch.env.ZCODE_BUILTIN_PROVIDER_CONFIG_FILE).toBe(oldPath);
+        expect(runtimeLaunch.env.ZCODE_BUILTIN_PROVIDER_CONFIG_FILE).toBe(startedPath);
         return transport;
       },
       async prepareTransport(_transport, runtimeLaunch) {
-        expect(runtimeLaunch.env.ZCODE_BUILTIN_PROVIDER_CONFIG_FILE).toBe(oldPath);
+        expect(runtimeLaunch.env.ZCODE_BUILTIN_PROVIDER_CONFIG_FILE).toBe(startedPath);
       },
       pinBuiltinConfig: keepBuiltinConfigInPlace,
       resolveCatalog(catalogLaunch) {
-        expect(catalogLaunch.env.ZCODE_BUILTIN_PROVIDER_CONFIG_FILE).toBe(newPath);
+        catalogPaths.push(catalogLaunch.env.ZCODE_BUILTIN_PROVIDER_CONFIG_FILE);
         return { models: [], modes: [] };
       },
     });
     const oldKey = await provider.getCatalogCacheKey?.({ scope: "global", launch });
     const connection = await provider.connect({ versions: [1], capabilities: [], launch });
     try {
-      selection = { path: oldPath, revision: 50 };
+      // The cache of Desktop holds a newer release while the connection is open.
+      selection = { path: startedPath, revision: 50 };
       const newRevisionKey = await provider.getCatalogCacheKey?.({ scope: "global", launch });
       expect(newRevisionKey).not.toBe(oldKey);
-      selection = { path: newPath, revision: 50 };
+      selection = { path: newerPath, revision: 50 };
       expect(await provider.getCatalogCacheKey?.({ scope: "global", launch })).not.toBe(
         newRevisionKey,
       );
@@ -393,6 +395,8 @@ describe("ZCode provider launch", () => {
         { type: "catalog", requestId: "refreshed", catalog: { models: [], modes: [] } },
         { type: "request.completed", requestId: "refreshed" },
       ]);
+      // The process still runs the release it started with, so the list describes that one.
+      expect(catalogPaths).toEqual([startedPath]);
     } finally {
       await connection.close();
     }

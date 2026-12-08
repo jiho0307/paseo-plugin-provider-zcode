@@ -232,8 +232,9 @@ export function createZCodeProvider(deps: ZCodeProviderDependencies = {}): Provi
             prepare: (transport) => prepareTransport(transport, pinned.launch),
           },
           capabilities,
+          // The list describes what the process of this connection runs, so a release that the
+          // cache of Desktop gains meanwhile shows on the next connection.
           () => resolveCatalog(pinned.launch),
-          () => resolveCatalog(withBuiltinProviderConfigEnv(launch, selectBuiltinConfig(launch))),
           (cwd) => loadMcpConfig(cwd, launch),
           {
             queuedInputs: deps.queuedInputs,
