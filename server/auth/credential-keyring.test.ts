@@ -280,6 +280,48 @@ describe("createDefaultCredentialStoreDependencies", () => {
     expect(fake.asked.loaded).toEqual([]);
   });
 
+  it("waits for a load with one budget from when the load began, whoever waits on it", async () => {
+    const read = deferred<string | null>();
+    const fake = fakeSources({ read: () => read.promise });
+    const memory = freshMemory();
+    const forCatalogueKey = createDefaultCredentialStoreDependencies(
+      {},
+      installation,
+      fake.sources,
+      memory,
+    );
+    const forPreparation = createDefaultCredentialStoreDependencies(
+      {},
+      installation,
+      fake.sources,
+      memory,
+    );
+
+    // The catalogue key of Paseo waits first, and the preparation of a connection joins the load.
+    const waits = [forCatalogueKey.waitForOsKey(filePath, 1_000)];
+    fake.advance(600);
+    waits.push(forPreparation.waitForOsKey(filePath, 1_000));
+    fake.advance(399);
+    const beforeTheBudget = await Promise.race([Promise.all(waits), "still waiting"]);
+    expect(beforeTheBudget).toBe("still waiting");
+    fake.advance(1);
+    await expect(Promise.all(waits)).resolves.toEqual([undefined, undefined]);
+
+    // The keyring answers after the budget was spent, which the next wait finds on hand.
+    read.settle(key.toString("base64url"));
+    await expect(forPreparation.waitForOsKey(filePath, 1_000)).resolves.toEqual(key);
+    expect(fake.asked.constructed).toHaveLength(1);
+  });
+
+  it("answers a wait at once with what an earlier load settled on", async () => {
+    const fake = fakeSources({ readError: new Error("The keyring is locked") });
+    const deps = dependencies(fake);
+    await expect(deps.loadOsKey(filePath)).resolves.toBeNull();
+
+    await expect(deps.waitForOsKey(filePath, 1_000)).resolves.toBeNull();
+    expect(fake.asked.constructed).toHaveLength(1);
+  });
+
   it("reads the key again once ZCode reset the directory since the key was read", async () => {
     const rotated = randomBytes(32);
     let generation = "";

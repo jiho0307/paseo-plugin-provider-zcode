@@ -13,6 +13,7 @@ import {
   readMacKeychain,
   type KeyringSources,
 } from "./auth/credential-keyring";
+import { fakeClock } from "./auth/credential-fixtures";
 import { readCredentialStore } from "./auth/credential-store";
 import { resolveBuiltinConfig } from "./builtin-config";
 import {
@@ -92,6 +93,7 @@ function bindingSources(warnings: string[]) {
     // No private file sits in a directory whose key this check keeps in the keyring.
     readSecretFile: () => null,
     readKeychain: () => Promise.resolve(null),
+    ...fakeClock().timer,
     warn: (message) => warnings.push(message),
   };
   return { sources, loaded };
@@ -432,6 +434,7 @@ describe("an installed ZCode Desktop", () => {
             recoveryGeneration: () => "",
             readSecretFile: () => null,
             readKeychain: readMacKeychain,
+            ...fakeClock().timer,
             warn: (message) => warnings.push(message),
           };
 

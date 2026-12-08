@@ -18,10 +18,10 @@ model catalog and for the cipher of
   generation), or no key until the file or that generation changes. A reload finding no key
   forgets the key, and a generation changing during a read gives every waiter a new read.
 - A refused keyring is not asked again on that connection; the next connection asks again.
-- `defaultResolveCatalog` never waits on the keyring; it uses the remembered key loaded when
-  preparing a transport, and the catalog cache key names the key on hand by fingerprint.
-  Transport preparation waits up to 15 seconds for account setup so a keychain prompt can outlive
-  startup. A late key still supplies account configuration to the connected process.
+- `defaultResolveCatalog` never waits on the keyring; it uses the remembered key. Before the first
+  connection of a launch, the catalog cache key waits on the load of the key, for 15 seconds from
+  when the load began, and that connection takes the load over; a later key names the one on hand.
+  Preparation waits on the same load. A late key still supplies the account configuration.
 - A value naming another key triggers one reload per file state and recovery generation (ZCode
   Desktop makes a new key on store reset), and reloads of every connection share one read.
   Sealing reloads the same way so values are never sealed with a discarded key.

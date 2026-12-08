@@ -76,8 +76,11 @@ export interface ZCodeProviderDependencies {
   createTransport?(launch: ProviderLaunch): ZCodeTransport;
   prepareTransport?(transport: ZCodeTransport, launch: ProviderLaunch): Promise<void>;
   resolveCatalog?(launch: ProviderLaunch): ProviderCatalog;
-  /** Fingerprint of the OS keyring key on hand for the credentials of a launch, or null when none is. */
-  osKeyFingerprint?(launch: ProviderLaunch): string | null;
+  /**
+   * The fingerprint of the OS keyring key for the credentials of a launch, or null when the keyring
+   * holds none or did not answer within its budget. It may wait for the keyring.
+   */
+  osKeyFingerprint?(launch: ProviderLaunch): Promise<string | null>;
   loadMcpConfig?(cwd: string, launch: ProviderLaunch): ZCodeMcpConfig;
   queuedInputs?: QueuedInputsFactory;
   backgroundWork?: ReturnType<typeof createBackgroundWork>;
@@ -141,8 +144,11 @@ export function createZCodeProvider(deps: ZCodeProviderDependencies = {}): Provi
       if (!launch) return undefined;
       const env = Object.entries(launch.env).sort(([a], [b]) => a.localeCompare(b));
       const { path, revision } = selectBuiltinConfig(launch);
-      // A catalogue is read without waiting for the OS keyring, and lists no account model before
-      // the key is on hand, so a catalogue must not be reused across a missing or rotated key.
+      // A catalogue lists no account model without a key, or with another one, so a catalogue must
+      // not be reused across a missing or rotated key. The key waits for the load of the key that
+      // the preparation of a connection waits on, so that Paseo files a catalogue under the key it
+      // is read with.
+      const osKey = await osKeyFingerprint(launch);
       return createHash("sha256")
         .update(
           JSON.stringify([
@@ -152,7 +158,7 @@ export function createZCodeProvider(deps: ZCodeProviderDependencies = {}): Provi
             env,
             path,
             revision,
-            osKeyFingerprint(launch),
+            osKey,
           ]),
         )
         .digest("hex");

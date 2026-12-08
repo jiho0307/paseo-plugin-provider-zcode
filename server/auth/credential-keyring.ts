@@ -45,7 +45,11 @@ type RememberedKey =
       readonly fileState: string | undefined;
       readonly generation: string | undefined;
     }
-  | { readonly kind: "loading"; readonly promise: Promise<Buffer | null> };
+  | {
+      readonly kind: "loading";
+      readonly startedAt: number;
+      readonly promise: Promise<Buffer | null>;
+    };
 
 /** What the process heard from the OS keyring, by absolute credentials file. */
 export interface OsKeyMemory {
@@ -102,6 +106,10 @@ export interface KeyringSources {
   readSecretFile(filePath: string): PrivateSecretFile | null;
   /** Reads a generic password from the macOS keychain, or null when it holds none. */
   readKeychain(service: string, account: string): Promise<string | null>;
+  /** The time in milliseconds. */
+  now(): number;
+  /** Runs `callback` once after `ms`. The returned function keeps it from running. */
+  setTimer(callback: () => void, ms: number): () => void;
   warn(message: string): void;
 }
 
@@ -274,6 +282,11 @@ const localKeyringSources: KeyringSources = {
   recoveryGeneration: localRecoveryGeneration,
   readSecretFile: localSecretFile,
   readKeychain: readMacKeychain,
+  now: () => Date.now(),
+  setTimer(callback, ms) {
+    const timer = setTimeout(callback, ms);
+    return () => clearTimeout(timer);
+  },
   warn: (message) => console.warn(`[zcode] ${message}`),
 };
 
@@ -388,7 +401,7 @@ export function createDefaultCredentialStoreDependencies(
         throw error;
       },
     );
-    memory.keys.set(id, { kind: "loading", promise: asked });
+    memory.keys.set(id, { kind: "loading", startedAt: sources.now(), promise: asked });
     return asked;
   }
 
@@ -470,6 +483,27 @@ export function createDefaultCredentialStoreDependencies(
     return promise;
   }
 
+  // The budget belongs to the load, not to the one waiting on it: the catalogue key of Paseo and
+  // the preparation of a connection wait on the same load, and a prompt to a person costs them
+  // the time once.
+  function waitForOsKey(filePath: string, budgetMs: number): Promise<Buffer | null | undefined> {
+    const id = path.resolve(filePath);
+    const remembered = memory.keys.get(id);
+    // Read before the load starts below, which is a load that begins now.
+    const startedAt = remembered?.kind === "loading" ? remembered.startedAt : sources.now();
+    const load = loadKey(filePath);
+    return new Promise((resolve) => {
+      const cancel = sources.setTimer(
+        () => resolve(undefined),
+        Math.max(0, startedAt + budgetMs - sources.now()),
+      );
+      void load.then((key) => {
+        cancel();
+        resolve(key);
+      });
+    });
+  }
+
   return {
     readFile(filePath) {
       return readFileSync(filePath, "utf8");
@@ -479,6 +513,9 @@ export function createDefaultCredentialStoreDependencies(
     },
     reloadOsKey(filePath) {
       return reloadKey(filePath);
+    },
+    waitForOsKey(filePath, budgetMs) {
+      return waitForOsKey(filePath, budgetMs);
     },
     resolvedOsKey(filePath) {
       return keyOfCurrentGeneration(path.resolve(filePath));

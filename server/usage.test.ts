@@ -8,7 +8,7 @@ import {
   keyringBindingPath,
   type KeyringSources,
 } from "./auth/credential-keyring";
-import { encryptV2EnvForTest } from "./auth/credential-fixtures";
+import { encryptV2EnvForTest, fakeClock } from "./auth/credential-fixtures";
 import type { CredentialStoreDependencies } from "./auth/credential-store";
 import { installationFromEntry, type ZCodeInstallation } from "./install";
 import {
@@ -53,6 +53,7 @@ function keyringWithoutKey(loaded: string[]): KeyringSources {
     recoveryGeneration: () => "",
     readSecretFile: () => null,
     readKeychain: () => Promise.resolve(null),
+    ...fakeClock().timer,
     warn() {},
   };
 }
@@ -76,6 +77,9 @@ function storeIn(files: Record<string, string>): CredentialStoreDependencies {
       return null;
     },
     async reloadOsKey() {
+      return null;
+    },
+    async waitForOsKey() {
       return null;
     },
     resolvedOsKey: () => undefined,
