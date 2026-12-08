@@ -56,7 +56,7 @@ ZCode가 프로바이더 목록에 보이지 않으면 `paseo plugin ls`로 대�
 | Windows | `%LOCALAPPDATA%\Programs\ZCode`, `%ProgramFiles%\ZCode`, 그다음은 설치 프로그램이 레지스트리에 적은 설치 디렉터리 |
 | Linux   | `/opt/ZCode`(공식 .deb, .rpm, pacman 패키지), `/usr/share/zcode`, `/usr/lib/zcode`(AUR `zcode-bin`)               |
 
-찾는 시점은 플러그인이 로드될 때 한 번입니다. ZCode를 나중에 설치했다면 `paseo plugin reload paseo-plugin-provider-zcode`를 실행하세요. 열려 있는 연결은 시작할 때의 ZCode 릴리스로 계속 도니, ZCode를 업데이트한 뒤에도 같은 명령을 실행하세요.
+찾는 시점은 플러그인이 로드될 때 한 번입니다. ZCode를 나중에 설치했다면 `paseo plugin reload paseo-plugin-provider-zcode`를 실행하세요. 열려 있는 연결은 시작할 때의 ZCode 릴리스로 계속 도니, ZCode를 업데이트한 뒤에도 같은 명령을 실행하세요. 플러그인을 다시 로드하면 이 플러그인으로 실행 중인 모든 에이전트의 ZCode 프로세스와 백그라운드 작업·서브에이전트가 함께 종료되므로 진행 중인 작업이 끝난 뒤 실행하세요. 자세한 내용은 [알려진 제약사항](docs/known-limitations/plugin-reload-ends-running-work.md)을 참고하세요.
 
 ### 다른 설치본 사용하기
 
@@ -127,7 +127,7 @@ paseo plugin logs paseo-plugin-provider-zcode
 
 - 새 ZCode 세션을 시작하거나 기존 세션을 이어서 작업할 수 있습니다. [같은 디렉터리의 기존 세션을 가져올 수도 있습니다](docs/known-limitations/session-import-limited-to-one-directory.md).
 - 모델, 사고 수준, 권한 모드, 플랜 모드를 선택할 수 있습니다.
-- 이미지 첨부, 할 일 목록, 서브에이전트, 컨텍스트 압축을 지원합니다. [세션이 유휴 상태이면 `/compact <지시>`로 압축 지시를 전달할 수 있습니다](docs/known-limitations/compact-with-instructions-requires-idle.md).
+- 이미지 첨부, 할 일 목록, 서브에이전트, 컨텍스트 압축을 지원합니다. [세션이 유휴 상태이면 `/compact <지시>`로 압축 지시를 전달할 수 있습니다](docs/known-limitations/compact-with-instructions-requires-idle.md). 첨부한 이미지는 모델에 전달되지만 [타임라인에는 표시되지 않습니다](docs/known-limitations/attached-image-not-in-timeline.md).
 - 메시지 입력창에서 [백그라운드 작업을 확인하고 중지할 수 있습니다](docs/decisions/0008-background-work-pill.md).
 - 새 세션과 재개한 세션에서 Paseo와 ZCode의 MCP 서버를 사용할 수 있습니다. [V4 구독 전 MCP를 복원하는 방식](docs/decisions/0010-restore-mcp-before-v4-subscription.md)입니다.
 - ZCode Desktop에서 로그인한 Z.ai 또는 BigModel Coding Plan 계정을 사용할 수 있습니다.

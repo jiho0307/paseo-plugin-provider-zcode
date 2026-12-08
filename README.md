@@ -69,7 +69,10 @@ ZCode Desktop is found without configuration when it is installed in a standard 
 
 The search happens once, when the plugin loads. After installing ZCode, run
 `paseo plugin reload paseo-plugin-provider-zcode`. A connection that is open keeps the release of
-ZCode it started with, so run the same command after an update of ZCode.
+ZCode it started with, so run the same command after an update of ZCode. A reload of the plugin
+ends the ZCode process of every agent that runs through it, with the background work and
+subagents those agents are running, so wait for those to finish first. See the
+[known limitation](docs/known-limitations/plugin-reload-ends-running-work.md).
 
 ### Another installation
 
@@ -145,7 +148,7 @@ paseo plugin logs paseo-plugin-provider-zcode
 
 - Start or resume ZCode sessions in Paseo and [import saved sessions from the same directory](docs/known-limitations/session-import-limited-to-one-directory.md).
 - Choose a model, thinking level, permission mode, and plan mode.
-- Attach images and use todos, subagents, and context compaction. [Use `/compact <instructions>` when the session is idle](docs/known-limitations/compact-with-instructions-requires-idle.md).
+- Attach images and use todos, subagents, and context compaction. [Use `/compact <instructions>` when the session is idle](docs/known-limitations/compact-with-instructions-requires-idle.md). An attached image reaches the model but [does not appear in the timeline](docs/known-limitations/attached-image-not-in-timeline.md).
 - [View and stop background work](docs/decisions/0008-background-work-pill.md) from the composer.
 - Use Paseo and ZCode MCP servers in new and resumed sessions. [How MCP is restored before V4 subscription](docs/decisions/0010-restore-mcp-before-v4-subscription.md).
 - Use a Z.ai or BigModel Coding Plan sign-in made in ZCode Desktop.
