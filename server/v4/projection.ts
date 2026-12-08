@@ -1,5 +1,9 @@
 import { isDeepStrictEqual } from "node:util";
-import type { ProviderEvent, ProviderPermissionRequest } from "@getpaseo/plugin/server/provider";
+import type {
+  ProviderEvent,
+  ProviderPermissionRequest,
+  ProviderTimelineItem,
+} from "@getpaseo/plugin/server/provider";
 import type { z } from "zod";
 import {
   logicalConversationFrameSchema,
@@ -86,7 +90,16 @@ export interface V4SessionProjection {
   getSubagents(): V4SubagentDescriptor[];
   getPermissionRequest(permissionId: string): ProviderPermissionRequest | undefined;
   getMcpPermissionTool(request: ProviderPermissionRequest): V4ToolCallRow["display"];
+  /**
+   * The tool calls of the open turn that have not ended, as canceled. They are sent when the
+   * process that ran them ended. Paseo merges an item into a card only within the turn the card
+   * is shown in, so a call of an earlier turn, such as one moved to the background, is left as
+   * it is. ZCode shows a call cut off this way as canceled once it opens the session again.
+   */
+  endOpenToolCalls(): ToolCallItem[];
 }
+
+type ToolCallItem = Extract<ProviderTimelineItem, { type: "tool_call" }>;
 
 function isRunningPhase(phase: V4SessionPhase | null): boolean {
   return phase === "running" || phase === "prewarming";
@@ -668,6 +681,30 @@ export function createV4SessionProjection(
 
     getRunningBackgroundWork() {
       return runningBackgroundWork;
+    },
+
+    endOpenToolCalls(): ToolCallItem[] {
+      const ended: ToolCallItem[] = [];
+      if (activeTurnId === null || activeTurnHeaderId === undefined) {
+        return ended;
+      }
+      for (const row of rows.values()) {
+        if (
+          row.rowId <= activeTurnHeaderId ||
+          row.kind !== "toolCall" ||
+          !("toolCallId" in row) ||
+          (row.status !== "running" &&
+            row.status !== "pendingApproval" &&
+            row.status !== "inputStreaming")
+        ) {
+          continue;
+        }
+        const item = rowProjection.projectRow({ ...row, status: "cancelled" }, activeTurnId);
+        if (item?.type === "tool_call") {
+          ended.push(item);
+        }
+      }
+      return ended;
     },
 
     getSubagents() {

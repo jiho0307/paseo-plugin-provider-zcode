@@ -339,6 +339,10 @@ export async function createConnection(
     processEnd = error ?? new ZCodeTransportClosedError();
     const ordered = Array.from(sessions.values()).sort((a, b) => sessionDepth(b) - sessionDepth(a));
     for (const session of ordered) {
+      // Sent while Paseo still holds the turn open, which the closed report ends.
+      for (const item of session.projection.endOpenToolCalls()) {
+        emit({ type: "timeline.item", sessionId: session.paseoSessionId, item });
+      }
       emit({
         type: "session.closed",
         sessionId: session.paseoSessionId,

@@ -166,6 +166,57 @@ describe("a connection whose ZCode process ended", () => {
     await connection.close();
   });
 
+  it("reports the tool calls that were running as canceled before it reports the session closed", async () => {
+    const first = createFakeZCodeTransport(snapshotFrame(1, "draft", "running"));
+    const { provider } = providerWithProcesses([first]);
+    const { connection, events } = await connect(provider);
+    await connection.send(openRequest("open-1", "paseo-1"));
+    await flushMicrotasks();
+    first.emitNotification(
+      settingsFrame(
+        2,
+        { op: "row.appended", row: { rowId: 1, kind: "turnHeader", state: "running" } },
+        { op: "state.updated", patch: { control: { phase: "running" }, revision: 2 } },
+      ),
+    );
+    first.emitNotification(
+      settingsFrame(3, {
+        op: "row.appended",
+        row: {
+          rowId: 2,
+          kind: "toolCall",
+          toolCallId: "tc-1",
+          toolName: "Bash",
+          status: "running",
+        },
+      }),
+    );
+    const beforeEnd = events.length;
+
+    first.emitClose(ENDED);
+
+    // Paseo merges an item into the card of the turn it is shown in, and the closed report
+    // ends that turn there.
+    expect(events.slice(beforeEnd)).toEqual([
+      {
+        type: "timeline.item",
+        sessionId: "paseo-1",
+        item: {
+          id: "zcode-row-2",
+          type: "tool_call",
+          callId: "tc-1",
+          name: "Bash",
+          status: "canceled",
+          error: null,
+          detail: { type: "shell", command: "" },
+          metadata: { zcodeStatus: "cancelled" },
+        },
+      },
+      { type: "session.closed", sessionId: "paseo-1", error: { message: ENDED.message } },
+    ]);
+    await connection.close();
+  });
+
   it("starts a new ZCode process to open a session after the last one ended", async () => {
     const first = createFakeZCodeTransport(snapshotFrame(1, "draft", "running"));
     const second = createFakeZCodeTransport(snapshotFrame(1, "draft", "running"));
