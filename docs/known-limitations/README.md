@@ -3,7 +3,6 @@
 ## Installation
 
 - [ZCode updates are managed outside Paseo](zcode-updates-managed-outside-paseo.md)
-- [The plugin list shows a letter in place of the icon](plugin-list-shows-a-letter.md)
 
 ## Sign-in
 
@@ -33,3 +32,8 @@
 - [`/goal clear` is unsupported](goal-clear-unsupported.md)
 - [ZCode's Cron tools are unavailable in Paseo sessions](zcode-cron-tools-unsupported.md)
 - [An inline image can stay in ZCode's storage after an interrupted prompt](inline-image-kept-after-interrupted-prompt.md)
+
+## Interface
+
+- [The plugin list shows a letter in place of the icon](plugin-list-shows-a-letter.md)
+- [Mode and thinking names stay in English](mode-and-thinking-names-stay-in-english.md)
