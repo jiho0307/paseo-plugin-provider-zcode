@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto";
-import { closeSync, openSync, readFileSync, readSync } from "node:fs";
+import { closeSync, openSync, readFileSync, readSync, statSync } from "node:fs";
 import { homedir } from "node:os";
 import { dirname, join } from "node:path";
 import type { ProviderLaunch } from "@getpaseo/plugin/server/provider";
@@ -61,6 +61,12 @@ export interface DesktopBundleSources {
   readBytes(path: string, position: number, length: number): Buffer | undefined;
 }
 
+/** The size and the modification time of a file, which change when it is written. */
+export interface FileState {
+  size: number;
+  mtimeMs: number;
+}
+
 function desktopVersionFromPackageJson(text: string | undefined): string | undefined {
   return versionSchema.safeParse(parseJson(text)).data?.version;
 }
@@ -90,7 +96,8 @@ function desktopVersionFromArchive(
  * The version of the app that owns an installation. The headless CLI reports its own version;
  * Desktop scopes its cache by the app package version.
  */
-export function desktopVersionFromInstallation(
+/** The version from a file read whole, where the runtime reads into the archive as a directory. */
+function versionBesideTheArchive(
   installation: ZCodeInstallation,
   sources: DesktopBundleSources,
 ): string | undefined {
@@ -100,10 +107,48 @@ export function desktopVersionFromInstallation(
   if (plistVersion) return plistVersion;
   // Electron treats an .asar archive as a directory: it reads the files inside and cannot open the
   // archive as a file. Node does the opposite.
-  const packaged = desktopVersionFromPackageJson(
+  return desktopVersionFromPackageJson(
     sources.read(join(installation.appAsarPath, "package.json")),
   );
-  return packaged ?? desktopVersionFromArchive(installation.appAsarPath, sources);
+}
+
+/**
+ * Reads the version of an installation, and remembers what its archive said for as long as the
+ * archive stays as it is. ZCode writes the archive when it updates. Opening it costs tens of
+ * milliseconds on a runtime that cannot look into it as a directory, and it is asked for on
+ * every catalogue lookup and connection. An archive that holds no version is not remembered,
+ * since one being written may hold it a moment later.
+ */
+export function createDesktopVersionReader(
+  sources: DesktopBundleSources & {
+    /** The size and modification time of a file, or undefined when they cannot be looked at. */
+    state(path: string): FileState | undefined;
+  },
+): (installation: ZCodeInstallation) => string | undefined {
+  const remembered = new Map<string, FileState & { version: string }>();
+  return function desktopVersion(installation: ZCodeInstallation): string | undefined {
+    const beside = versionBesideTheArchive(installation, sources);
+    if (beside) return beside;
+    const state = sources.state(installation.appAsarPath);
+    const known = state ? remembered.get(installation.appAsarPath) : undefined;
+    if (known && state && known.size === state.size && known.mtimeMs === state.mtimeMs) {
+      return known.version;
+    }
+    const version = desktopVersionFromArchive(installation.appAsarPath, sources);
+    if (version && state) {
+      remembered.set(installation.appAsarPath, { ...state, version });
+    }
+    return version;
+  };
+}
+
+function fileState(path: string): FileState | undefined {
+  try {
+    const { size, mtimeMs } = statSync(path);
+    return { size, mtimeMs };
+  } catch {
+    return undefined;
+  }
 }
 
 function readBytes(path: string, position: number, length: number): Buffer | undefined {
@@ -166,8 +211,7 @@ export const localBuiltinConfigSources: BuiltinConfigSources = {
   platform: process.platform,
   arch: process.arch,
   read: readText,
-  desktopVersion: (installation) =>
-    desktopVersionFromInstallation(installation, { read: readText, readBytes }),
+  desktopVersion: createDesktopVersionReader({ read: readText, readBytes, state: fileState }),
 };
 
 export function resolveBuiltinConfig(
