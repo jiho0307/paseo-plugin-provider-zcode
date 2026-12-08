@@ -5,6 +5,109 @@ import { conversationRowSchema } from "./rows";
 import { rowToTimelineItem } from "./timeline";
 
 describe("createV4SessionProjection", () => {
+  it("names the tool calls of the open turn as canceled, as ZCode does once it opens a session again", () => {
+    const projection = createV4SessionProjection("paseo-sess-1");
+    // The call of the earlier turn is left alone: Paseo merges an item into a card of its own
+    // turn only, and a call moved to the background outlives its turn.
+    projection.applyWireFrame(
+      completeFrame("sub-1", 0, 1, {
+        kind: "snapshot",
+        snapshot: snapshot(
+          1,
+          [
+            { rowId: 1, kind: "turnHeader", state: "completedSuccess" },
+            {
+              rowId: 2,
+              kind: "toolCall",
+              toolCallId: "tc-old",
+              toolName: "Bash",
+              status: "running",
+              backgrounded: true,
+            },
+            { rowId: 3, kind: "turnHeader", state: "running" },
+            { rowId: 4, kind: "toolCall", toolCallId: "tc-1", toolName: "Bash", status: "running" },
+            {
+              rowId: 5,
+              kind: "toolCall",
+              toolCallId: "tc-2",
+              toolName: "Read",
+              status: "pendingApproval",
+            },
+            { rowId: 6, kind: "toolCall", toolCallId: "tc-3", toolName: "Bash", status: "success" },
+          ],
+          { phase: "running" },
+        ),
+      }),
+    );
+
+    expect(projection.endOpenToolCalls()).toEqual([
+      {
+        id: "zcode-row-4",
+        type: "tool_call",
+        callId: "tc-1",
+        name: "Bash",
+        status: "canceled",
+        error: null,
+        detail: { type: "shell", command: "" },
+        metadata: { zcodeStatus: "cancelled" },
+      },
+      {
+        id: "zcode-row-5",
+        type: "tool_call",
+        callId: "tc-2",
+        name: "Read",
+        status: "canceled",
+        error: null,
+        detail: { type: "read", filePath: "" },
+        metadata: { zcodeStatus: "cancelled" },
+      },
+    ]);
+
+    // Once the turn ended, Paseo would show what is sent for it as a card of another turn.
+    projection.applyWireFrame(
+      completeFrame("sub-1", 1, 2, {
+        kind: "deltas",
+        deltas: [{ op: "state.updated", patch: { control: { phase: "completedSuccess" } } }],
+      }),
+    );
+    expect(projection.endOpenToolCalls()).toEqual([]);
+  });
+
+  it("still cancels open tool calls when the active turn header scrolled out of the tail window", () => {
+    const projection = createV4SessionProjection("paseo-sess-1");
+    projection.applyWireFrame(
+      completeFrame("sub-1", 0, 1, {
+        kind: "snapshot",
+        snapshot: snapshot(
+          1,
+          [
+            {
+              rowId: 70,
+              kind: "toolCall",
+              toolCallId: "tc-tail",
+              toolName: "Bash",
+              status: "running",
+            },
+          ],
+          { phase: "running" },
+        ),
+      }),
+    );
+
+    expect(projection.endOpenToolCalls()).toEqual([
+      {
+        id: "zcode-row-70",
+        type: "tool_call",
+        callId: "tc-tail",
+        name: "Bash",
+        status: "canceled",
+        error: null,
+        detail: { type: "shell", command: "" },
+        metadata: { zcodeStatus: "cancelled" },
+      },
+    ]);
+  });
+
   it("skips initial history while retaining rows for live updates", () => {
     const projection = createV4SessionProjection("paseo-sess-1", false);
     expect(
