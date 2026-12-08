@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { AccountProviderAuth } from "./account";
-import { ProjectTokenError } from "./project-token";
+import { ProjectTokenError, type ProjectTokenResolveOptions } from "./project-token";
 import { attachHostReverseRpcResponders } from "./runtime-headers";
 import { createFakeTransport, flush } from "./runtime-headers-fixtures";
 
@@ -190,6 +190,42 @@ describe("runtime-headers", () => {
           headersApplied: true,
           requestAuth: { apiKey: "pat-bm", apiKeyId: "k", accountScope: "s" },
         },
+      },
+    ]);
+  });
+
+  it("hands the account a retry is made for to the token exchange, and answers its refusal", async () => {
+    const { transport, responses, emitServerRequest } = createFakeTransport();
+    const asked: Array<ProjectTokenResolveOptions | undefined> = [];
+    attachHostReverseRpcResponders(transport, {
+      resolveAccountAuth: async () => ({ type: "oauth", family: "zai" }),
+      resolveProjectToken: async (_family, options) => {
+        asked.push(options);
+        throw new ProjectTokenError(
+          "project_token_scope_invalidated",
+          "project_token_scope_invalidated",
+        );
+      },
+    });
+
+    // ZCode names the token the model rejected and the account it was minted for.
+    emitServerRequest({
+      id: 30,
+      method: "interaction/requestProviderRuntimeHeaders",
+      params: {
+        providerId: "account:zai-individual-coding-plan",
+        rejectedProjectTokenFingerprint: "rejected-1",
+        expectedAccountScope: "scope-1",
+      },
+    });
+
+    await flush();
+
+    expect(asked).toEqual([{ rejectedFingerprint: "rejected-1", expectedAccountScope: "scope-1" }]);
+    expect(responses).toEqual([
+      {
+        id: 30,
+        result: { headersApplied: false, errorMessage: "project_token_scope_invalidated" },
       },
     ]);
   });

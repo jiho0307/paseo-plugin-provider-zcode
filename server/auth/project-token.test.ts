@@ -44,29 +44,30 @@ function tokenRequests(requests: readonly string[]): string[] {
   return requests.filter((url) => url.endsWith("/access_tokens"));
 }
 
+const SIGNED_IN = { "oauth:zai:access_token": "zai-login-jwt" };
+const SWITCHED = { "oauth:zai:access_token": "zai-login-of-another-account" };
+
+/** What a test of the resolver changes while it runs. */
+interface ResolverHooks {
+  /** The credentials of the store, which a sign-in or a sign-out changes. */
+  store?(): Record<string, string>;
+  /** Runs before ZCode answers a request for the token. */
+  beforeTokenResponse?(): void;
+  sleep?(ms: number): Promise<void>;
+  random?(): number;
+}
+
 /**
  * A resolver signed in to Z.AI that has ZCode answer its token requests from `answers` in
- * order, and waits as `sleep` says.
+ * order, and waits as `hooks.sleep` says.
  */
-function createResolver(
-  answers: TokenAnswer[],
-  nowMs: () => number,
-  {
-    beforeTokenResponse,
-    sleep = async () => {},
-    random,
-  }: {
-    beforeTokenResponse?(): void;
-    sleep?(ms: number): Promise<void>;
-    random?(): number;
-  } = {},
-) {
+function createResolver(answers: TokenAnswer[], nowMs: () => number, hooks: ResolverHooks = {}) {
   const requests: string[] = [];
   const resolver = createProjectTokenResolver({
-    readStore: async () => ({ "oauth:zai:access_token": "zai-login-jwt" }),
+    readStore: async () => hooks.store?.() ?? SIGNED_IN,
     now: nowMs,
-    sleep,
-    random,
+    sleep: hooks.sleep ?? (async () => {}),
+    random: hooks.random,
     fetchJson: async (url) => {
       requests.push(url);
       if (url.endsWith("/api/biz/customer/getCustomerInfo")) {
@@ -86,7 +87,7 @@ function createResolver(
         return { data: [{ apiKey: "key-1", name: "zcode-api-key" }] };
       }
       if (url.endsWith("/access_tokens")) {
-        beforeTokenResponse?.();
+        hooks.beforeTokenResponse?.();
         const answer = answers.shift();
         if (answer === undefined) throw new Error(`Unexpected token request: ${url}`);
         if (answer instanceof Error) throw answer;
@@ -236,12 +237,12 @@ describe("project-token", () => {
       ],
       () => START_MS,
     );
-    await resolver.resolve("zai");
+    const first = await resolver.resolve("zai");
 
     // A rejected fingerprint has a token minted although the cached one has not expired.
     const rejected = createHash("sha256").update("pat-token-1").digest("hex");
     const failure: unknown = await resolver
-      .resolve("zai", { rejectedFingerprint: rejected })
+      .resolve("zai", { rejectedFingerprint: rejected, expectedAccountScope: first.accountScope })
       .catch((error: unknown) => error);
     expect(failure).toMatchObject({
       name: "ProjectTokenError",
@@ -402,6 +403,98 @@ describe("a token request that failed", () => {
     });
     expect(waited).toEqual([]);
     expect(tokenRequests(requests)).toHaveLength(1);
+  });
+});
+
+describe("a retry made after a project token was rejected", () => {
+  /** The fingerprint ZCode computes of a token, which it names when the model refused the token. */
+  function fingerprintOf(token: string): string {
+    return createHash("sha256").update(token).digest("hex");
+  }
+
+  it("is refused when it names the rejected token but not the account it was minted for", async () => {
+    const { resolver, requests } = createResolver([envelope(200, ENABLED_TOKEN)], () => START_MS);
+    const first = await resolver.resolve("zai");
+
+    const failure: unknown = await resolver
+      .resolve("zai", { rejectedFingerprint: fingerprintOf(first.token) })
+      .catch((error: unknown) => error);
+
+    expect(failure).toMatchObject({
+      name: "ProjectTokenError",
+      code: "project_token_scope_invalidated",
+      message: "project_token_scope_invalidated",
+    });
+    expect(tokenRequests(requests)).toHaveLength(1);
+  });
+
+  it("is minted for the account the rejected token was minted for", async () => {
+    const { resolver, requests } = createResolver(
+      [envelope(200, ENABLED_TOKEN), envelope(200, { ...ENABLED_TOKEN, accessToken: "pat-2" })],
+      () => START_MS,
+    );
+    const first = await resolver.resolve("zai");
+
+    const second = await resolver.resolve("zai", {
+      rejectedFingerprint: fingerprintOf(first.token),
+      expectedAccountScope: first.accountScope,
+    });
+
+    expect(second).toEqual({ ...first, token: "pat-2" });
+    expect(tokenRequests(requests)).toHaveLength(2);
+  });
+
+  it("is refused when another account was signed in since the rejected token was minted", async () => {
+    const hooks: ResolverHooks = {};
+    const { resolver, requests } = createResolver(
+      [envelope(200, ENABLED_TOKEN), envelope(200, { ...ENABLED_TOKEN, accessToken: "pat-2" })],
+      () => START_MS,
+      hooks,
+    );
+    const first = await resolver.resolve("zai");
+    hooks.store = () => SWITCHED;
+
+    const failure: unknown = await resolver
+      .resolve("zai", {
+        rejectedFingerprint: fingerprintOf(first.token),
+        expectedAccountScope: first.accountScope,
+      })
+      .catch((error: unknown) => error);
+
+    expect(failure).toMatchObject({ code: "project_token_scope_invalidated" });
+    // Nothing is asked of ZCode for an account that the retry is not for.
+    expect(tokenRequests(requests)).toHaveLength(1);
+  });
+
+  it("is refused, and its token kept for nobody, when another account is signed in while it is minted", async () => {
+    const hooks: ResolverHooks = {};
+    const { resolver, requests } = createResolver(
+      [
+        envelope(200, ENABLED_TOKEN),
+        envelope(200, { ...ENABLED_TOKEN, accessToken: "pat-2" }),
+        envelope(200, { ...ENABLED_TOKEN, accessToken: "pat-3" }),
+      ],
+      () => START_MS,
+      hooks,
+    );
+    const first = await resolver.resolve("zai");
+    hooks.beforeTokenResponse = () => {
+      hooks.store = () => SWITCHED;
+    };
+
+    const failure: unknown = await resolver
+      .resolve("zai", {
+        rejectedFingerprint: fingerprintOf(first.token),
+        expectedAccountScope: first.accountScope,
+      })
+      .catch((error: unknown) => error);
+
+    expect(failure).toMatchObject({ code: "project_token_scope_invalidated" });
+    // The account that is signed in now gets a token of its own, not the one minted in between.
+    const current = await resolver.resolve("zai");
+    expect(current.token).toBe("pat-3");
+    expect(current.accountScope).not.toBe(first.accountScope);
+    expect(tokenRequests(requests)).toHaveLength(3);
   });
 });
 

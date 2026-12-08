@@ -94,6 +94,11 @@ export interface ProjectTokenMaterial {
 
 export interface ProjectTokenResolveOptions {
   rejectedFingerprint?: string;
+  /**
+   * The scope of the account a rejected token was minted for, which ZCode takes from the answer
+   * it was given with that token. The token is replaced for that account alone.
+   */
+  expectedAccountScope?: string;
 }
 
 export interface ProjectTokenResolver {
@@ -187,6 +192,31 @@ function invalidTokenResponse(): ProjectTokenError {
   return new ProjectTokenError(
     "project_token_exchange_invalid",
     "Unexpected response while minting ZCode project access token",
+  );
+}
+
+// ZCode gives this failure its code as its message, and ends the turn on it rather than retrying.
+function invalidatedScope(): ProjectTokenError {
+  return new ProjectTokenError(
+    "project_token_scope_invalidated",
+    "project_token_scope_invalidated",
+  );
+}
+
+/** What tells the account of a login apart from another, or null where the family is signed out. */
+function accountScopeOf(family: CodingPlanFamily, store: Record<string, string>): string | null {
+  const loginToken = extractCodingPlanLoginToken(store, family);
+  if (!loginToken) {
+    return null;
+  }
+  return sha256Hex(
+    JSON.stringify([
+      family,
+      "individual-coding-plan",
+      null,
+      loginToken,
+      store.zcodejwttoken?.trim() || null,
+    ]),
   );
 }
 
@@ -389,11 +419,21 @@ export function createProjectTokenResolver(
         );
       }
 
+      // A rejected token is replaced for the account it was minted for alone, which ZCode names
+      // by the scope answered with that token. Another account may have been signed in since, or
+      // may be while the replacement is minted.
+      const { rejectedFingerprint, expectedAccountScope } = options;
+      if (rejectedFingerprint !== undefined && expectedAccountScope === undefined) {
+        throw invalidatedScope();
+      }
+      const scopeAtStart = accountScopeOf(family, store);
+      if (expectedAccountScope !== undefined && expectedAccountScope !== scopeAtStart) {
+        throw invalidatedScope();
+      }
       const loginHash = sha256Hex(loginToken);
       const cached = tokens.get(family);
       const rejected =
-        options.rejectedFingerprint !== undefined &&
-        cached?.fingerprint === options.rejectedFingerprint;
+        rejectedFingerprint !== undefined && cached?.fingerprint === rejectedFingerprint;
 
       if (
         cached &&
@@ -428,15 +468,12 @@ export function createProjectTokenResolver(
         throw invalidTokenResponse();
       }
 
-      const accountScope = sha256Hex(
-        JSON.stringify([
-          family,
-          "individual-coding-plan",
-          null,
-          loginToken,
-          store.zcodejwttoken?.trim() || null,
-        ]),
-      );
+      // Read again, since the account may have changed while the token was minted. A token minted
+      // for an account that is signed out now is handed to nobody, and cached for nobody.
+      const accountScope = accountScopeOf(family, await deps.readStore());
+      if (accountScope === null || accountScope !== scopeAtStart) {
+        throw invalidatedScope();
+      }
       const material: ProjectTokenMaterial = {
         token: token.accessToken,
         apiKeyId: location.apiKeyId,
