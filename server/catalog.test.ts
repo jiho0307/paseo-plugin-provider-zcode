@@ -16,7 +16,8 @@ import {
 } from "./catalog";
 
 describe("DEFAULT_ZCODE_MODES", () => {
-  it("offers the ZCode desktop permission modes with their desktop labels", () => {
+  it("offers the ZCode desktop permission modes with their desktop labels and permission tiers", () => {
+    // Paseo derives the tier of a mode from its color only until 2027-06, and reads this alone after.
     expect(DEFAULT_ZCODE_MODES).toEqual([
       {
         id: "build",
@@ -24,6 +25,7 @@ describe("DEFAULT_ZCODE_MODES", () => {
         description: "Ask before file changes.",
         icon: "Shield",
         colorTier: "safe",
+        permissionTier: "safe",
       },
       {
         id: "guarded",
@@ -31,6 +33,7 @@ describe("DEFAULT_ZCODE_MODES", () => {
         description: "Ask when there's risk",
         icon: "ShieldCheck",
         colorTier: "moderate",
+        permissionTier: "moderate",
       },
       {
         id: "yolo",
@@ -38,6 +41,7 @@ describe("DEFAULT_ZCODE_MODES", () => {
         description: "Run with fewer confirmations.",
         icon: "ShieldOff",
         colorTier: "dangerous",
+        permissionTier: "dangerous",
         isUnattended: true,
       },
     ]);
@@ -66,11 +70,16 @@ function filesOf(credentials: string | undefined): Record<string, string> {
       config: {
         providerConfigRules: {
           templateRules: [
-            { templateId: "coding-plan", config: { builtinModelIds: ["glm-personal"] } },
+            {
+              templateId: "coding-plan",
+              templateNameMap: { "zh-CN": "Z.ai Coding Plan", "en-US": "Z.ai Coding Plan" },
+              config: { builtinModelIds: ["glm-personal"] },
+            },
           ],
           providerRules: [
             {
               providerId: "account:zai-individual-coding-plan",
+              providerName: "Z.AI Individual Coding Plan",
               config: { builtinModelIds: ["glm-account"], access: { type: "zhipu-account" } },
             },
           ],
@@ -216,6 +225,7 @@ describe("defaultResolveCatalog", () => {
         {
           id: "glm-account",
           label: "glm-account",
+          description: "Z.AI Individual Coding Plan",
           isDefault: true,
           contextWindowMaxTokens: 200_000,
           thinkingOptions: [
@@ -228,6 +238,7 @@ describe("defaultResolveCatalog", () => {
         {
           id: "glm-personal",
           label: "glm-personal",
+          description: "Z.ai Coding Plan",
           metadata: { zcodeProviderId: "personal-coding-plan" },
         },
       ],
@@ -256,6 +267,7 @@ describe("defaultResolveCatalog", () => {
         {
           id: "glm-personal",
           label: "glm-personal",
+          description: "Z.ai Coding Plan",
           isDefault: true,
           metadata: { zcodeProviderId: "personal-coding-plan" },
         },

@@ -97,6 +97,7 @@ describe("provider-config", () => {
           providerRules: [
             {
               providerId: "account:zai-individual-coding-plan",
+              providerName: "Z.AI Individual Coding Plan",
               config: {
                 builtinModelIds: ["GLM-5.3-Flash", "GLM-5.2"],
                 access: { type: "zhipu-account", accountType: "zai" },
@@ -150,6 +151,7 @@ describe("provider-config", () => {
       {
         providerId: "account:zai-individual-coding-plan",
         modelId: "GLM-5.3-Flash",
+        providerName: "Z.AI Individual Coding Plan",
         reasoningLevels: ["low", "high", "max"],
         defaultReasoningLevel: "high",
         contextWindowMaxTokens: 1_000_000,
@@ -157,9 +159,37 @@ describe("provider-config", () => {
       {
         providerId: "account:zai-individual-coding-plan",
         modelId: "GLM-5.2",
+        providerName: "Z.AI Individual Coding Plan",
         reasoningLevels: ["disabled", "high", "max"],
         defaultReasoningLevel: "high",
         contextWindowMaxTokens: 1_000_000,
+      },
+    ]);
+  });
+
+  it("lists built-in models whose provider has no display name", () => {
+    const builtin = {
+      config: {
+        providerConfigRules: {
+          providerRules: [
+            {
+              providerId: "account:zai-individual-coding-plan",
+              providerName: null,
+              config: {
+                builtinModelIds: ["GLM-5.3-Flash"],
+                access: { type: "zhipu-account" },
+              },
+            },
+          ],
+        },
+      },
+    };
+
+    expect(resolveBuiltinModelCatalog(builtin, new Set(["zai"]))).toEqual([
+      {
+        providerId: "account:zai-individual-coding-plan",
+        modelId: "GLM-5.3-Flash",
+        reasoningLevels: [],
       },
     ]);
   });
@@ -172,12 +202,14 @@ describe("provider-config", () => {
           templateRules: [
             {
               templateId: "zai-api",
+              templateNameMap: { "zh-CN": "Z.ai Coding Plan", "en-US": "Z.ai Coding Plan" },
               config: { builtinModelIds: ["GLM-5.4", "GLM-5-Turbo", "GLM-5.3-Flash"] },
             },
           ],
           providerRules: [
             {
               providerId: "account:zai-individual-coding-plan",
+              providerName: "Z.AI Individual Coding Plan",
               config: {
                 builtinModelIds: ["GLM-5.3-Flash"],
                 access: { type: "zhipu-account", accountType: "zai" },
@@ -221,20 +253,21 @@ describe("provider-config", () => {
       },
     };
 
-    const entry = (providerId: string, modelId: string) => ({
+    const entry = (providerId: string, providerName: string, modelId: string) => ({
       providerId,
       modelId,
+      providerName,
       reasoningLevels: ["low", "high"],
       defaultReasoningLevel: "high",
       contextWindowMaxTokens: 1_000_000,
     });
     expect(resolveBuiltinModelCatalog(builtin, new Set(), personal)).toEqual([
-      entry("zai-api", "GLM-5.4"),
-      entry("zai-api", "GLM-5.3-Flash"),
+      entry("zai-api", "Z.ai Coding Plan", "GLM-5.4"),
+      entry("zai-api", "Z.ai Coding Plan", "GLM-5.3-Flash"),
     ]);
     expect(resolveBuiltinModelCatalog(builtin, new Set(["zai"]), personal)).toEqual([
-      entry("account:zai-individual-coding-plan", "GLM-5.3-Flash"),
-      entry("zai-api", "GLM-5.4"),
+      entry("account:zai-individual-coding-plan", "Z.AI Individual Coding Plan", "GLM-5.3-Flash"),
+      entry("zai-api", "Z.ai Coding Plan", "GLM-5.4"),
     ]);
     expect(findPersonalCodingPlanApiKey(personal, "zai-api")).toEqual({
       providerId: "zai-api",
@@ -242,5 +275,72 @@ describe("provider-config", () => {
     });
     expect(findPersonalCodingPlanApiKey(personal, "bigmodel-api")).toBe(null);
     expect(findPersonalCodingPlanApiKey(null, "zai-api")).toBe(null);
+  });
+
+  it("names the provider of a model as ZCode does, and names none that ZCode leaves unnamed", () => {
+    const builtin = {
+      revision: 47,
+      config: {
+        providerConfigRules: {
+          templateRules: [
+            {
+              templateId: "named",
+              templateNameMap: { "en-US": "Named Plan" },
+              config: { builtinModelIds: ["glm-named"] },
+            },
+            { templateId: "bare", config: { builtinModelIds: ["glm-bare"] } },
+          ],
+          providerRules: [
+            {
+              providerId: "account:zai-individual-coding-plan",
+              config: {
+                builtinModelIds: ["glm-account"],
+                access: { type: "zhipu-account", accountType: "zai" },
+              },
+            },
+          ],
+        },
+      },
+    };
+    const key = { type: "zhipu-coding-plan-api-key", apiKey: "zai-key" };
+    const personal = {
+      schemaVersion: 1,
+      config: {
+        providerConfigRules: {
+          providerRules: [
+            { providerId: "personal-named", templateId: "named", config: { access: key } },
+            {
+              providerId: "personal-renamed",
+              providerName: "Work key",
+              templateId: "named",
+              // A rule lists its own models where ZCode shows the ones of its template.
+              config: { builtinModelIds: ["glm-renamed"], access: key },
+            },
+            { providerId: "personal-bare", templateId: "bare", config: { access: key } },
+          ],
+        },
+      },
+    };
+
+    expect(resolveBuiltinModelCatalog(builtin, new Set(["zai"]), personal)).toEqual([
+      {
+        providerId: "account:zai-individual-coding-plan",
+        modelId: "glm-account",
+        reasoningLevels: [],
+      },
+      {
+        providerId: "personal-named",
+        modelId: "glm-named",
+        providerName: "Named Plan",
+        reasoningLevels: [],
+      },
+      {
+        providerId: "personal-renamed",
+        modelId: "glm-renamed",
+        providerName: "Work key",
+        reasoningLevels: [],
+      },
+      { providerId: "personal-bare", modelId: "glm-bare", reasoningLevels: [] },
+    ]);
   });
 });

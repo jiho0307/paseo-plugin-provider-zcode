@@ -26,7 +26,8 @@ import {
 } from "./builtin-config";
 import { personalProviderConfigFilePath } from "./launch";
 
-// Mirrors the permission modes and labels the ZCode desktop app exposes; it hides "edit".
+// Mirrors the permission modes and labels the ZCode desktop app exposes; it hides "edit". Paseo
+// derives the permission tier of a mode from its color only until 2027-06, so each names its own.
 export const DEFAULT_ZCODE_MODES: readonly ProviderMode[] = [
   {
     id: "build",
@@ -34,6 +35,7 @@ export const DEFAULT_ZCODE_MODES: readonly ProviderMode[] = [
     description: "Ask before file changes.",
     icon: "Shield",
     colorTier: "safe",
+    permissionTier: "safe",
   },
   {
     id: "guarded",
@@ -41,6 +43,7 @@ export const DEFAULT_ZCODE_MODES: readonly ProviderMode[] = [
     description: "Ask when there's risk",
     icon: "ShieldCheck",
     colorTier: "moderate",
+    permissionTier: "moderate",
   },
   {
     id: "yolo",
@@ -48,6 +51,7 @@ export const DEFAULT_ZCODE_MODES: readonly ProviderMode[] = [
     description: "Run with fewer confirmations.",
     icon: "ShieldOff",
     colorTier: "dangerous",
+    permissionTier: "dangerous",
     isUnattended: true,
   },
 ];
@@ -135,6 +139,8 @@ export function defaultResolveCatalog(
     return {
       id: entry.modelId,
       label: entry.modelId,
+      // Paseo shows the id again beside the label of a model that has no description.
+      ...(entry.providerName !== undefined ? { description: entry.providerName } : {}),
       ...(index === 0 ? { isDefault: true } : {}),
       ...(entry.contextWindowMaxTokens !== undefined
         ? { contextWindowMaxTokens: entry.contextWindowMaxTokens }
