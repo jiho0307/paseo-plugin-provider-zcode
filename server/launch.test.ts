@@ -3,6 +3,7 @@ import { join } from "node:path";
 import { describe, expect, it } from "vitest";
 import {
   credentialsFile,
+  fakeHome,
   fakeSources,
   freshMemory,
   inDirectory,
@@ -124,7 +125,7 @@ describe("withBuiltinProviderConfigEnv", () => {
 describe("createLaunchReaders", () => {
   const key = randomBytes(32);
   // A launch whose data directory ZCode bound to the key of the OS keyring.
-  const launch = { command: "node", args: [], env: { ZCODE_DATA_BASE_DIR: "/fake/home" } };
+  const launch = { command: "node", args: [], env: { ZCODE_DATA_BASE_DIR: fakeHome } };
   const signedOut = {
     command: "node",
     args: [],
@@ -228,7 +229,7 @@ describe("defaultPrepareTransport", () => {
   const launch = {
     command: "node",
     args: [],
-    env: { ZCODE_BUILTIN_PROVIDER_CONFIG_FILE: "/builtin.json", ZCODE_DATA_BASE_DIR: "/fake/home" },
+    env: { ZCODE_BUILTIN_PROVIDER_CONFIG_FILE: "/builtin.json", ZCODE_DATA_BASE_DIR: fakeHome },
   };
   // A keyring that answered with a key, for the tests that do not look at the keyring, in a
   // directory bound to it.
