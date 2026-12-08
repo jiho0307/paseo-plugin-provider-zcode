@@ -57,7 +57,8 @@ export function buildZCodeModelSelection(
   };
 }
 
-function resolveThinkingOptionsForModel(
+/** The thinking levels Paseo offers for a model: its own, or those of the catalogue when it names none. */
+export function resolveThinkingOptionsForModel(
   catalog: ProviderCatalog,
   modelId: string | undefined,
 ): readonly ProviderThinkingOption[] {
