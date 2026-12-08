@@ -1,3 +1,4 @@
+import { StringDecoder } from "node:string_decoder";
 import { z } from "zod";
 import type { ProcessChannel } from "./process-channel";
 import {
@@ -116,6 +117,8 @@ export function createStdioTransport(
   let nextRequestId = 1;
   let closed = false;
   let stdoutRemainder = Buffer.alloc(0);
+  // A pipe may cut a character of the diagnostics between two reads.
+  const stderrDecoder = new StringDecoder("utf8");
 
   const pending = new Map<ZCodeRequestId, PendingRequest>();
   const ignored = { json: 0, message: 0 };
@@ -144,6 +147,13 @@ export function createStdioTransport(
       return;
     }
     closed = true;
+    // Passed on before the close, so that a line still being written is ended by it.
+    const unfinished = stderrDecoder.end();
+    if (unfinished.length > 0) {
+      for (const listener of Array.from(stderrListeners)) {
+        listener(unfinished);
+      }
+    }
     offStdout();
     offStderr();
     offExit();
@@ -275,7 +285,10 @@ export function createStdioTransport(
   });
 
   const offStderr = channel.onStderr((chunk) => {
-    const text = chunk.toString("utf8");
+    const text = stderrDecoder.write(chunk);
+    if (text.length === 0) {
+      return;
+    }
     for (const listener of Array.from(stderrListeners)) {
       listener(text);
     }

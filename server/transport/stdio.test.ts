@@ -80,12 +80,52 @@ class FakeProcessChannel implements ProcessChannel {
     this.stdoutEmitter.emit("data", Buffer.from(text, "utf8"));
   }
 
+  pushStderr(chunk: Buffer): void {
+    this.stderrEmitter.emit("data", chunk);
+  }
+
   emitExit(code: number | null, signal: NodeJS.Signals | null): void {
     for (const listener of Array.from(this.exitListeners)) {
       listener(code, signal);
     }
   }
 }
+
+describe("the stderr of the ZCode process", () => {
+  it("passes a character on whole that arrived in two pieces", async () => {
+    const channel = new FakeProcessChannel();
+    const transport = createStdioTransport(channel);
+    const texts: string[] = [];
+    transport.onStderr((text) => texts.push(text));
+    // The first byte of 한, then its other two, the way a pipe may deliver them.
+    channel.pushStderr(Buffer.from([0xed]));
+    channel.pushStderr(Buffer.from([0x95, 0x9c]));
+
+    expect(texts).toEqual(["한"]);
+    await transport.close();
+  });
+
+  it("passes on what a character still lacked once, before it reports the process ended", async () => {
+    const channel = new FakeProcessChannel();
+    const transport = createStdioTransport(channel);
+    const texts: string[] = [];
+    const seen: string[] = [];
+    transport.onStderr((text) => {
+      texts.push(text);
+      seen.push("stderr");
+    });
+    transport.onClose(() => seen.push("closed"));
+    channel.pushStderr(Buffer.from("warn: "));
+    channel.pushStderr(Buffer.from([0xed]));
+    // A character that may still be completed is held back.
+    expect(texts).toEqual(["warn: "]);
+
+    channel.emitExit(0, null);
+
+    expect(texts).toEqual(["warn: ", "\uFFFD"]);
+    expect(seen).toEqual(["stderr", "stderr", "closed"]);
+  });
+});
 
 describe("createStdioTransport", () => {
   it("sends strict NDJSON requests without a jsonrpc field and correlates responses across split chunks", async () => {
