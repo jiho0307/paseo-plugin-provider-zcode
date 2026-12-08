@@ -47,10 +47,19 @@ function tokenRequests(requests: readonly string[]): string[] {
 const SIGNED_IN = { "oauth:zai:access_token": "zai-login-jwt" };
 const SWITCHED = { "oauth:zai:access_token": "zai-login-of-another-account" };
 
+/** The organization ZCode gives an account on its own, with the project it gives with it. */
+const PERSONAL_ORGANIZATION = {
+  organizationId: "org-1",
+  organizationName: "默认机构",
+  projects: [{ projectId: "proj-1", projectName: "默认项目", projectType: "1" }],
+};
+
 /** What a test of the resolver changes while it runs. */
 interface ResolverHooks {
   /** The credentials of the store, which a sign-in or a sign-out changes. */
   store?(): Record<string, string>;
+  /** The organizations of the account, in the order ZCode lists them. */
+  organizations?(): readonly unknown[];
   /** Runs before ZCode answers a request for the token. */
   beforeTokenResponse?(): void;
   sleep?(ms: number): Promise<void>;
@@ -72,15 +81,7 @@ function createResolver(answers: TokenAnswer[], nowMs: () => number, hooks: Reso
       requests.push(url);
       if (url.endsWith("/api/biz/customer/getCustomerInfo")) {
         return {
-          data: {
-            organizations: [
-              {
-                organizationId: "org-1",
-                organizationName: "默认机构",
-                projects: [{ projectId: "proj-1", projectName: "默认项目", projectType: "1" }],
-              },
-            ],
-          },
+          data: { organizations: hooks.organizations?.() ?? [PERSONAL_ORGANIZATION] },
         };
       }
       if (url.endsWith("/api_keys")) {
@@ -310,6 +311,60 @@ describe("project-token", () => {
 
     expect(material.token).toBe("pat-token-2");
     expect(requests).toHaveLength(4);
+  });
+});
+
+describe("the organization a token is asked for", () => {
+  it("passes over an organization of team projects alone for one that keeps a personal project", async () => {
+    // ZCode Desktop looks for the project among the organizations that keep one which is not a
+    // project of a team, and passes over the organization it names as the default otherwise.
+    const { resolver, requests } = createResolver([envelope(200, ENABLED_TOKEN)], () => START_MS, {
+      organizations: () => [
+        {
+          organizationId: "org-team",
+          organizationName: "默认机构",
+          projects: [{ projectId: "proj-team", projectName: "默认项目", projectType: "2" }],
+        },
+        {
+          organizationId: "org-personal",
+          organizationName: "Studio",
+          projects: [
+            { projectId: "proj-studio-team", projectName: "默认项目", projectType: "2" },
+            { projectId: "proj-personal", projectName: "Work", projectType: "1" },
+          ],
+        },
+      ],
+    });
+
+    const material = await resolver.resolve("zai");
+
+    expect(material.token).toBe("pat-token-1");
+    expect(requests.map((url) => new URL(url).pathname)).toEqual([
+      "/api/biz/customer/getCustomerInfo",
+      "/api/biz/v1/organization/org-personal/projects/proj-personal/api_keys",
+      "/api/biz/v1/organization/org-personal/projects/proj-personal/api_keys/key-1/access_tokens",
+    ]);
+  });
+
+  it("fails an account whose organizations keep team projects alone as one without a project", async () => {
+    const { resolver } = createResolver([], () => START_MS, {
+      organizations: () => [
+        {
+          organizationId: "org-team",
+          organizationName: "默认机构",
+          projects: [{ projectId: "proj-team", projectName: "默认项目", projectType: "2" }],
+        },
+        { organizationId: "org-without-projects", organizationName: "Studio" },
+      ],
+    });
+
+    const failure: unknown = await resolver.resolve("zai").catch((error: unknown) => error);
+
+    expect(failure).toMatchObject({
+      name: "ProjectTokenError",
+      code: "project_token_no_project",
+      message: "No personal ZCode project found for the signed-in account",
+    });
   });
 });
 

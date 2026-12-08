@@ -312,27 +312,38 @@ export function createProjectTokenResolver(
     }
 
     const orgs = customer.data.data.organizations;
-    const chosenOrg =
-      orgs.find((org) => org.organizationName?.includes(DEFAULT_ORGANIZATION_NAME)) ?? orgs[0];
-    if (!chosenOrg) {
+    if (orgs.length === 0) {
       throw new ProjectTokenError(
         "project_token_no_organization",
         "No ZCode organization found for the signed-in account",
       );
     }
 
-    const personalProjects = (chosenOrg.projects ?? []).filter(
-      (project) => String(project.projectType ?? "") !== TEAM_PROJECT_TYPE,
-    );
-    const chosenProject =
-      personalProjects.find((project) => project.projectName?.includes(DEFAULT_PROJECT_NAME)) ??
-      personalProjects[0];
-    if (!chosenProject) {
+    // A token is asked for a project that is not one of a team, from the first organization that
+    // keeps such a project, as ZCode Desktop asks. An organization of team projects alone is
+    // passed over, and fails the account only when no other keeps a project.
+    const withPersonalProjects = orgs
+      .map((org) => ({
+        ...org,
+        projects: (org.projects ?? []).filter(
+          (project) => String(project.projectType ?? "") !== TEAM_PROJECT_TYPE,
+        ),
+      }))
+      .filter((org) => org.projects.length > 0);
+    const chosenOrg =
+      withPersonalProjects.find((org) =>
+        org.organizationName?.includes(DEFAULT_ORGANIZATION_NAME),
+      ) ?? withPersonalProjects[0];
+    if (!chosenOrg) {
       throw new ProjectTokenError(
         "project_token_no_project",
         "No personal ZCode project found for the signed-in account",
       );
     }
+
+    const chosenProject =
+      chosenOrg.projects.find((project) => project.projectName?.includes(DEFAULT_PROJECT_NAME)) ??
+      chosenOrg.projects[0];
 
     const keysRaw = await deps.fetchJson(
       `${origin}/api/biz/v1/organization/${encodeURIComponent(chosenOrg.organizationId)}/projects/${encodeURIComponent(chosenProject.projectId)}/api_keys`,
