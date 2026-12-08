@@ -24,6 +24,13 @@ export interface RuntimeUsage {
   cacheWriteTokens?: number;
 }
 
+/** The prompt of one model reply. `inputTokens` includes cache reads and writes. */
+export interface ReplyCacheUsage {
+  inputTokens: number;
+  cacheReadTokens: number;
+  cacheWriteTokens?: number;
+}
+
 export interface TurnMeasure {
   /** Null when the totals the turn started from are unknown. */
   tokens: MetricTokens | null;
@@ -181,13 +188,15 @@ export function turnMetrics(turn: TurnMeasure): ProviderMetric[] {
   ];
 }
 
-/** The runtime's totals, with the cache hit of the last turn that finished. */
+/** The runtime's totals, with the cache hit of the last model reply. */
 export function sessionMetrics(
   runtime: RuntimeUsage | null,
-  lastTurn: MetricTokens | null,
+  lastReply: ReplyCacheUsage | null,
 ): ProviderMetric[] {
   return [
     ...(runtime ? tokensMetric(runtimeTokens(runtime)) : []),
-    ...(lastTurn ? cacheMetric(lastTurn, "Cache (last turn)") : []),
+    ...(lastReply
+      ? cacheMetric(runtimeTokens({ ...lastReply, outputTokens: 0 }), "Cache (last reply)")
+      : []),
   ];
 }

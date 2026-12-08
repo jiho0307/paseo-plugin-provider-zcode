@@ -37,5 +37,6 @@
 
 ## Interface
 
+- [The cache row needs a model with a known context window](cache-row-needs-a-context-window.md)
 - [The plugin list shows a letter in place of the icon](plugin-list-shows-a-letter.md)
 - [Mode and thinking names stay in English](mode-and-thinking-names-stay-in-english.md)

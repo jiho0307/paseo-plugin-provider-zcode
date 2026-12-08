@@ -38,8 +38,21 @@ export const pendingInteractionSchema = z.object({
   payload: z.unknown(),
 });
 
+/** The prompt of the last model reply. `inputTokens` includes cache reads and writes. */
+export const contextWindowCacheSchema = z.object({
+  inputTokens: z.number(),
+  cacheReadTokens: z.number(),
+  cacheWriteTokens: z.number().optional(),
+});
+
 export const sessionUsageSchema = z.object({
-  contextWindow: z.object({ usedTokens: z.number(), maxTokens: z.number() }).nullable(),
+  contextWindow: z
+    .object({
+      usedTokens: z.number(),
+      maxTokens: z.number(),
+      cache: contextWindowCacheSchema.optional(),
+    })
+    .nullable(),
   cumulative: z.object({
     inputTokens: z.number(),
     outputTokens: z.number(),

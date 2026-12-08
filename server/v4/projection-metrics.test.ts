@@ -261,7 +261,12 @@ describe("V4 projection metrics", () => {
               op: "state.updated",
               patch: {
                 usage: {
-                  contextWindow: null,
+                  contextWindow: {
+                    usedTokens: 100_154,
+                    maxTokens: 200_000,
+                    autoCompactThresholdTokens: null,
+                    cache: { inputTokens: 100_000, cacheReadTokens: 70_000, cacheWriteTokens: 0 },
+                  },
                   cumulative: {
                     inputTokens: 257_021,
                     outputTokens: 154,
@@ -278,12 +283,21 @@ describe("V4 projection metrics", () => {
       {
         type: "session.usage",
         sessionId: "paseo-sess-1",
-        usage: { inputTokens: 257_021, cachedInputTokens: 160_064, outputTokens: 154 },
+        usage: {
+          inputTokens: 257_021,
+          cachedInputTokens: 160_064,
+          outputTokens: 154,
+          contextWindowUsedTokens: 100_154,
+          contextWindowMaxTokens: 200_000,
+        },
       },
       {
         type: "session.metrics",
         sessionId: "paseo-sess-1",
-        metrics: [{ label: "Tokens", value: tokenLine("97.0K", "154") }],
+        metrics: [
+          { label: "Tokens", value: tokenLine("97.0K", "154") },
+          { label: "Cache (last reply)", value: "70%", tone: "ok" },
+        ],
       },
       {
         type: "session.turn",
@@ -298,14 +312,6 @@ describe("V4 projection metrics", () => {
           { label: "Steps", value: "3" },
           { label: "Tool time", value: "0.1s" },
           { label: "Files", value: "+6 -0 (2 files)" },
-        ],
-      },
-      {
-        type: "session.metrics",
-        sessionId: "paseo-sess-1",
-        metrics: [
-          { label: "Tokens", value: tokenLine("97.0K", "154") },
-          { label: "Cache (last turn)", value: "70%", tone: "ok" },
         ],
       },
     ]);
@@ -405,14 +411,6 @@ describe("V4 projection metrics", () => {
           { label: "Cache", value: "86%", tone: "ok" },
         ],
       },
-      {
-        type: "session.metrics",
-        sessionId: "paseo-sess-1",
-        metrics: [
-          { label: "Tokens", value: tokenLine("34.6K", "53") },
-          { label: "Cache (last turn)", value: "86%", tone: "ok" },
-        ],
-      },
     ]);
 
     expect(
@@ -463,10 +461,7 @@ describe("V4 projection metrics", () => {
       {
         type: "session.metrics",
         sessionId: "paseo-sess-1",
-        metrics: [
-          { label: "Tokens", value: tokenLine("35.0K", "60") },
-          { label: "Cache (last turn)", value: "86%", tone: "ok" },
-        ],
+        metrics: [{ label: "Tokens", value: tokenLine("35.0K", "60") }],
       },
       {
         type: "session.turn",
@@ -478,17 +473,8 @@ describe("V4 projection metrics", () => {
           { label: "Cache", value: "52%", tone: "ok" },
         ],
       },
-      {
-        type: "session.metrics",
-        sessionId: "paseo-sess-1",
-        metrics: [
-          { label: "Tokens", value: tokenLine("35.0K", "60") },
-          { label: "Cache (last turn)", value: "52%", tone: "ok" },
-        ],
-      },
     ]);
 
-    // A canceled turn is not the last finished turn, so the session keeps turn 2's cache hit.
     expect(
       projection.applyWireFrame(
         completeFrame("sub-1", 3, 4, {
@@ -527,10 +513,7 @@ describe("V4 projection metrics", () => {
       {
         type: "session.metrics",
         sessionId: "paseo-sess-1",
-        metrics: [
-          { label: "Tokens", value: tokenLine("35.5K", "69") },
-          { label: "Cache (last turn)", value: "52%", tone: "ok" },
-        ],
+        metrics: [{ label: "Tokens", value: tokenLine("35.5K", "69") }],
       },
       { type: "session.turn", sessionId: "paseo-sess-1", turnId: "turn-3", state: "canceled" },
     ]);
@@ -631,11 +614,6 @@ describe("V4 projection metrics", () => {
           { label: "Active", value: "10.0s" },
           { label: "Steps", value: "3" },
         ],
-      },
-      {
-        type: "session.metrics",
-        sessionId: "paseo-sess-1",
-        metrics: [{ label: "Tokens", value: tokenLine("97.0K", "154") }],
       },
     ]);
   });
@@ -746,10 +724,7 @@ describe("V4 projection metrics", () => {
       expect(events.findLast((event) => event.type === "session.metrics")).toEqual({
         type: "session.metrics",
         sessionId: "paseo-sess-1",
-        metrics: [
-          { label: "Tokens", value: tokenLine("125", "30") },
-          ...(keepsBaseline ? [{ label: "Cache (last turn)", value: "50%", tone: "ok" }] : []),
-        ],
+        metrics: [{ label: "Tokens", value: tokenLine("125", "30") }],
       });
     },
   );
@@ -793,6 +768,145 @@ describe("V4 projection metrics", () => {
         usage: { inputTokens: 0, cachedInputTokens: 0, outputTokens: 0 },
       },
       { type: "session.metrics", sessionId: "paseo-sess-1", metrics: [] },
+    ]);
+  });
+
+  it("reports the cache hit of every model reply, through canceled and failed turns", () => {
+    const projection = createV4SessionProjection("paseo-sess-1", false, true);
+    const cumulative = { inputTokens: 1000, outputTokens: 10, cacheReadTokens: 400 };
+    function reply(cache?: { inputTokens: number; cacheReadTokens: number }) {
+      return {
+        contextWindow: {
+          usedTokens: 1000,
+          maxTokens: 200_000,
+          autoCompactThresholdTokens: null,
+          ...(cache ? { cache: { ...cache, cacheWriteTokens: 0 } } : {}),
+        },
+        cumulative,
+      };
+    }
+    function sessionMetricRows(deltas: Array<Record<string, unknown>>, toSeq: number) {
+      return projection
+        .applyWireFrame(completeFrame("sub-1", toSeq - 1, toSeq, { kind: "deltas", deltas }))
+        .flatMap((event) => (event.type === "session.metrics" ? [event.metrics] : []));
+    }
+    projection.applyWireFrame(
+      completeFrame("sub-1", 0, 1, {
+        kind: "snapshot",
+        snapshot: {
+          protocolVersion: 1,
+          sessionId: "z-sess-1",
+          logEpoch: "epoch-1",
+          seq: 1,
+          revision: 1,
+          control: { phase: "completedSuccess" },
+          rows: { window: [] },
+        },
+      }),
+    );
+    const tokens = { label: "Tokens", value: tokenLine("600", "10") };
+
+    expect(
+      sessionMetricRows(
+        [
+          {
+            op: "row.appended",
+            row: { rowId: 1, kind: "turnHeader", state: "running", sourceCommandId: "turn-1" },
+          },
+          { op: "state.updated", patch: { control: { phase: "running" } } },
+          {
+            op: "state.updated",
+            patch: { usage: reply({ inputTokens: 1000, cacheReadTokens: 200 }) },
+          },
+          {
+            op: "state.updated",
+            patch: { usage: reply({ inputTokens: 1000, cacheReadTokens: 900 }) },
+          },
+          {
+            op: "state.updated",
+            patch: {
+              usage: reply({ inputTokens: 1000, cacheReadTokens: 300 }),
+              control: { phase: "completedInterrupted" },
+            },
+          },
+        ],
+        2,
+      ),
+    ).toEqual([
+      [tokens, { label: "Cache (last reply)", value: "20%" }],
+      [tokens, { label: "Cache (last reply)", value: "90%", tone: "ok" }],
+      [tokens, { label: "Cache (last reply)", value: "30%" }],
+    ]);
+
+    expect(
+      sessionMetricRows(
+        [
+          {
+            op: "row.appended",
+            row: { rowId: 2, kind: "turnHeader", state: "running", sourceCommandId: "turn-2" },
+          },
+          { op: "state.updated", patch: { control: { phase: "running" } } },
+          {
+            op: "state.updated",
+            patch: {
+              usage: reply({ inputTokens: 1000, cacheReadTokens: 800 }),
+              control: { phase: "error", error: { message: "Model request failed" } },
+            },
+          },
+        ],
+        3,
+      ),
+    ).toEqual([[tokens, { label: "Cache (last reply)", value: "80%", tone: "ok" }]]);
+
+    // A finished compaction reports the context window without the cache of a reply.
+    expect(sessionMetricRows([{ op: "state.updated", patch: { usage: reply() } }], 4)).toEqual([
+      [tokens],
+    ]);
+  });
+
+  it("restores the cache hit of the last reply when a restarted runtime reopens the session", () => {
+    const projection = createV4SessionProjection("paseo-sess-1", true, true);
+    expect(
+      projection.applyWireFrame(
+        completeFrame("sub-1", 0, 1, {
+          kind: "snapshot",
+          snapshot: {
+            protocolVersion: 1,
+            sessionId: "z-sess-1",
+            logEpoch: "epoch-2",
+            seq: 1,
+            revision: 1,
+            control: { phase: "completedSuccess" },
+            usage: {
+              contextWindow: {
+                usedTokens: 1200,
+                maxTokens: 200_000,
+                autoCompactThresholdTokens: null,
+                cache: { inputTokens: 1000, cacheReadTokens: 600, cacheWriteTokens: 200 },
+              },
+              cumulative: { inputTokens: 0, outputTokens: 0, cacheReadTokens: 0 },
+            },
+            rows: { window: [] },
+          },
+        }),
+      ),
+    ).toEqual([
+      {
+        type: "session.usage",
+        sessionId: "paseo-sess-1",
+        usage: {
+          inputTokens: 0,
+          cachedInputTokens: 0,
+          outputTokens: 0,
+          contextWindowUsedTokens: 1200,
+          contextWindowMaxTokens: 200_000,
+        },
+      },
+      {
+        type: "session.metrics",
+        sessionId: "paseo-sess-1",
+        metrics: [{ label: "Cache (last reply)", value: "60%", tone: "ok" }],
+      },
     ]);
   });
 });

@@ -30,6 +30,7 @@ import {
   turnMetrics,
   usageDelta,
   type MetricTokens,
+  type ReplyCacheUsage,
   type RuntimeUsage,
   type TimeInterval,
 } from "./metrics";
@@ -141,8 +142,8 @@ export function createV4SessionProjection(
   let runtime: RuntimeUsage | null = null;
   // What the active turn started from; null for a turn that was already running when subscribed.
   let turnStartUsage: RuntimeUsage | null = null;
-  // The last live turn that finished; null until one does.
-  let lastTurnTokens: MetricTokens | null = null;
+  // The prompt of the last model reply; null when ZCode reports none, as after a compaction.
+  let lastReplyCache: ReplyCacheUsage | null = null;
 
   function applyConfig(next: z.infer<typeof sessionConfigSchema>): void {
     config = {
@@ -207,6 +208,7 @@ export function createV4SessionProjection(
     events: ProviderEvent[],
   ): void {
     runtime = cumulative;
+    lastReplyCache = contextWindow?.cache ?? null;
     events.push({
       type: "session.usage",
       sessionId: paseoSessionId,
@@ -226,7 +228,7 @@ export function createV4SessionProjection(
       events.push({
         type: "session.metrics",
         sessionId: paseoSessionId,
-        metrics: sessionMetrics(runtime, lastTurnTokens),
+        metrics: sessionMetrics(runtime, lastReplyCache),
       });
     }
   }
@@ -351,10 +353,9 @@ export function createV4SessionProjection(
           isTurnHeader(header) && header.state === "completedSuccess" ? header : undefined;
         // A turn without its completed header, or without the totals it started from, says
         // nothing about its tokens, so a partial count is never shown.
-        lastTurnTokens = finished ? finishedTurnTokens(finished) : null;
         const metrics = finished
           ? turnMetrics({
-              tokens: lastTurnTokens,
+              tokens: finishedTurnTokens(finished),
               elapsedMs: elapsedMs(finished),
               activeMs: finished.activeMs ?? null,
               steps: finished.historyRoundCount ?? null,
@@ -369,13 +370,6 @@ export function createV4SessionProjection(
           state: "completed",
           ...(metrics.length > 0 ? { metrics } : {}),
         });
-        if (reportSessionMetrics) {
-          events.push({
-            type: "session.metrics",
-            sessionId: paseoSessionId,
-            metrics: sessionMetrics(runtime, lastTurnTokens),
-          });
-        }
       } else if (nextControl.phase === "completedInterrupted") {
         events.push({
           type: "session.turn",
@@ -515,6 +509,7 @@ export function createV4SessionProjection(
           emitStandaloneError(snapshot.control, events);
         }
       }
+      const wasInitialSnapshot = isInitialSnapshot;
       isInitialSnapshot = false;
 
       syncPendingInteractions(snapshot.pendingInteractions, events);
@@ -523,6 +518,13 @@ export function createV4SessionProjection(
       }
       if (snapshot.usage) {
         emitUsage(snapshot.usage, events);
+      } else {
+        const hadMetrics = lastReplyCache !== null;
+        runtime = null;
+        lastReplyCache = null;
+        if (!wasInitialSnapshot && reportSessionMetrics && hadMetrics) {
+          events.push({ type: "session.metrics", sessionId: paseoSessionId, metrics: [] });
+        }
       }
       return events;
     }

@@ -382,13 +382,23 @@ async function prompt(harness: Harness, id: string, input: ProviderPrompt["input
   });
 }
 
+// Every reply reports 200 uncached, 600 cached, and 200 newly cached prompt tokens.
+const REPLY_CACHE_METRIC = { label: "Cache (last reply)", value: "60%", tone: "ok" };
+
+function isReplyCacheMetrics(event: ProviderEvent): boolean {
+  return (
+    event.type === "session.metrics" &&
+    event.metrics.some(({ label }) => label === REPLY_CACHE_METRIC.label)
+  );
+}
+
 function cronTools(requests: ModelRequest[]): string[] {
   return requests.flatMap(({ tools }) => tools.filter((name) => name.startsWith("Cron")));
 }
 
-describe("ZCode session tools E2E", () => {
+describe("ZCode session E2E", () => {
   it(
-    "keeps the Cron tools out of background result turns and of /goal turns after a cold resume",
+    "keeps the Cron tools out of background result and /goal turns, and reports the cache of the last reply across a cold resume",
     async () => {
       const root = mkdtempSync(join(tmpdir(), "zcode-open-"));
       const workDir = join(root, "work");
@@ -400,6 +410,7 @@ describe("ZCode session tools E2E", () => {
         let persistence: ProviderPersistence;
         try {
           persistence = await open(first, workDir, "open-1");
+          const liveCache = first.waitEvent("the cache hit of a live reply", isReplyCacheMetrics);
           await prompt(first, "m-1", {
             type: "message",
             content: [{ type: "text", text: START_BACKGROUND }],
@@ -407,6 +418,11 @@ describe("ZCode session tools E2E", () => {
           await model.waitFor("the background result turn", ({ body }) =>
             body.includes(BACKGROUND_RESULT),
           );
+          expect(await liveCache).toEqual({
+            type: "session.metrics",
+            sessionId: SESSION_ID,
+            metrics: [{ label: "Tokens", value: "200 \u2191 \u00B7 5 \u2193" }, REPLY_CACHE_METRIC],
+          });
         } finally {
           await first.connection.close();
         }
@@ -414,6 +430,10 @@ describe("ZCode session tools E2E", () => {
         const second = await connect(env);
         try {
           await open(second, workDir, "open-2", persistence);
+          // The restarted runtime has no totals yet, but ZCode keeps the cache of the last reply.
+          expect(second.events.filter((event) => event.type === "session.metrics")).toEqual([
+            { type: "session.metrics", sessionId: SESSION_ID, metrics: [REPLY_CACHE_METRIC] },
+          ]);
           await prompt(second, "m-2", { type: "command", name: "goal", arguments: "Say done" });
           await model.waitFor("the /goal turn", ({ body }) => body.includes("Say done"));
         } finally {

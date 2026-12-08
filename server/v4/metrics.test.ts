@@ -151,13 +151,38 @@ describe("ZCode metric rows", () => {
     ).toEqual([{ label: "Active", value: "1.3s" }]);
   });
 
-  it("reports the runtime totals with the cache hit of the last finished turn", () => {
-    expect(sessionMetrics(afterTurn, usageDelta(beforeTurn, afterTurn))).toEqual([
+  it("reports the runtime totals with the cache hit of the last model reply", () => {
+    expect(
+      sessionMetrics(afterTurn, { inputTokens: 1000, cacheReadTokens: 700, cacheWriteTokens: 100 }),
+    ).toEqual([
       { label: "Tokens", value: "97.0K \u2191 \u00B7 154 \u2193" },
-      { label: "Cache (last turn)", value: "70%", tone: "ok" },
+      { label: "Cache (last reply)", value: "70%", tone: "ok" },
+    ]);
+    expect(sessionMetrics(afterTurn, { inputTokens: 1000, cacheReadTokens: 120 })).toEqual([
+      { label: "Tokens", value: "97.0K \u2191 \u00B7 154 \u2193" },
+      { label: "Cache (last reply)", value: "12%" },
     ]);
     expect(sessionMetrics({ inputTokens: 0, outputTokens: 0, cacheReadTokens: 0 }, null)).toEqual(
       [],
     );
+  });
+
+  it("reports the cache hit of the last reply when the runtime has no totals yet", () => {
+    expect(
+      sessionMetrics(
+        { inputTokens: 0, outputTokens: 0, cacheReadTokens: 0 },
+        { inputTokens: 800, cacheReadTokens: 600, cacheWriteTokens: 0 },
+      ),
+    ).toEqual([{ label: "Cache (last reply)", value: "75%", tone: "ok" }]);
+  });
+
+  it.each([
+    { inputTokens: 0, cacheReadTokens: 0 },
+    { inputTokens: -1, cacheReadTokens: 0 },
+    { inputTokens: 100, cacheReadTokens: -1 },
+    { inputTokens: 100, cacheReadTokens: 101 },
+    { inputTokens: 100, cacheReadTokens: 60, cacheWriteTokens: 50 },
+  ])("leaves out the cache hit of a reply that cannot be measured (%j)", (cache) => {
+    expect(sessionMetrics(null, cache)).toEqual([]);
   });
 });
