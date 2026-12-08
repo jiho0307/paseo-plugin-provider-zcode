@@ -1,8 +1,8 @@
-import { join } from "node:path";
+import { join, posix, win32 } from "node:path";
 import { describe, expect, it } from "vitest";
 import {
+  createDesktopVersionReader,
   desktopVersionFromInfoPlist,
-  desktopVersionFromInstallation,
   MissingZCodeEntryError,
   resolveBuiltinConfig,
   type BuiltinConfigSources,
@@ -13,7 +13,7 @@ import type { ZCodeInstallation } from "./install";
 const entry = "/usr/lib/zcode/glm/zcode.cjs";
 const builtin = "/usr/lib/zcode/config/provider/zcode-builtin.json";
 const endpoint = "endpoint-78d7c3bef4024722642626fe3669a799";
-const cache = join(
+const cache = posix.join(
   "/data",
   ".zcode",
   "v2",
@@ -127,24 +127,24 @@ function runtime(
   };
 }
 
-describe("desktopVersionFromInstallation", () => {
+/** The version read once, from a bundle whose files cannot be told apart from new ones. */
+function versionFrom(runtime: DesktopBundleSources): string | undefined {
+  return createDesktopVersionReader({ ...runtime, state: () => undefined })(installation);
+}
+
+describe("the Desktop version of an installation", () => {
   it("reads package.json out of the archive on Node, which opens an .asar file as a file", () => {
-    expect(desktopVersionFromInstallation(installation, runtime({}, archiveOf(packageJson)))).toBe(
-      "4.1.2",
-    );
+    expect(versionFrom(runtime({}, archiveOf(packageJson)))).toBe("4.1.2");
   });
 
   it("reads package.json inside the archive on Electron, which treats an .asar file as a directory", () => {
     expect(
-      desktopVersionFromInstallation(
-        installation,
-        runtime({ [join(installation.appAsarPath, "package.json")]: packageJson }),
-      ),
+      versionFrom(runtime({ [join(installation.appAsarPath, "package.json")]: packageJson })),
     ).toBe("4.1.2");
   });
 
   it("takes the version from Info.plist and leaves the archive alone", () => {
-    const version = desktopVersionFromInstallation(installation, {
+    const version = versionFrom({
       read: (path) => (path === plist ? plistWithVersion : undefined),
       readBytes: () => {
         throw new Error("The archive was read");
@@ -154,7 +154,7 @@ describe("desktopVersionFromInstallation", () => {
   });
 
   it("returns undefined when no file of the bundle holds a version", () => {
-    expect(desktopVersionFromInstallation(installation, runtime())).toBeUndefined();
+    expect(versionFrom(runtime())).toBeUndefined();
   });
 
   it.each([
@@ -167,7 +167,92 @@ describe("desktopVersionFromInstallation", () => {
     ["a package.json without a version", archiveOf('{"name":"zcode"}')],
     ["a package.json with a malformed version", archiveOf('{"version":"4.1"}')],
   ])("returns undefined for %s", (_, bytes) => {
-    expect(desktopVersionFromInstallation(installation, runtime({}, bytes))).toBeUndefined();
+    expect(versionFrom(runtime({}, bytes))).toBeUndefined();
+  });
+});
+
+describe("a reader of the Desktop version", () => {
+  /** A bundle on Node whose archive a test rewrites, which notes every read of the archive. */
+  function nodeBundle() {
+    let archive: Buffer = Buffer.alloc(0);
+    let state = { size: 0, mtimeMs: 0 };
+    const reads: string[] = [];
+    const sources = {
+      read: () => undefined,
+      readBytes: (path: string, position: number, length: number) => {
+        if (path !== installation.appAsarPath) return undefined;
+        reads.push(`${position}:${length}`);
+        return archive.subarray(position, position + length);
+      },
+      state: (path: string) => (path === installation.appAsarPath ? state : undefined),
+    };
+    return {
+      sources,
+      reads,
+      /** Writes the archive as ZCode writes it when it updates: new bytes, new time. */
+      write(bytes: Buffer, mtimeMs: number) {
+        archive = bytes;
+        state = { size: bytes.length, mtimeMs };
+      },
+    };
+  }
+
+  it("opens the archive once for as long as it stays as it is", () => {
+    const bundle = nodeBundle();
+    bundle.write(archiveOf(packageJson), 1);
+    const desktopVersion = createDesktopVersionReader(bundle.sources);
+
+    expect([
+      desktopVersion(installation),
+      desktopVersion(installation),
+      desktopVersion(installation),
+    ]).toEqual(["4.1.2", "4.1.2", "4.1.2"]);
+    // The prefix, the header, and package.json: once.
+    expect(bundle.reads).toEqual([
+      "0:16",
+      `16:${Buffer.byteLength(header(packageJson.length))}`,
+      `${16 + Buffer.byteLength(header(packageJson.length))}:${packageJson.length}`,
+    ]);
+  });
+
+  it("opens the archive again once it was written", () => {
+    const bundle = nodeBundle();
+    bundle.write(archiveOf(packageJson), 1);
+    const desktopVersion = createDesktopVersionReader(bundle.sources);
+    const before = desktopVersion(installation);
+
+    bundle.write(archiveOf('{"version":"4.2.0"}'), 2);
+
+    expect([before, desktopVersion(installation)]).toEqual(["4.1.2", "4.2.0"]);
+    expect(bundle.reads).toHaveLength(6);
+  });
+
+  it("remembers no version from an archive that holds none", () => {
+    const bundle = nodeBundle();
+    bundle.write(archiveOf('{"name":"zcode"}'), 1);
+    const desktopVersion = createDesktopVersionReader(bundle.sources);
+
+    expect([desktopVersion(installation), desktopVersion(installation)]).toEqual([
+      undefined,
+      undefined,
+    ]);
+    // A file that is still being written may hold the version a moment later.
+    expect(bundle.reads).toHaveLength(6);
+  });
+
+  it("opens the archive every time when its state cannot be looked at", () => {
+    const bundle = nodeBundle();
+    bundle.write(archiveOf(packageJson), 1);
+    const desktopVersion = createDesktopVersionReader({
+      ...bundle.sources,
+      state: () => undefined,
+    });
+
+    expect([desktopVersion(installation), desktopVersion(installation)]).toEqual([
+      "4.1.2",
+      "4.1.2",
+    ]);
+    expect(bundle.reads).toHaveLength(6);
   });
 });
 
@@ -218,7 +303,7 @@ describe("resolveBuiltinConfig", () => {
       env: { ZCODE_DATA_BASE_DIR: "D:\\data" },
     };
     const windowsBuiltin = "D:\\Apps\\ZCode\\resources\\config\\provider\\zcode-builtin.json";
-    const windowsCache = join(
+    const windowsCache = win32.join(
       "D:\\data",
       ".zcode",
       "v2",
