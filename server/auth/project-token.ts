@@ -372,9 +372,11 @@ export function createProjectTokenResolver(
 
     const zcodeKey = keys.data.data.find((entry) => entry.name === ZCODE_KEY_NAME);
     if (!zcodeKey) {
+      // ZCode Desktop creates the key when it first asks ZCode for a token, which a prompt makes
+      // it do. Opening Desktop alone does not.
       throw new ProjectTokenError(
         "project_token_key_missing",
-        "No zcode-api-key found; open ZCode Desktop once to provision it",
+        "No zcode-api-key found; send a prompt in ZCode Desktop, which creates it",
       );
     }
 

@@ -60,6 +60,8 @@ interface ResolverHooks {
   store?(): Record<string, string>;
   /** The organizations of the account, in the order ZCode lists them. */
   organizations?(): readonly unknown[];
+  /** The keys of the project a token is asked for. */
+  apiKeys?(): readonly unknown[];
   /** The version a token is asked for in the name of, which is that of the Desktop app. */
   clientVersion?: string;
   /** Runs before ZCode answers a request for the token. */
@@ -89,7 +91,7 @@ function createResolver(answers: TokenAnswer[], nowMs: () => number, hooks: Reso
         };
       }
       if (url.endsWith("/api_keys")) {
-        return { data: [{ apiKey: "key-1", name: "zcode-api-key" }] };
+        return { data: hooks.apiKeys?.() ?? [{ apiKey: "key-1", name: "zcode-api-key" }] };
       }
       if (url.endsWith("/access_tokens")) {
         hooks.beforeTokenResponse?.();
@@ -389,6 +391,22 @@ describe("the version a token is asked for in the name of", () => {
     await resolver.resolve("zai");
 
     expect(tokenBodies).toEqual([JSON.stringify({ clientType: "zcode", clientVersion: named })]);
+  });
+});
+
+describe("the key a token is asked for", () => {
+  it("fails an account without the key with the prompt in ZCode Desktop that creates it", async () => {
+    // ZCode Desktop creates the key when it first asks ZCode for a token, which a prompt does.
+    const { resolver, requests } = createResolver([], () => START_MS, { apiKeys: () => [] });
+
+    const failure: unknown = await resolver.resolve("zai").catch((error: unknown) => error);
+
+    expect(failure).toMatchObject({
+      name: "ProjectTokenError",
+      code: "project_token_key_missing",
+      message: "No zcode-api-key found; send a prompt in ZCode Desktop, which creates it",
+    });
+    expect(tokenRequests(requests)).toEqual([]);
   });
 });
 
