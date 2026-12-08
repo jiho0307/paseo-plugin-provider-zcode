@@ -16,7 +16,8 @@ import {
 } from "./catalog";
 
 describe("DEFAULT_ZCODE_MODES", () => {
-  it("offers the ZCode desktop permission modes with their desktop labels", () => {
+  it("offers the ZCode desktop permission modes with their desktop labels and permission tiers", () => {
+    // Paseo derives the tier of a mode from its color only until 2027-06, and reads this alone after.
     expect(DEFAULT_ZCODE_MODES).toEqual([
       {
         id: "build",
@@ -24,6 +25,7 @@ describe("DEFAULT_ZCODE_MODES", () => {
         description: "Ask before file changes.",
         icon: "Shield",
         colorTier: "safe",
+        permissionTier: "safe",
       },
       {
         id: "guarded",
@@ -31,6 +33,7 @@ describe("DEFAULT_ZCODE_MODES", () => {
         description: "Ask when there's risk",
         icon: "ShieldCheck",
         colorTier: "moderate",
+        permissionTier: "moderate",
       },
       {
         id: "yolo",
@@ -38,6 +41,7 @@ describe("DEFAULT_ZCODE_MODES", () => {
         description: "Run with fewer confirmations.",
         icon: "ShieldOff",
         colorTier: "dangerous",
+        permissionTier: "dangerous",
         isUnattended: true,
       },
     ]);
