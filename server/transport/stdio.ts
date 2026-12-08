@@ -100,6 +100,10 @@ interface PendingRequest {
   cleanup: () => void;
 }
 
+// How long the output of a process that ended is waited for. A pipe ends it at once, unless the
+// process handed its output on to another that keeps it open.
+const DEFAULT_OUTPUT_END_MS = 1_000;
+
 export interface StdioTransportOptions {
   /**
    * Receives what is wrong with lines ZCode wrote that are not protocol messages: the first three
@@ -108,6 +112,8 @@ export interface StdioTransportOptions {
    * error of a close listener, which is reported instead of thrown.
    */
   warn?(message: string): void;
+  /** How long output is waited for once the process ended. */
+  outputEndMs?: number;
 }
 
 export function createStdioTransport(
@@ -117,6 +123,7 @@ export function createStdioTransport(
   let nextRequestId = 1;
   let closed = false;
   let stdoutRemainder = Buffer.alloc(0);
+  let offStdoutEnd = () => {};
   // A pipe may cut a character of the diagnostics between two reads.
   const stderrDecoder = new StringDecoder("utf8");
 
@@ -155,6 +162,7 @@ export function createStdioTransport(
       }
     }
     offStdout();
+    offStdoutEnd();
     offStderr();
     offExit();
     offError();
@@ -299,7 +307,20 @@ export function createStdioTransport(
       signal !== null
         ? `ZCode process exited with signal ${signal}`
         : `ZCode process exited with code ${code ?? "unknown"}`;
-    finalizeClose(new ZCodeTransportClosedError(reason));
+    // Node reports the exit of a child while what it wrote may still be on its way, so the output
+    // is read until it ends. A process that handed its output on to another never ends it, which
+    // is why the wait is bounded.
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    function end(): void {
+      clearTimeout(timer);
+      finalizeClose(new ZCodeTransportClosedError(reason));
+    }
+    offExit();
+    offStdoutEnd = channel.onStdoutEnd(end);
+    if (!closed) {
+      timer = setTimeout(end, options.outputEndMs ?? DEFAULT_OUTPUT_END_MS);
+      timer.unref();
+    }
   });
 
   // The error names a process that never ran, so what waited on it would wait for a timeout.

@@ -18,6 +18,7 @@ class FakeProcessChannel implements ProcessChannel {
 
   private readonly stdoutEmitter = new EventEmitter();
   private readonly stderrEmitter = new EventEmitter();
+  private readonly stdoutEndListeners: Array<() => void> = [];
   private readonly exitListeners: Array<
     (code: number | null, signal: NodeJS.Signals | null) => void
   > = [];
@@ -35,6 +36,16 @@ class FakeProcessChannel implements ProcessChannel {
     this.stdoutEmitter.on("data", listener);
     return () => {
       this.stdoutEmitter.off("data", listener);
+    };
+  }
+
+  onStdoutEnd(listener: () => void): () => void {
+    this.stdoutEndListeners.push(listener);
+    return () => {
+      const idx = this.stdoutEndListeners.indexOf(listener);
+      if (idx >= 0) {
+        this.stdoutEndListeners.splice(idx, 1);
+      }
     };
   }
 
@@ -84,12 +95,73 @@ class FakeProcessChannel implements ProcessChannel {
     this.stderrEmitter.emit("data", chunk);
   }
 
+  /** The exit, followed by the end of the output the way a pipe ends it when its writer left. */
   emitExit(code: number | null, signal: NodeJS.Signals | null): void {
+    this.emitExitHoldingOutput(code, signal);
+    this.emitStdoutEnd();
+  }
+
+  /** The exit alone, while output of the process is still to be read. */
+  emitExitHoldingOutput(code: number | null, signal: NodeJS.Signals | null): void {
     for (const listener of Array.from(this.exitListeners)) {
       listener(code, signal);
     }
   }
+
+  emitStdoutEnd(): void {
+    for (const listener of Array.from(this.stdoutEndListeners)) {
+      listener();
+    }
+  }
 }
+
+describe("the exit of the ZCode process", () => {
+  function requestOf(transport: ZCodeTransport) {
+    return transport.request(
+      "runtime/capabilities",
+      { probe: true },
+      { resultSchema: z.object({ ok: z.boolean() }) },
+    );
+  }
+
+  it("reads an answer that was still on its way before it reports the exit", async () => {
+    const channel = new FakeProcessChannel();
+    const transport = createStdioTransport(channel);
+    const pending = requestOf(transport);
+    const closed: Array<Error | undefined> = [];
+    transport.onClose((error) => closed.push(error));
+
+    // Node reports the exit of a child while its output may still be on its way.
+    channel.emitExitHoldingOutput(0, null);
+    channel.pushStdout(`${JSON.stringify({ id: 1, result: { ok: true } })}\n`);
+    expect(closed).toEqual([]);
+
+    channel.emitStdoutEnd();
+
+    await expect(pending).resolves.toEqual({ ok: true });
+    expect(closed).toEqual([new ZCodeTransportClosedError("ZCode process exited with code 0")]);
+  });
+
+  it("reports the exit without the rest of the output once a moment passed", async () => {
+    const channel = new FakeProcessChannel();
+    const transport = createStdioTransport(channel, { outputEndMs: 20 });
+    const pending = requestOf(transport);
+    const closed = Promise.withResolvers<Error | undefined>();
+    transport.onClose((error) => closed.resolve(error));
+    // A process that handed its output on to another never ends it.
+    channel.emitExitHoldingOutput(1, null);
+
+    await expect(closed.promise).resolves.toEqual(
+      new ZCodeTransportClosedError("ZCode process exited with code 1"),
+    );
+    await expect(pending).rejects.toThrow("ZCode process exited with code 1");
+
+    // What arrives after that belongs to a transport that is closed.
+    channel.pushStdout(`${JSON.stringify({ id: 1, result: { ok: true } })}\n`);
+    channel.emitStdoutEnd();
+    expect(channel.terminated).toBe(false);
+  });
+});
 
 describe("the stderr of the ZCode process", () => {
   it("passes a character on whole that arrived in two pieces", async () => {

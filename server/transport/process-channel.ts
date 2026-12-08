@@ -20,6 +20,11 @@ export interface ProcessChannel {
   writeStdin(chunk: string): void;
   endStdin(): void;
   onStdout(listener: (chunk: Buffer) => void): () => void;
+  /**
+   * Reports that the output of the process ended, after its last byte was read. Called at once
+   * when it ended before the listener came.
+   */
+  onStdoutEnd(listener: () => void): () => void;
   onStderr(listener: (chunk: Buffer) => void): () => void;
   onExit(listener: (code: number | null, signal: NodeJS.Signals | null) => void): () => void;
   /**
@@ -63,6 +68,17 @@ export function spawnZCodeProcessChannel(
       }
     });
   });
+  // The output can end before or after the exit is reported, and a listener that comes after it
+  // ended is told at once rather than never.
+  const stdoutEndListeners = new Set<() => void>();
+  let stdoutEnded = false;
+  child.stdout.once("end", () => {
+    stdoutEnded = true;
+    for (const listener of Array.from(stdoutEndListeners)) {
+      listener();
+    }
+    stdoutEndListeners.clear();
+  });
   // A frame written in the moment between the exit of the child and the event that reports it
   // reaches nobody, and its write fails. An error of the input that nobody listens to would end
   // this process, with every session the daemon runs through the plugin. The exit that follows
@@ -83,6 +99,16 @@ export function spawnZCodeProcessChannel(
       child.stdout.on("data", listener);
       return () => {
         child.stdout.off("data", listener);
+      };
+    },
+    onStdoutEnd(listener) {
+      if (stdoutEnded) {
+        listener();
+        return () => {};
+      }
+      stdoutEndListeners.add(listener);
+      return () => {
+        stdoutEndListeners.delete(listener);
       };
     },
     onStderr(listener) {
