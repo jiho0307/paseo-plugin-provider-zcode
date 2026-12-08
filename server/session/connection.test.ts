@@ -240,12 +240,13 @@ describe("a connection whose ZCode process ended", () => {
     ]);
     const methods = (process: Process) => process.calls.map(({ method }) => method);
     expect(methods(first)).toEqual([
-      "v4/command",
+      "session/create",
       "v4/conversation/subscribe",
       "workspace/readPresentation",
       "skills/referenceCatalog",
     ]);
     expect(methods(second)).toEqual([
+      "session/resume",
       "v4/conversation/subscribe",
       "workspace/readPresentation",
       "skills/referenceCatalog",

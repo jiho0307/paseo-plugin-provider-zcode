@@ -1,4 +1,3 @@
-import { randomUUID } from "node:crypto";
 import { publishCommands } from "./commands";
 import type {
   ProviderCatalog,
@@ -21,7 +20,7 @@ import {
   syncZCodeConfig,
   UnavailableZCodeModelError,
 } from "./configuration";
-import type { ActiveSession, SessionFrame } from "./state";
+import { ZCODE_CRON_TOOL_DENYLIST, type ActiveSession, type SessionFrame } from "./state";
 import { createFrameRecovery } from "./recovery";
 import { reconcileQueuedInputs, type QueuedInputsFactory } from "./queued-inputs";
 import {
@@ -37,24 +36,7 @@ const persistenceDataSchema = z.object({
 });
 
 const createSessionResultSchema = z.object({
-  status: z.string().optional(),
-  result: z
-    .object({
-      type: z.literal("createSession"),
-      sessionId: z.string().min(1),
-    })
-    .optional(),
-  ack: z
-    .object({
-      status: z.string().optional(),
-      result: z
-        .object({
-          type: z.literal("createSession"),
-          sessionId: z.string().min(1),
-        })
-        .optional(),
-    })
-    .optional(),
+  session: z.object({ sessionId: z.string().min(1) }),
 });
 
 const subscribeAckResultSchema = z.object({
@@ -75,7 +57,6 @@ function parsePersistedZCodeSessionId(persistence: ProviderPersistence | undefin
 
 interface OpenSessionContext {
   transport: ZCodeTransport;
-  clientId: string;
   connectionId: string;
   capabilities: readonly string[];
   getCatalog: () => ProviderCatalog;
@@ -95,7 +76,6 @@ export async function openSession(
   input: Extract<ProviderInput, { type: "session.open" }>,
   {
     transport,
-    clientId,
     connectionId,
     capabilities,
     getCatalog,
@@ -136,15 +116,6 @@ export async function openSession(
     const planEnabled = parsePlanModeChange(input.config.providerOptions) ?? false;
 
     const modelSelection = buildZCodeModelSelection(providerId, requestedModelId, thinkingOption);
-    const createConfig = {
-      ...(modelSelection ? { modelSelection } : {}),
-      ...(providerId ? { provider: providerId } : {}),
-      ...(requestedModelId ? { model: requestedModelId } : {}),
-      ...(thinkingOption ? { thought: thinkingOption } : {}),
-      ...(mode ? { mode } : {}),
-      planEnabled,
-    };
-
     const persistedSessionId = parsePersistedZCodeSessionId(input.persistence);
     let zcodeSessionId = persistedSessionId;
     const replayHistory = zcodeSessionId !== null && input.history === "replay";
@@ -154,28 +125,25 @@ export async function openSession(
     );
 
     if (!zcodeSessionId) {
+      // V3 `session/create`, because V4 `createSession` has no tool exclusion and a later
+      // `session/resume` cannot add one to the runtime it already started.
       const created = await transport.request(
-        "v4/command",
+        "session/create",
         {
-          commandId: randomUUID(),
-          clientId,
-          sessionId: null,
-          type: "createSession",
-          payload: {
-            workspaceId: input.config.cwd,
-            cwd: input.config.cwd,
-            ...(mcpServers ? { mcpServers } : {}),
-            ...(Object.keys(createConfig).length > 0 ? { config: createConfig } : {}),
-          },
-          issuedAt: Date.now(),
+          workspace: { workspacePath: input.config.cwd, workspaceKey: input.config.cwd },
+          mode,
+          ...(modelSelection ? { model: modelSelection } : {}),
+          ...(thinkingOption ? { thoughtLevel: thinkingOption } : {}),
+          // V3 `session/create` stores a new session at once unless it is told to wait. The V4
+          // `createSession` it replaces made a draft, which ZCode stores from its first input on.
+          // That is why a session without input is never ended for its idle time.
+          persistence: "deferred",
+          ...(mcpServers ? { mcpServers } : {}),
+          toolDenylist: ZCODE_CRON_TOOL_DENYLIST,
         },
         { resultSchema: createSessionResultSchema, timeoutMs: 15_000 },
       );
-
-      zcodeSessionId = created.result?.sessionId ?? created.ack?.result?.sessionId ?? null;
-      if (!zcodeSessionId) {
-        throw new Error("ZCode createSession did not return a sessionId");
-      }
+      zcodeSessionId = created.session.sessionId;
     }
 
     const topic = `conversation/${zcodeSessionId}`;
@@ -186,11 +154,16 @@ export async function openSession(
     // The subscribe ACK and initial frames can arrive in the same stdout chunk.
     const pendingFrames: SessionFrame[] = [];
     openingFrames.set(topic, pendingFrames);
-    if (persistedSessionId && mcpServers) {
-      // V4 cold subscription cannot pass MCP configuration to the resumed runtime.
+    if (persistedSessionId) {
+      // A V4 cold subscription cannot pass MCP servers or the tool exclusion, which ZCode does not
+      // store, to the resumed runtime.
       await transport.request(
         "session/resume",
-        { sessionId: persistedSessionId, mcpServers },
+        {
+          sessionId: persistedSessionId,
+          ...(mcpServers ? { mcpServers } : {}),
+          toolDenylist: ZCODE_CRON_TOOL_DENYLIST,
+        },
         {
           resultSchema: z.object({
             session: z.object({ sessionId: z.literal(persistedSessionId) }),

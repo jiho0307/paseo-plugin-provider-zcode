@@ -45,13 +45,7 @@ export function createFakeZCodeTransport(initialFrame?: ZCodeNotification) {
           typeof params === "object" && params !== null && "type" in params
             ? (params as { type?: unknown }).type
             : undefined;
-        if (type === "createSession") {
-          result = {
-            status: "accepted",
-            commandId: "cmd-1",
-            result: { type: "createSession", sessionId: "zcode-sess-1" },
-          };
-        } else if (type === "sendText" || type === "sendGoalCommand") {
+        if (type === "sendText" || type === "sendGoalCommand") {
           await beforePromptAck?.();
           result = promptAck;
         } else if (type === "cancelBackgroundWork") {
@@ -61,6 +55,8 @@ export function createFakeZCodeTransport(initialFrame?: ZCodeNotification) {
         } else {
           result = { status: "accepted", commandId: "cmd-next" };
         }
+      } else if (method === "session/create") {
+        result = { session: { sessionId: "zcode-sess-1" } };
       } else if (method === "session/compact") {
         result = { compact: { state: compactState } };
       } else if (method === "session/resume") {

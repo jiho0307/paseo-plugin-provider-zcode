@@ -119,7 +119,7 @@ describe("ZCode provider recovery", () => {
       },
     });
     expect(fake.calls.map(({ method }) => method)).toEqual([
-      "v4/command",
+      "session/create",
       "v4/conversation/subscribe",
       "v4/conversation/unsubscribe",
     ]);

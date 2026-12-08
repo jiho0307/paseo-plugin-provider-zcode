@@ -1344,6 +1344,7 @@ describe("createZCodeProvider", () => {
         { name: "paseo", type: "http", url: "http://127.0.0.1:6767/mcp", headers: [] },
         { name: "files", scope: "user", command: "fs-mcp", args: [], env: [] },
       ],
+      toolDenylist: ["CronCreate", "CronUpdate", "CronDelete", "CronList"],
     });
     expect(fake.calls[1]?.params).toMatchObject({
       topic: "conversation/zcode-existing-99",
@@ -1372,6 +1373,53 @@ describe("createZCodeProvider", () => {
           cachedInputTokens: 20,
           contextWindowUsedTokens: 125,
           contextWindowMaxTokens: 1_000_000,
+        },
+      },
+    ]);
+
+    await connection.close();
+  });
+
+  it("resumes a saved session without MCP servers so ZCode keeps the Cron tools hidden", async () => {
+    const fake = createFakeZCodeTransport();
+    const provider = createZCodeProvider({
+      createTransport: () => fake.transport,
+      prepareTransport: async () => {},
+      pinBuiltinConfig: keepBuiltinConfigInPlace,
+      resolveCatalog: () => ({ models: [], modes: DEFAULT_ZCODE_MODES }),
+    });
+    const connection = await provider.connect({
+      versions: [1],
+      capabilities: ["prompt.message", "session.persistence"],
+      launch: desktopLaunch(),
+    });
+    await connection.send({
+      type: "session.open",
+      requestId: "req-resume",
+      sessionId: "paseo-resumed",
+      config: DEFAULT_SESSION_CONFIG,
+      persistence: {
+        version: 1,
+        data: { zcodeSessionId: "zcode-existing-7", workspacePath: "/tmp/workspace" },
+      },
+      history: "skip",
+    });
+    await flushMicrotasks();
+
+    expect(fake.calls.slice(0, 2)).toEqual([
+      {
+        method: "session/resume",
+        params: {
+          sessionId: "zcode-existing-7",
+          toolDenylist: ["CronCreate", "CronUpdate", "CronDelete", "CronList"],
+        },
+      },
+      {
+        method: "v4/conversation/subscribe",
+        params: {
+          topic: "conversation/zcode-existing-7",
+          connectionId: expect.any(String),
+          clientMode: "desktop-continuous",
         },
       },
     ]);
@@ -1514,28 +1562,24 @@ describe("createZCodeProvider", () => {
     });
     await flushMicrotasks();
 
-    expect(fake.calls[0]).toMatchObject({
-      method: "v4/command",
+    expect(fake.calls[0]).toEqual({
+      method: "session/create",
       params: {
-        type: "createSession",
-        payload: {
-          workspaceId: "/tmp/workspace",
-          cwd: "/tmp/workspace",
-          config: {
-            provider: "account:zai-individual-coding-plan",
-            model: "GLM-5.3-Flash",
-            thought: "max",
-            mode: "guarded",
-            planEnabled: true,
-            modelSelection: {
-              providerId: "account:zai-individual-coding-plan",
-              modelId: "GLM-5.3-Flash",
-              options: { reasoningLevel: "max" },
-            },
-          },
+        workspace: { workspacePath: "/tmp/workspace", workspaceKey: "/tmp/workspace" },
+        mode: "guarded",
+        model: {
+          providerId: "account:zai-individual-coding-plan",
+          modelId: "GLM-5.3-Flash",
+          options: { reasoningLevel: "max" },
         },
+        thoughtLevel: "max",
+        persistence: "deferred",
+        toolDenylist: ["CronCreate", "CronUpdate", "CronDelete", "CronList"],
       },
     });
+    expect(
+      events.find((event) => event.type === "session.config" && event.sessionId === "paseo-cfg"),
+    ).toMatchObject({ config: { providerOptions: { plan_mode: true } } });
 
     events.length = 0;
     fake.calls.length = 0;
@@ -1627,6 +1671,7 @@ describe("createZCodeProvider", () => {
             modelId: "GLM-5-Turbo",
             options: { reasoningLevel: "enabled" },
           },
+          toolDisallowlist: ["CronCreate", "CronUpdate", "CronDelete", "CronList"],
         },
       },
     });
@@ -1670,16 +1715,17 @@ describe("createZCodeProvider", () => {
     });
     await flushMicrotasks();
 
-    expect(fake.calls[0]).toMatchObject({
-      method: "v4/command",
+    expect(fake.calls[0]).toEqual({
+      method: "session/create",
       params: {
-        type: "createSession",
-        payload: {
-          mcpServers: [
-            { name: "paseo", type: "http", url: "http://127.0.0.1:6767/mcp", headers: [] },
-            { name: "files", scope: "user", command: "fs-mcp", args: [], env: [] },
-          ],
-        },
+        workspace: { workspacePath: "/tmp/workspace", workspaceKey: "/tmp/workspace" },
+        mode: "build",
+        persistence: "deferred",
+        mcpServers: [
+          { name: "paseo", type: "http", url: "http://127.0.0.1:6767/mcp", headers: [] },
+          { name: "files", scope: "user", command: "fs-mcp", args: [], env: [] },
+        ],
+        toolDenylist: ["CronCreate", "CronUpdate", "CronDelete", "CronList"],
       },
     });
     expect(loadedFor).toEqual(["/tmp/workspace"]);

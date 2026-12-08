@@ -9,8 +9,9 @@ only Paseo's servers would remove the user's and the workspace's servers.
 
 ## Decision
 
-`createSession.mcpServers` is sent only when Paseo attaches MCP servers to the session. The plugin
-then rebuilds the config ZCode loads on its own, with ZCode's rules, and sends it along.
+`session/create`'s `mcpServers` is sent only when Paseo attaches MCP servers to the session (see
+[Record 7](0007-hide-the-zcode-cron-tools.md)). The plugin then rebuilds the config ZCode loads on
+its own, with ZCode's rules, and sends it along.
 [Resuming a session with MCP](0010-restore-mcp-before-v4-subscription.md) uses the same merge.
 
 - Workspace configs from the git root down to the working directory (`zcode.json` and

@@ -23,7 +23,6 @@ const DEFAULT_SESSION_CONFIG: ProviderSessionConfig = {
 
 const topicParamsSchema = z.object({ topic: z.string() });
 const rowsRangeParamsSchema = z.object({ sessionId: z.string(), beforeRowId: z.number() });
-const commandParamsSchema = z.object({ type: z.string() });
 
 function completeFrame(
   topic: string,
@@ -87,16 +86,12 @@ function createSubsessionFakeTransport(topics: Record<string, TopicFixture>) {
       calls.push({ method, params });
       let result: unknown = {};
       if (method === "v4/command") {
-        const parsed = commandParamsSchema.safeParse(params);
-        if (parsed.success && parsed.data.type === "createSession") {
-          result = {
-            status: "accepted",
-            commandId: "cmd-create",
-            result: { type: "createSession", sessionId: "zcode-parent" },
-          };
-        } else {
-          result = { status: "accepted", commandId: "cmd-next" };
-        }
+        result = { status: "accepted", commandId: "cmd-next" };
+      } else if (method === "session/create") {
+        result = { session: { sessionId: "zcode-parent" } };
+      } else if (method === "session/resume") {
+        const { sessionId } = z.object({ sessionId: z.string() }).parse(params);
+        result = { session: { sessionId } };
       } else if (method === "v4/conversation/subscribe") {
         const { topic } = topicParamsSchema.parse(params);
         const fixture = topics[topic];

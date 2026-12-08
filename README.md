@@ -218,8 +218,9 @@ ZCode tool calls appear in the Paseo timeline as follows.
 
 The plugin launches the `zcode.cjs` of the installed ZCode Desktop as `app-server --stdio` with the
 runtime of the daemon process and communicates over stdio, primarily using ZCode Protocol V4. It
-uses V3 `session/resume` to
-[restore MCP servers before subscribing](docs/decisions/0010-restore-mcp-before-v4-subscription.md)
+uses V3 `session/create` and `session/resume` to
+[hide the ZCode Cron tools](docs/decisions/0007-hide-the-zcode-cron-tools.md) for the whole session
+and to [restore MCP servers before subscribing](docs/decisions/0010-restore-mcp-before-v4-subscription.md),
 and V3 `session/compact` to [pass custom compaction instructions](docs/decisions/0011-forward-custom-compaction-instructions.md).
 On installation, Paseo runs `npm ci` on the daemon host to install runtime dependencies.
 

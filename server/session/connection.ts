@@ -676,7 +676,6 @@ export async function createConnection(
         void whenZCodeRuns(input, () =>
           openSession(input, {
             transport,
-            clientId,
             connectionId,
             capabilities,
             getCatalog,

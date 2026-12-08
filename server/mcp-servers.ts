@@ -33,7 +33,7 @@ export interface ZCodeMcpHttpServer extends ZCodeMcpServerOptions {
   oauth?: Record<string, string>;
 }
 
-/** One entry of `createSession.mcpServers`, in ZCode's strict wire shape. */
+/** One entry of `session/create` and `session/resume` `mcpServers`, in ZCode's strict wire shape. */
 export type ZCodeMcpServer = ZCodeMcpStdioServer | ZCodeMcpHttpServer;
 
 /** The MCP servers ZCode itself would load for a working directory. */

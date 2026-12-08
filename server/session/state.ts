@@ -3,6 +3,17 @@ import type { V4SessionConfig, V4SessionProjection } from "../v4/projection";
 import type { FrameRecovery } from "./recovery";
 import type { QueuedInputs } from "./queued-inputs";
 
+/**
+ * ZCode's Cron tools call automation RPCs that only ZCode Desktop handles.
+ * See docs/decisions/0007-hide-the-zcode-cron-tools.md.
+ */
+export const ZCODE_CRON_TOOL_DENYLIST = [
+  "CronCreate",
+  "CronUpdate",
+  "CronDelete",
+  "CronList",
+] as const;
+
 export interface ActiveSession {
   paseoSessionId: string;
   parentSessionId?: string;

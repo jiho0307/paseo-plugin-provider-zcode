@@ -9,7 +9,7 @@ import { renderPromptAttachmentAsText } from "../prompt-attachments";
 import type { ZCodeTransport } from "../transport/stdio";
 import { uploadImage, type ZCodeAttachmentRef } from "../v4/attachment-upload";
 import { buildZCodeModelSelection } from "./configuration";
-import type { ActiveSession } from "./state";
+import { ZCODE_CRON_TOOL_DENYLIST, type ActiveSession } from "./state";
 
 const promptAckSchema = z.object({
   status: z.enum(["accepted", "rejected", "stale", "duplicate", "noop", "failed"]),
@@ -366,9 +366,10 @@ export async function sendPrompt(
                 }),
                 ...(attachments.length > 0 ? { attachments } : {}),
                 ...(steering ? { requestedDelivery: "guide" } : {}),
-                // ZCode's Cron tools require a host that handles automation RPCs.
-                // See docs/decisions/0007-hide-the-zcode-cron-tools.md.
-                toolDisallowlist: ["CronCreate", "CronUpdate", "CronDelete", "CronList"],
+                // The session already denies the Cron tools; this turn-level copy also makes ZCode
+                // wait for MCP servers before the first model request, which keeps the tool list
+                // and its prompt cache stable. See docs/decisions/0007-hide-the-zcode-cron-tools.md.
+                toolDisallowlist: ZCODE_CRON_TOOL_DENYLIST,
               }
             : { text: goalObjective, displayText: text }),
           ...(modelSelection ? { modelSelection } : {}),
