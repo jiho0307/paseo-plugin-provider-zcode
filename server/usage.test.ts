@@ -8,9 +8,15 @@ import {
   keyringBindingPath,
   type KeyringSources,
 } from "./auth/credential-keyring";
+import { encryptV2EnvForTest } from "./auth/credential-fixtures";
 import type { CredentialStoreDependencies } from "./auth/credential-store";
 import { installationFromEntry, type ZCodeInstallation } from "./install";
-import { createZaiUsageSource, parseZaiUsage, pickZaiUsageSource } from "./usage";
+import {
+  createZaiUsageSource,
+  parseZaiUsage,
+  pickZaiUsageSource,
+  UnknownUsageAccountError,
+} from "./usage";
 
 /** A data directory with a sign-in, below a ZCode layout that no fixed location holds. */
 const directory = resolve("/zcode-elsewhere");
@@ -99,6 +105,81 @@ const sealedSignIn = JSON.stringify({
   "oauth:zai:access_token": `enc:v2:os:${"a".repeat(24)}:AAAA.BBBB.CCCC`,
 });
 
+/** The only account discovery found, which the report is asked for. */
+function sole<T>(items: readonly T[]): T {
+  const [only] = items;
+  if (!only) {
+    throw new Error("Discovery found no account");
+  }
+  return only;
+}
+
+/** A personal configuration holding a Coding Plan key, which is a login of its own. */
+const personalConfigWithKey = {
+  config: {
+    providerConfigRules: {
+      providerRules: [
+        {
+          providerId: "zai-api",
+          templateId: "zai-api",
+          config: { access: { type: "zhipu-coding-plan-api-key", apiKey: "sk-desktop" } },
+        },
+      ],
+    },
+  },
+};
+
+/** A sign-in sealed with the secret of a launch, which the store opens for that launch alone. */
+function signInSealedWith(secret: string): string {
+  return JSON.stringify({
+    "oauth:zai:access_token": encryptV2EnvForTest("Bearer zai-jwt", secret),
+  });
+}
+
+/** Answers the three requests that mint a project token from the key of one project. */
+function tokenExchange(): (url: string, init: RequestInit) => Promise<unknown> {
+  return async function fetchJson(url) {
+    if (url.endsWith("/getCustomerInfo")) {
+      return {
+        data: {
+          organizations: [
+            {
+              organizationId: "org-1",
+              organizationName: "默认机构",
+              projects: [{ projectId: "project-1", projectName: "默认项目" }],
+            },
+          ],
+        },
+      };
+    }
+    if (url.endsWith("/api_keys")) {
+      return { data: [{ apiKey: "key-1", name: "zcode-api-key" }] };
+    }
+    return {
+      code: 200,
+      data: {
+        accessToken: "project-token",
+        tokenType: "Bearer",
+        expiresIn: 3_600,
+        // 2100-01-01, after the clock of any run.
+        expiresAt: 4_102_444_800,
+      },
+    };
+  };
+}
+
+/** Asks Z.ai for the quota, which answers with the authorization each request carried. */
+function quotaServer(status: number, body: unknown = null) {
+  const authorizations: string[] = [];
+  return {
+    authorizations,
+    async fetch(_url: string, init: RequestInit): Promise<Response> {
+      authorizations.push(new Headers(init.headers).get("Authorization") ?? "");
+      return Response.json(body, { status });
+    },
+  };
+}
+
 describe("the Z.ai usage source", () => {
   it("records the entry of the launch in the account that discovery finds", async () => {
     const readers: Array<ZCodeInstallation | undefined> = [];
@@ -122,10 +203,104 @@ describe("the Z.ai usage source", () => {
     expect(readers).toEqual([installationFromEntry(entry, process.platform)]);
   });
 
-  it("fetches with the keyring binding of the installation that the account names", async () => {
+  it("finds the logins of a directory whose store the secret of the launch seals", async () => {
+    const secret = "the-secret-of-the-launch";
+    const usage = createZaiUsageSource({
+      createCredentialStoreDependencies: (env, installation) =>
+        storeOfInstallation(env, installation, [], {
+          [credentialsPath]: signInSealedWith(secret),
+        }),
+      readPersonalProviderConfigFile: () => null,
+    });
+
+    expect(
+      await usage.discover({
+        kind: "global",
+        launch: { ...launch, env: { ...launch.env, ZCODE_CREDENTIAL_SECRET: secret } },
+      }),
+    ).toEqual([
+      {
+        key: hashAccountKey(credentialsPath),
+        harness: "ZCode",
+        input: { baseDir: dataDirectory, personalConfigFile, source: "account", entry },
+      },
+    ]);
+  });
+
+  it("reads a report through the environment that discovery found the account with", async () => {
+    const secret = "the-secret-of-the-launch";
+    const sealedLaunch: ProviderLaunch = {
+      ...launch,
+      env: { ...launch.env, ZCODE_CREDENTIAL_SECRET: secret },
+    };
+    const created: Array<Readonly<Record<string, string | undefined>>> = [];
+    const quota = quotaServer(200, {
+      code: 200,
+      success: true,
+      data: {
+        level: "max",
+        limits: [{ type: "TOKENS_LIMIT", unit: 3, number: 5, percentage: 40 }],
+      },
+    });
+    const usage = createZaiUsageSource({
+      createCredentialStoreDependencies: (env, installation) => {
+        created.push(env);
+        return storeOfInstallation(env, installation, [], {
+          [credentialsPath]: signInSealedWith(secret),
+        });
+      },
+      readPersonalProviderConfigFile: () => null,
+      fetchJson: tokenExchange(),
+      fetch: quota.fetch,
+    });
+    const account = sole(await usage.discover({ kind: "global", launch: sealedLaunch }));
+
+    const report = await usage.fetch(account.input);
+
+    expect(quota.authorizations).toEqual(["project-token"]);
+    expect(report).toEqual({
+      status: "available",
+      planLabel: "GLM Coding Max",
+      windows: [
+        {
+          id: "five_hour",
+          label: "5-hour",
+          shortLabel: "5h",
+          durationSeconds: 18_000,
+          usedPct: 40,
+          remainingPct: 60,
+          resetsAt: null,
+          summary: true,
+        },
+      ],
+    });
+    // One reader serves the discovery and the report, made with the environment of the launch.
+    expect(created).toEqual([sealedLaunch.env]);
+  });
+
+  it("refuses a report for an account that no discovery of this process found", async () => {
+    const made: string[] = [];
+    const usage = createZaiUsageSource({
+      createCredentialStoreDependencies: (env) => {
+        made.push(env.ZCODE_DATA_BASE_DIR ?? "");
+        return storeIn({});
+      },
+      readPersonalProviderConfigFile: () => null,
+    });
+
+    // A reader made here would know nothing of the environment the account was found with.
+    await expect(
+      usage.fetch({ baseDir: dataDirectory, personalConfigFile, source: "account", entry }),
+    ).rejects.toThrow(UnknownUsageAccountError);
+    expect(made).toEqual([]);
+  });
+
+  it("finds an account with the keyring binding of the installation that the launch names", async () => {
     const installed: Array<ZCodeInstallation | undefined> = [];
     const loaded: string[] = [];
-    // A personal login finds no key to fetch with, so nothing leaves this process.
+    // The keyring holds no key, so the sign-in it sealed yields no account login, and the
+    // personal key is the login the account is found with.
+    const quota = quotaServer(401);
     const usage = createZaiUsageSource({
       createCredentialStoreDependencies: (env, installation) => {
         installed.push(installation);
@@ -133,15 +308,21 @@ describe("the Z.ai usage source", () => {
           [credentialsPath]: sealedSignIn,
         });
       },
-      readPersonalProviderConfigFile: () => null,
+      readPersonalProviderConfigFile: () => personalConfigWithKey,
+      fetch: quota.fetch,
     });
-    const report = await usage.fetch({
-      baseDir: dataDirectory,
-      personalConfigFile,
-      source: "personal",
-      entry,
-    });
+    const accounts = await usage.discover({ kind: "global", launch });
+    const report = await usage.fetch(sole(accounts).input);
 
+    expect(accounts).toEqual([
+      {
+        // An account on a personal key is kept by its configuration file.
+        key: hashAccountKey(personalConfigFile),
+        harness: "ZCode",
+        input: { baseDir: dataDirectory, personalConfigFile, source: "personal", entry },
+      },
+    ]);
+    // The report is read through the reader that discovery made, and makes none of its own.
     expect(installed).toEqual([
       {
         root: join(directory, "Elsewhere", "resources"),
@@ -171,15 +352,41 @@ describe("the Z.ai usage source", () => {
         join(directory, "Elsewhere", "resources", "app.asar.unpacked", "node_modules"),
       ),
     ]);
+    expect(quota.authorizations).toEqual(["sk-desktop"]);
+    expect(report).toEqual(unavailable({ kind: "rejected", status: 401 }));
+  });
+
+  it("reports an input that this version did not write, instead of rejecting it", async () => {
+    const created: string[] = [];
+    const usage = createZaiUsageSource({
+      createCredentialStoreDependencies: (env) => {
+        created.push(env.ZCODE_DATA_BASE_DIR ?? "");
+        return storeIn({});
+      },
+      readPersonalProviderConfigFile: () => null,
+    });
+    // An account found before the entry of the launch was recorded in it names no entry.
+    const report = await usage.fetch({
+      baseDir: dataDirectory,
+      personalConfigFile,
+      source: "account",
+    });
+
     expect(report).toEqual(
-      unavailable({ kind: "no_quota", detail: "No Z.ai Coding Plan login was found." }),
+      unavailable({
+        kind: "no_quota",
+        detail: "The stored Z.ai account is not one this version of the plugin can read.",
+      }),
     );
+    // Nothing of the login is read for an account that cannot be told apart.
+    expect(created).toEqual([]);
   });
 
   it("reads a report through the installation that its entry names after one that named another", async () => {
     const moved = join(directory, "Moved", "resources", "glm", "zcode.cjs");
     const installed: Array<ZCodeInstallation | undefined> = [];
     const loaded: string[] = [];
+    const quota = quotaServer(401);
     const usage = createZaiUsageSource({
       createCredentialStoreDependencies: (env, installation) => {
         installed.push(installation);
@@ -187,22 +394,24 @@ describe("the Z.ai usage source", () => {
           [credentialsPath]: sealedSignIn,
         });
       },
-      readPersonalProviderConfigFile: () => null,
+      readPersonalProviderConfigFile: () => personalConfigWithKey,
+      fetch: quota.fetch,
     });
-    function input(entry: string) {
-      return {
-        baseDir: dataDirectory,
-        personalConfigFile,
-        source: "account",
-        entry,
-      };
+    function launchOf(entry: string): ProviderLaunch {
+      return { ...launch, args: [entry, "app-server", "--stdio"] };
     }
+    const rejected = unavailable({ kind: "rejected", status: 401 });
 
-    const first = await usage.fetch(input(entry));
-    const second = await usage.fetch(input(moved));
+    const first = sole(await usage.discover({ kind: "global", launch: launchOf(entry) }));
+    const second = sole(await usage.discover({ kind: "global", launch: launchOf(moved) }));
+    const reports = [await usage.fetch(first.input), await usage.fetch(second.input)];
 
-    // The second report comes from an account that discovery recorded after the command named
-    // another installation, and its keyring has to be read through that one.
+    // An account found under a launch that names another installation has that installation
+    // read its report, and neither report makes a reader of its own.
+    expect([first.input, second.input]).toEqual([
+      { baseDir: dataDirectory, personalConfigFile, source: "personal", entry },
+      { baseDir: dataDirectory, personalConfigFile, source: "personal", entry: moved },
+    ]);
     expect(installed.map((installation) => installation?.entry)).toEqual([entry, moved]);
     expect(loaded).toEqual([
       keyringBindingPath(
@@ -216,10 +425,8 @@ describe("the Z.ai usage source", () => {
         join(directory, "Moved", "resources", "app.asar.unpacked", "node_modules"),
       ),
     ]);
-    expect([first, second]).toEqual([
-      unavailable({ kind: "no_quota", detail: "No Z.ai Coding Plan login was found." }),
-      unavailable({ kind: "no_quota", detail: "No Z.ai Coding Plan login was found." }),
-    ]);
+    expect(quota.authorizations).toEqual(["sk-desktop", "sk-desktop"]);
+    expect(reports).toEqual([rejected, rejected]);
   });
 });
 
@@ -315,5 +522,67 @@ describe("Z.ai subscription usage", () => {
     expect(pickZaiUsageSource(personalOnly, undefined)).toBe("personal");
     expect(pickZaiUsageSource(personalOnly, "account:zai-individual-coding-plan")).toBe(null);
     expect(pickZaiUsageSource({ accountAuth: null, personal: null }, undefined)).toBe(null);
+  });
+
+  it("reuses the credential reader when unrelated launch env vars differ across discoveries", async () => {
+    let readerCount = 0;
+    const usage = createZaiUsageSource({
+      createCredentialStoreDependencies: () => {
+        readerCount += 1;
+        return storeIn({
+          [credentialsPath]: JSON.stringify({ "oauth:zai:access_token": "Bearer zai-jwt" }),
+        });
+      },
+      readPersonalProviderConfigFile: () => null,
+    });
+
+    await usage.discover({
+      kind: "global",
+      launch: { ...launch, env: { ...launch.env, TERM: "xterm-256color" } },
+    });
+    await usage.discover({
+      kind: "global",
+      launch: { ...launch, env: { ...launch.env, TERM: "dumb", FOO: "bar" } },
+    });
+
+    expect(readerCount).toBe(1);
+  });
+
+  it("accepts nullable quota fields", () => {
+    expect(
+      parseZaiUsage({
+        code: 200,
+        data: {
+          level: null,
+          limits: [
+            {
+              type: "TOKENS_LIMIT",
+              unit: 3,
+              number: 5,
+              usage: null,
+              remaining: null,
+              currentValue: null,
+              percentage: 20,
+              nextResetTime: 0,
+            },
+            { type: "OTHER_LIMIT", unit: null, number: null },
+          ],
+        },
+      }),
+    ).toEqual({
+      status: "available",
+      windows: [
+        {
+          id: "five_hour",
+          label: "5-hour",
+          shortLabel: "5h",
+          durationSeconds: 18_000,
+          usedPct: 20,
+          remainingPct: 80,
+          resetsAt: null,
+          summary: true,
+        },
+      ],
+    });
   });
 });
