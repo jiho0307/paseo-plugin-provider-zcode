@@ -99,11 +99,15 @@ function createResolver(answers: TokenAnswer[], nowMs: () => number, hooks: Reso
       requests.push(url);
       if (url.endsWith("/api/biz/customer/getCustomerInfo")) {
         return {
+          code: 200,
           data: { organizations: hooks.organizations?.() ?? [PERSONAL_ORGANIZATION] },
         };
       }
       if (url.endsWith("/api_keys")) {
-        return { data: hooks.apiKeys?.() ?? [{ apiKey: "key-1", name: "zcode-api-key" }] };
+        return {
+          code: 200,
+          data: hooks.apiKeys?.() ?? [{ apiKey: "key-1", name: "zcode-api-key" }],
+        };
       }
       if (url.endsWith("/access_tokens")) {
         hooks.beforeTokenResponse?.();
@@ -131,6 +135,7 @@ describe("project-token", () => {
         requests.push([url, new Headers(init.headers).get("authorization")]);
         if (url.endsWith("/api/biz/customer/getCustomerInfo")) {
           return {
+            code: 200,
             data: {
               organizations: [
                 {
@@ -144,6 +149,7 @@ describe("project-token", () => {
         }
         if (url.endsWith("/api/biz/v1/organization/org-1/projects/proj-1/api_keys")) {
           return {
+            code: 200,
             data: [{ apiKey: "key-1", name: "zcode-api-key" }],
           };
         }
@@ -672,6 +678,105 @@ describe("a retry made after a project token was rejected", () => {
   });
 });
 
+describe("requests for a token made at once", () => {
+  it("share one exchange", async () => {
+    const { resolver, requests } = createResolver([envelope(200, ENABLED_TOKEN)], () => START_MS);
+
+    const materials = await Promise.all([resolver.resolve("zai"), resolver.resolve("zai")]);
+
+    expect(materials.map((material) => material.token)).toEqual(["pat-token-1", "pat-token-1"]);
+    expect(requests).toEqual([
+      "https://api.z.ai/api/biz/customer/getCustomerInfo",
+      "https://api.z.ai/api/biz/v1/organization/org-1/projects/proj-1/api_keys",
+      "https://api.z.ai/api/biz/v1/organization/org-1/projects/proj-1/api_keys/key-1/access_tokens",
+    ]);
+  });
+});
+
+describe("a token refreshed before it ends", () => {
+  it("is kept, and asked for again 5s later, when the refresh fails in a way that may pass", async () => {
+    let nowMs = START_MS;
+    const { resolver, requests } = createResolver(
+      [
+        envelope(200, ENABLED_TOKEN),
+        refused(503),
+        envelope(200, { ...ENABLED_TOKEN, accessToken: "pat-token-2" }),
+      ],
+      () => nowMs,
+    );
+    await resolver.resolve("zai");
+
+    // 119s before the token ends it is refreshed, and ZCode does not retry while it still has one.
+    nowMs = START_MS + 3_481_000;
+    const kept = await resolver.resolve("zai");
+    expect(kept.token).toBe("pat-token-1");
+    expect(tokenRequests(requests)).toHaveLength(2);
+
+    nowMs += 4_999;
+    expect((await resolver.resolve("zai")).token).toBe("pat-token-1");
+    expect(tokenRequests(requests)).toHaveLength(2);
+
+    nowMs += 1;
+    expect((await resolver.resolve("zai")).token).toBe("pat-token-2");
+    expect(tokenRequests(requests)).toHaveLength(3);
+  });
+
+  it("is not returned when the signed-in account changes during a transient refresh failure", async () => {
+    let nowMs = START_MS;
+    let store: Record<string, string> = SIGNED_IN;
+    const { resolver } = createResolver([envelope(200, ENABLED_TOKEN), refused(503)], () => nowMs, {
+      store: () => store,
+      beforeTokenResponse() {
+        if (nowMs > START_MS) store = SWITCHED;
+      },
+    });
+    await resolver.resolve("zai");
+
+    nowMs = START_MS + 3_481_000;
+    await expect(resolver.resolve("zai")).rejects.toMatchObject({
+      code: "project_token_scope_invalidated",
+    });
+  });
+
+  it("is not kept when the refresh is refused", async () => {
+    let nowMs = START_MS;
+    const { resolver } = createResolver([envelope(200, ENABLED_TOKEN), refused(403)], () => nowMs);
+    await resolver.resolve("zai");
+
+    nowMs = START_MS + 3_481_000;
+    await expect(resolver.resolve("zai")).rejects.toMatchObject({
+      code: "project_token_http_error",
+      status: 403,
+    });
+  });
+});
+
+describe("a key that is gone", () => {
+  it("is looked up again after ZCode answers that it does not exist", async () => {
+    let keys = [{ apiKey: "key-1", name: "zcode-api-key" }];
+    const { resolver, requests } = createResolver(
+      [refused(404), envelope(200, ENABLED_TOKEN)],
+      () => START_MS,
+      { apiKeys: () => keys },
+    );
+
+    await expect(resolver.resolve("zai")).rejects.toMatchObject({ status: 404 });
+    // ZCode Desktop created the key again.
+    keys = [{ apiKey: "key-2", name: "zcode-api-key" }];
+    const material = await resolver.resolve("zai");
+
+    expect(material.apiKeyId).toBe("key-2");
+    expect(requests.map((url) => new URL(url).pathname)).toEqual([
+      "/api/biz/customer/getCustomerInfo",
+      "/api/biz/v1/organization/org-1/projects/proj-1/api_keys",
+      "/api/biz/v1/organization/org-1/projects/proj-1/api_keys/key-1/access_tokens",
+      "/api/biz/customer/getCustomerInfo",
+      "/api/biz/v1/organization/org-1/projects/proj-1/api_keys",
+      "/api/biz/v1/organization/org-1/projects/proj-1/api_keys/key-2/access_tokens",
+    ]);
+  });
+});
+
 describe("the account answers ZCode accepts", () => {
   it("accept names that are null and keys other than the zcode-api-key that ZCode cannot read", async () => {
     const { resolver } = createResolver([envelope(200, ENABLED_TOKEN)], () => START_MS, {
@@ -769,6 +874,143 @@ describe("the body of an answer", () => {
       code: "project_token_network_error",
       message: "project_token_network_error",
     });
+  });
+
+  it("strips raw messages from unexpected fetch errors", async () => {
+    const fetchJson = createDefaultFetchJson(async () => {
+      throw new Error("Bearer secret-login-token failed TLS");
+    });
+
+    const failure: unknown = await fetchJson("https://api.z.ai/api/biz/x", {
+      method: "GET",
+    }).catch((error: unknown) => error);
+
+    expect(failure).toMatchObject({
+      name: "ProjectTokenError",
+      code: "project_token_request_failed",
+      message: "ZCode token exchange failed",
+    });
+  });
+});
+
+describe("envelope codes, JSON 404 invalidation, and scope/rotation cache isolation", () => {
+  it("rejects non-success envelope codes on getCustomerInfo and api_keys", async () => {
+    const resolver = createProjectTokenResolver({
+      readStore: async () => SIGNED_IN,
+      now: () => START_MS,
+      fetchJson: async (url) => {
+        if (url.endsWith("/getCustomerInfo")) {
+          return { code: 401, data: { organizations: [] } };
+        }
+        throw new Error(`Unexpected URL: ${url}`);
+      },
+    });
+    await expect(resolver.resolve("zai")).rejects.toMatchObject({
+      code: "project_token_customer_invalid",
+    });
+
+    const keyErrorResolver = createProjectTokenResolver({
+      readStore: async () => SIGNED_IN,
+      now: () => START_MS,
+      fetchJson: async (url) => {
+        if (url.endsWith("/getCustomerInfo")) {
+          return { code: 200, data: { organizations: [PERSONAL_ORGANIZATION] } };
+        }
+        return { code: 401, data: [] };
+      },
+    });
+    await expect(keyErrorResolver.resolve("zai")).rejects.toMatchObject({
+      code: "project_token_keys_invalid",
+    });
+  });
+
+  it("invalidates cached location on JSON code 404 from access_tokens", async () => {
+    let keyId = "key-1";
+    const { resolver, requests } = createResolver(
+      [
+        envelope(200, ENABLED_TOKEN),
+        envelope(404, null),
+        envelope(200, { ...ENABLED_TOKEN, accessToken: "pat-token-2" }),
+      ],
+      () => START_MS,
+      { apiKeys: () => [{ apiKey: keyId, name: "zcode-api-key" }] },
+    );
+
+    const first = await resolver.resolve("zai");
+    keyId = "key-2";
+    await expect(
+      resolver.resolve("zai", {
+        rejectedFingerprint: createHash("sha256").update(first.token).digest("hex"),
+        expectedAccountScope: first.accountScope,
+      }),
+    ).rejects.toMatchObject({ code: "project_token_exchange_invalid", status: 404 });
+
+    const second = await resolver.resolve("zai");
+    expect(second.apiKeyId).toBe("key-2");
+    expect(second.token).toBe("pat-token-2");
+    expect(requests.filter((url) => url.endsWith("/api_keys"))).toHaveLength(2);
+  });
+
+  it("does not serve stale accountScope when zcodejwttoken changes with the same login token", async () => {
+    let store = SIGNED_IN;
+    const { resolver } = createResolver(
+      [
+        envelope(200, ENABLED_TOKEN),
+        envelope(200, { ...ENABLED_TOKEN, accessToken: "pat-token-2" }),
+      ],
+      () => START_MS,
+      { store: () => store },
+    );
+
+    const first = await resolver.resolve("zai");
+    store = { ...SIGNED_IN, zcodejwttoken: "zcode-jwt-rotated" };
+    const second = await resolver.resolve("zai");
+
+    expect(second.token).toBe("pat-token-2");
+    expect(second.accountScope).not.toBe(first.accountScope);
+  });
+
+  it("does not let an out-of-order mint for an older login token clobber a newer login cache", async () => {
+    let store = SIGNED_IN;
+    const gate = Promise.withResolvers<void>();
+    let tokenCalls = 0;
+
+    const resolver = createProjectTokenResolver({
+      readStore: async () => store,
+      now: () => START_MS,
+      fetchJson: async (url) => {
+        if (url.endsWith("/getCustomerInfo")) {
+          return { code: 200, data: { organizations: [PERSONAL_ORGANIZATION] } };
+        }
+        if (url.endsWith("/api_keys")) {
+          return { code: 200, data: [{ apiKey: "key-1", name: "zcode-api-key" }] };
+        }
+        tokenCalls += 1;
+        if (tokenCalls === 1) {
+          await gate.promise;
+          return envelope(200, { ...ENABLED_TOKEN, accessToken: "pat-old" });
+        }
+        return envelope(200, { ...ENABLED_TOKEN, accessToken: "pat-new" });
+      },
+    });
+
+    const oldRequest = resolver.resolve("zai");
+    // Wait until the first mint reaches access_tokens.
+    while (tokenCalls === 0) {
+      await Promise.resolve();
+    }
+    store = ROTATED;
+    const newer = await resolver.resolve("zai");
+    expect(newer.token).toBe("pat-new");
+
+    gate.resolve();
+    const older = await oldRequest;
+    expect(older.token).toBe("pat-old");
+
+    // Subsequent resolution with the rotated login must still hit the newer cache.
+    const cached = await resolver.resolve("zai");
+    expect(cached.token).toBe("pat-new");
+    expect(tokenCalls).toBe(2);
   });
 });
 

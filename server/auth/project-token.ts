@@ -19,6 +19,8 @@ const TEAM_PROJECT_TYPE = "2";
 // the version of the app unknown. It is that of the latest release this plugin is verified with.
 const DESKTOP_VERSION_WHEN_UNKNOWN = "4.2.0";
 const REFRESH_LEAD_MS = 120_000;
+// How long ZCode keeps a token whose refresh failed in a way that may pass before it asks again.
+const REFRESH_RETRY_BACKOFF_MS = 5_000;
 const REQUEST_TIMEOUT_MS = 15_000;
 // ZCode asks for a token twice at the most. Behind a rate limit it waits from a quarter of a
 // second to a whole one, and gives up on one that asks for longer.
@@ -152,16 +154,21 @@ function sleepMs(ms: number): Promise<void> {
   return new Promise((resolve) => setTimeout(resolve, ms));
 }
 
+// The codes BigModel and Z.AI answer a successful request with.
+const successCodeSchema = z.union([z.literal(200), z.literal(0), z.literal("200"), z.literal("0")]);
+const notFoundCodeSchema = z.object({ code: z.union([z.literal(404), z.literal("404")]) });
+
 const customerInfoResponseSchema = z.object({
+  code: successCodeSchema,
   data: z.object({
     organizations: z.array(
       z.object({
-        organizationId: z.string().min(1),
+        organizationId: z.string().trim().min(1),
         organizationName: z.string().nullish(),
         projects: z
           .array(
             z.object({
-              projectId: z.string().min(1),
+              projectId: z.string().trim().min(1),
               projectName: z.string().nullish(),
               projectType: z.union([z.string(), z.number()]).nullish(),
             }),
@@ -173,12 +180,9 @@ const customerInfoResponseSchema = z.object({
 });
 
 // ZCode reads only the key it looks for, since the list may hold others it cannot read.
-const apiKeysResponseSchema = z.object({ data: z.array(z.unknown()) });
+const apiKeysResponseSchema = z.object({ code: successCodeSchema, data: z.array(z.unknown()) });
 const zcodeKeyNameSchema = z.object({ name: z.literal(ZCODE_KEY_NAME) });
 const apiKeySchema = z.object({ apiKey: z.string().trim().min(1) });
-
-// The codes BigModel and Z.AI answer a successful request with.
-const successCodeSchema = z.union([z.literal(200), z.literal(0), z.literal("200"), z.literal("0")]);
 
 // ZCode takes a token that leaves `enable` out as enabled, and fails any other shape.
 const accessTokenResponseSchema = z.object({
@@ -242,13 +246,13 @@ export function createDefaultFetchJson(
         signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS),
       });
     } catch (error) {
-      // ZCode keeps neither the message nor the cause of a transport failure, because either may
-      // carry a credential. Its agent retries only the two codes such a failure gets here.
+      // ZCode keeps neither the message nor the cause of a request failure, because either may
+      // carry a credential. Its agent retries only the two transport codes.
       const code = transportFailureCode(error);
-      if (code === undefined) {
-        throw error;
+      if (code !== undefined) {
+        throw new ProjectTokenError(code, code);
       }
-      throw new ProjectTokenError(code, code);
+      throw new ProjectTokenError("project_token_request_failed", "ZCode token exchange failed");
     }
     if (!response.ok) {
       const requested = retryAfterMs(response.headers.get("Retry-After"));
@@ -279,17 +283,28 @@ export function createDefaultFetchJson(
 }
 
 interface CachedLocation {
-  loginHash: string;
+  cacheKey: string;
   organizationId: string;
   projectId: string;
   apiKeyId: string;
 }
 
 interface CachedToken {
-  loginHash: string;
+  cacheKey: string;
   material: ProjectTokenMaterial;
   expiresAtMs: number;
+  refreshAtMs: number;
   fingerprint: string;
+}
+
+interface PendingToken {
+  cacheKey: string;
+  material: Promise<ProjectTokenMaterial>;
+}
+
+interface ActiveKey {
+  readonly cacheKey: string;
+  readonly generation: number;
 }
 
 function sha256Hex(value: string): string {
@@ -305,14 +320,30 @@ export function createProjectTokenResolver(
   const clientVersion = deps.clientVersion ?? DESKTOP_VERSION_WHEN_UNKNOWN;
   const locations = new Map<CodingPlanFamily, CachedLocation>();
   const tokens = new Map<CodingPlanFamily, CachedToken>();
+  const pending = new Map<CodingPlanFamily, PendingToken>();
+  const activeKeys = new Map<CodingPlanFamily, ActiveKey>();
+  let nextGeneration = 0;
+
+  function isCurrent(family: CodingPlanFamily, generation: number): boolean {
+    return activeKeys.get(family)?.generation === generation;
+  }
+
+  /** The cached token of a login that has not ended yet, which a failed refresh falls back on. */
+  function validToken(family: CodingPlanFamily, cacheKey: string): CachedToken | undefined {
+    const cached = tokens.get(family);
+    return cached && cached.cacheKey === cacheKey && now() < cached.expiresAtMs
+      ? cached
+      : undefined;
+  }
 
   async function resolveLocation(
     family: CodingPlanFamily,
     loginToken: string,
-    loginHash: string,
+    cacheKey: string,
+    generation: number,
   ): Promise<CachedLocation> {
     const cached = locations.get(family);
-    if (cached && cached.loginHash === loginHash) {
+    if (cached && cached.cacheKey === cacheKey) {
       return cached;
     }
 
@@ -350,7 +381,7 @@ export function createProjectTokenResolver(
       .map((org) => ({
         ...org,
         projects: (org.projects ?? []).filter(
-          (project) => String(project.projectType ?? "") !== TEAM_PROJECT_TYPE,
+          (project) => String(project.projectType ?? "").trim() !== TEAM_PROJECT_TYPE,
         ),
       }))
       .filter((org) => org.projects.length > 0);
@@ -403,12 +434,14 @@ export function createProjectTokenResolver(
     }
 
     const location: CachedLocation = {
-      loginHash,
+      cacheKey,
       organizationId: chosenOrg.organizationId,
       projectId: chosenProject.projectId,
       apiKeyId: zcodeKey.data.apiKey,
     };
-    locations.set(family, location);
+    if (isCurrent(family, generation)) {
+      locations.set(family, location);
+    }
     return location;
   }
 
@@ -417,6 +450,7 @@ export function createProjectTokenResolver(
     family: CodingPlanFamily,
     location: CachedLocation,
     loginToken: string,
+    hasValidToken: () => boolean,
   ): Promise<unknown> {
     const origin = FAMILY_ORIGIN[family];
     for (let attempt = 1; ; attempt++) {
@@ -435,7 +469,8 @@ export function createProjectTokenResolver(
         );
       } catch (error) {
         const failure = failureThatMayPass(error);
-        if (attempt >= MAX_TOKEN_ISSUE_ATTEMPTS || failure === null) throw error;
+        // A refresh that still has a valid token falls back on it at once instead.
+        if (attempt >= MAX_TOKEN_ISSUE_ATTEMPTS || failure === null || hasValidToken()) throw error;
         if (failure.kind === "refused" && failure.status === 429) {
           // A rate limit is not asked again right away. One that asks for longer than the wait
           // ZCode allows ends the request instead of being waited for.
@@ -448,6 +483,109 @@ export function createProjectTokenResolver(
         }
       }
     }
+  }
+
+  async function mint(
+    family: CodingPlanFamily,
+    loginToken: string,
+    cacheKey: string,
+    scopeAtStart: string,
+    generation: number,
+  ): Promise<ProjectTokenMaterial> {
+    try {
+      return await mintToken(family, loginToken, cacheKey, scopeAtStart, generation);
+    } catch (error) {
+      // As ZCode does, a refresh that failed in a way that may pass keeps a token that has not
+      // ended yet, and asks again a little later. Any other failure forgets the token.
+      if (failureThatMayPass(error) !== null && validToken(family, cacheKey)) {
+        if (accountScopeOf(family, await deps.readStore()) !== scopeAtStart) {
+          throw invalidatedScope();
+        }
+        // The token may have expired or been rejected while reading the current account.
+        const fallback = validToken(family, cacheKey);
+        if (fallback) {
+          fallback.refreshAtMs = Math.min(now() + REFRESH_RETRY_BACKOFF_MS, fallback.expiresAtMs);
+          return fallback.material;
+        }
+      }
+      if (tokens.get(family)?.cacheKey === cacheKey) {
+        tokens.delete(family);
+      }
+      // ZCode looks the key up again only where it answers that the key does not exist.
+      if (
+        error instanceof ProjectTokenError &&
+        error.status === 404 &&
+        locations.get(family)?.cacheKey === cacheKey
+      ) {
+        locations.delete(family);
+      }
+      throw error;
+    }
+  }
+
+  async function mintToken(
+    family: CodingPlanFamily,
+    loginToken: string,
+    cacheKey: string,
+    scopeAtStart: string,
+    generation: number,
+  ): Promise<ProjectTokenMaterial> {
+    const location = await resolveLocation(family, loginToken, cacheKey, generation);
+    const requestedAt = now();
+    const tokenRaw = await issueToken(
+      family,
+      location,
+      loginToken,
+      () => validToken(family, cacheKey) !== undefined,
+    );
+    if (notFoundCodeSchema.safeParse(tokenRaw).success) {
+      throw new ProjectTokenError(
+        "project_token_exchange_invalid",
+        "Unexpected response while minting ZCode project access token",
+        { status: 404 },
+      );
+    }
+    const parsedToken = accessTokenResponseSchema.safeParse(tokenRaw);
+    if (!parsedToken.success) {
+      throw invalidTokenResponse();
+    }
+    const token = parsedToken.data.data;
+    if (token.enable === false) {
+      throw new ProjectTokenError(
+        "project_token_disabled",
+        "The zcode-api-key is disabled in the ZCode account",
+      );
+    }
+
+    // ZCode counts the lifetime from the request, so that the time the answer took does not
+    // extend the token. It leaves out the expiry the server names, which is read by the clock of
+    // the server: a local clock ahead of it would find every new token ended.
+    const expiresAtMs = requestedAt + token.expiresIn * 1_000;
+    if (!Number.isFinite(expiresAtMs) || expiresAtMs <= now()) {
+      throw invalidTokenResponse();
+    }
+
+    // Read again, since the account may have changed while the token was minted. A token minted
+    // for an account that is signed out now is handed to nobody, and cached for nobody.
+    const accountScope = accountScopeOf(family, await deps.readStore());
+    if (accountScope === null || accountScope !== scopeAtStart) {
+      throw invalidatedScope();
+    }
+    const material: ProjectTokenMaterial = {
+      token: token.accessToken,
+      apiKeyId: location.apiKeyId,
+      accountScope,
+    };
+    if (isCurrent(family, generation)) {
+      tokens.set(family, {
+        cacheKey,
+        material,
+        expiresAtMs,
+        refreshAtMs: expiresAtMs - REFRESH_LEAD_MS,
+        fingerprint: sha256Hex(material.token),
+      });
+    }
+    return material;
   }
 
   return {
@@ -469,68 +607,43 @@ export function createProjectTokenResolver(
         throw invalidatedScope();
       }
       const scopeAtStart = accountScopeOf(family, store);
-      if (expectedAccountScope !== undefined && expectedAccountScope !== scopeAtStart) {
+      if (
+        scopeAtStart === null ||
+        (expectedAccountScope !== undefined && expectedAccountScope !== scopeAtStart)
+      ) {
         throw invalidatedScope();
       }
-      const loginHash = sha256Hex(loginToken);
-      const cached = tokens.get(family);
-      const rejected =
-        rejectedFingerprint !== undefined && cached?.fingerprint === rejectedFingerprint;
+      const cacheKey = `${sha256Hex(loginToken)}:${scopeAtStart}`;
+      let active = activeKeys.get(family);
+      if (active?.cacheKey !== cacheKey) {
+        active = { cacheKey, generation: ++nextGeneration };
+        activeKeys.set(family, active);
+      }
       // A token the model rejected is forgotten before another is asked for, as ZCode forgets it,
       // so that a request which fails leaves nothing to hand out again. A rejection that names a
       // token replaced already leaves the replacement alone.
-      if (rejected) {
-        tokens.delete(family);
-      } else if (
-        cached &&
-        cached.loginHash === loginHash &&
-        cached.expiresAtMs - now() > REFRESH_LEAD_MS
+      if (
+        rejectedFingerprint !== undefined &&
+        tokens.get(family)?.fingerprint === rejectedFingerprint
       ) {
+        tokens.delete(family);
+      }
+      // Requests made at once share one exchange, as in ZCode.
+      const inFlight = pending.get(family);
+      if (inFlight && inFlight.cacheKey === cacheKey) {
+        return inFlight.material;
+      }
+      const cached = tokens.get(family);
+      if (cached && cached.cacheKey === cacheKey && now() < cached.refreshAtMs) {
         return cached.material;
       }
 
-      const location = await resolveLocation(family, loginToken, loginHash);
-      const requestedAt = now();
-      const tokenRaw = await issueToken(family, location, loginToken);
-      const parsedToken = accessTokenResponseSchema.safeParse(tokenRaw);
-      if (!parsedToken.success) {
-        throw invalidTokenResponse();
-      }
-      const token = parsedToken.data.data;
-      if (token.enable === false) {
-        // The account has turned the key off, so a token minted from it before is no good either.
-        tokens.delete(family);
-        throw new ProjectTokenError(
-          "project_token_disabled",
-          "The zcode-api-key is disabled in the ZCode account",
-        );
-      }
-
-      // ZCode counts the lifetime from the request, so that the time the answer took does not
-      // extend the token. It leaves out the expiry the server names, which is read by the clock of
-      // the server: a local clock ahead of it would find every new token ended.
-      const expiresAtMs = requestedAt + token.expiresIn * 1_000;
-      if (!Number.isFinite(expiresAtMs) || expiresAtMs <= now()) {
-        throw invalidTokenResponse();
-      }
-
-      // Read again, since the account may have changed while the token was minted. A token minted
-      // for an account that is signed out now is handed to nobody, and cached for nobody.
-      const accountScope = accountScopeOf(family, await deps.readStore());
-      if (accountScope === null || accountScope !== scopeAtStart) {
-        throw invalidatedScope();
-      }
-      const material: ProjectTokenMaterial = {
-        token: token.accessToken,
-        apiKeyId: location.apiKeyId,
-        accountScope,
-      };
-      tokens.set(family, {
-        loginHash,
-        material,
-        expiresAtMs,
-        fingerprint: sha256Hex(material.token),
-      });
+      const material = mint(family, loginToken, cacheKey, scopeAtStart, active.generation).finally(
+        () => {
+          if (pending.get(family)?.material === material) pending.delete(family);
+        },
+      );
+      pending.set(family, { cacheKey, material });
       return material;
     },
   };

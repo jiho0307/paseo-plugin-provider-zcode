@@ -145,6 +145,7 @@ function tokenExchange(): (url: string, init: RequestInit) => Promise<unknown> {
   return async function fetchJson(url) {
     if (url.endsWith("/getCustomerInfo")) {
       return {
+        code: 200,
         data: {
           organizations: [
             {
@@ -157,7 +158,7 @@ function tokenExchange(): (url: string, init: RequestInit) => Promise<unknown> {
       };
     }
     if (url.endsWith("/api_keys")) {
-      return { data: [{ apiKey: "key-1", name: "zcode-api-key" }] };
+      return { code: 200, data: [{ apiKey: "key-1", name: "zcode-api-key" }] };
     }
     return {
       code: 200,

@@ -360,6 +360,7 @@ describe("defaultPrepareTransport", () => {
       fetchJson: async (url, init) => {
         if (url.endsWith("/getCustomerInfo")) {
           return {
+            code: 200,
             data: {
               organizations: [
                 {
@@ -372,7 +373,7 @@ describe("defaultPrepareTransport", () => {
           };
         }
         if (url.endsWith("/api_keys")) {
-          return { data: [{ apiKey: "key-1", name: "zcode-api-key" }] };
+          return { code: 200, data: [{ apiKey: "key-1", name: "zcode-api-key" }] };
         }
         tokenBodies.push(String(init.body));
         return {
