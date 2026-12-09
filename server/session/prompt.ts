@@ -8,6 +8,7 @@ import { VALID_ZCODE_MODES } from "../catalog";
 import { renderPromptAttachmentAsText } from "../prompt-attachments";
 import type { ZCodeTransport } from "../transport/stdio";
 import { uploadImage, type ZCodeAttachmentRef } from "../v4/attachment-upload";
+import { retryStale } from "./command";
 import { buildZCodeModelSelection } from "./configuration";
 import { ZCODE_CRON_TOOL_DENYLIST, type ActiveSession } from "./state";
 
@@ -280,19 +281,24 @@ export async function sendPrompt(
     }
 
     if (goalAction === "pause" || goalAction === "resume") {
-      const ack = await transport.request(
-        "v4/command",
-        {
-          commandId: input.prompt.clientMessageId,
-          clientId,
-          sessionId: session.zcodeSessionId,
-          baseRevision: state.revision,
-          ...(state.logEpoch ? { baseLogEpoch: state.logEpoch } : {}),
-          type: goalAction === "pause" ? "pauseGoal" : "resumeGoal",
-          payload: {},
-          issuedAt: Date.now(),
-        },
-        { resultSchema: promptAckSchema, timeoutMs: 15_000 },
+      // ZCode does not remember a stale verdict, so a resend can keep the command ID.
+      const ack = await retryStale(
+        (baseRevision) =>
+          transport.request(
+            "v4/command",
+            {
+              commandId: input.prompt.clientMessageId,
+              clientId,
+              sessionId: session.zcodeSessionId,
+              baseRevision,
+              ...(state.logEpoch ? { baseLogEpoch: state.logEpoch } : {}),
+              type: goalAction === "pause" ? "pauseGoal" : "resumeGoal",
+              payload: {},
+              issuedAt: Date.now(),
+            },
+            { resultSchema: promptAckSchema, timeoutMs: 15_000 },
+          ),
+        state.revision,
       );
       const accepted = ack.status === "accepted" || ack.status === "duplicate";
       if (goalAction === "resume" && state.goal?.status === "paused") {

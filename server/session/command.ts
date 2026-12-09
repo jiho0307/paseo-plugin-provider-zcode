@@ -29,25 +29,38 @@ export function requireCommandSucceeded(ack: CommandAck): void {
 }
 
 /**
- * Sends a command that ZCode checks against the conversation revision. The projection can lag
- * behind ZCode, so a stale ack is retried at the revision ZCode reports.
+ * Sends a command that ZCode checks against the conversation revision until it is no longer
+ * stale. The projection can lag behind ZCode, so a stale ack is resent at the revision ZCode
+ * reports.
  */
+export async function retryStale<TAck extends { status: string; revisionAtDecision?: number }>(
+  send: (baseRevision: number) => Promise<TAck>,
+  baseRevision: number,
+): Promise<TAck> {
+  let ack = await send(baseRevision);
+  for (
+    let attempt = 1;
+    attempt < MAX_CAS_ATTEMPTS && ack.status === "stale" && ack.revisionAtDecision !== undefined;
+    attempt += 1
+  ) {
+    ack = await send(ack.revisionAtDecision);
+  }
+  return ack;
+}
+
 export async function sendCasCommand(
   transport: ZCodeTransport,
   command: { clientId: string; sessionId: string; type: string; payload: unknown },
   baseRevision: number,
 ): Promise<void> {
-  let revision = baseRevision;
-  for (let attempt = 1; ; attempt += 1) {
-    const ack = await transport.request(
-      "v4/command",
-      { ...command, commandId: randomUUID(), baseRevision: revision, issuedAt: Date.now() },
-      { resultSchema: commandAckSchema, timeoutMs: 10_000 },
-    );
-    if (ack.status !== "stale" || attempt === MAX_CAS_ATTEMPTS) {
-      requireCommandSucceeded(ack);
-      return;
-    }
-    revision = ack.revisionAtDecision;
-  }
+  const ack = await retryStale(
+    (revision) =>
+      transport.request(
+        "v4/command",
+        { ...command, commandId: randomUUID(), baseRevision: revision, issuedAt: Date.now() },
+        { resultSchema: commandAckSchema, timeoutMs: 10_000 },
+      ),
+    baseRevision,
+  );
+  requireCommandSucceeded(ack);
 }

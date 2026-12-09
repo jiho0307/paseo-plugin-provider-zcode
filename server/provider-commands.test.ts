@@ -175,6 +175,44 @@ describe("createZCodeProvider", () => {
     });
   });
 
+  it("resends a stale /goal resume at the revision ZCode reports", async () => {
+    const { fake, connection, events } = await openConfiguredSession(DEFAULT_SESSION_CONFIG);
+    fake.emitNotification(
+      settingsFrame(2, {
+        op: "state.updated",
+        patch: { revision: 2, goal: { objective: "Ship the fix", status: "paused" } },
+      }),
+    );
+    fake.setCommandAcks("resumeGoal", [
+      { status: "stale", reasonCode: "proto.staleRevision", revisionAtDecision: 5 },
+      { status: "accepted", revisionAtDecision: 5 },
+    ]);
+    const callsBeforePrompt = fake.calls.length;
+
+    await connection.send({
+      type: "session.prompt",
+      sessionId: "paseo-1",
+      prompt: {
+        clientMessageId: "goal-control",
+        delivery: "auto",
+        input: { type: "command", name: "goal", arguments: "resume" },
+      },
+    });
+    await flushMicrotasks();
+
+    // ZCode does not remember a stale verdict, so the resend keeps the command ID.
+    expect(fake.calls.slice(callsBeforePrompt).map(({ params }) => params)).toMatchObject([
+      { commandId: "goal-control", type: "resumeGoal", baseRevision: 2 },
+      { commandId: "goal-control", type: "resumeGoal", baseRevision: 5 },
+    ]);
+    expect(events.at(-1)).toEqual({
+      type: "session.prompt_result",
+      sessionId: "paseo-1",
+      clientMessageId: "goal-control",
+      result: { type: "turn", turnId: "goal-control" },
+    });
+  });
+
   it("refuses /goal clear without asking ZCode when no goal is set", async () => {
     const { fake, connection, events } = await openConfiguredSession(DEFAULT_SESSION_CONFIG);
     const callsBeforePrompt = fake.calls.length;
