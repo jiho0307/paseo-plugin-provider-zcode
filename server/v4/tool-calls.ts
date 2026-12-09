@@ -4,7 +4,7 @@ import type {
   ProviderToolCallDetail,
 } from "@getpaseo/plugin/server/provider";
 import { z } from "zod";
-import { toJsonRecord, toJsonValue, type JsonValue } from "./json-value";
+import { parseJsonValue, toJsonRecord, toJsonValue, type JsonValue } from "./json-value";
 import type { V4SubagentRow, V4ToolCallRow } from "./rows";
 import { isTodoWriteToolName, mapTodoWriteRow } from "./todo-write";
 
@@ -327,11 +327,29 @@ function mapToolDetail(row: V4ToolCallRow, pairedSubagent?: V4SubagentRow): Prov
     };
   }
 
+  if (mcpToolOf(row)) {
+    // The card already names the server and the tool, so the result is all that is left of the
+    // envelope ZCode keeps it in.
+    return {
+      type: "unknown",
+      input: toJsonValue(row.input ?? row.inputText ?? null),
+      output: mcpToolResult(toJsonValue(row.output ?? null)),
+    };
+  }
+
   return {
     type: "unknown",
     input: toJsonValue(row.input ?? row.inputText ?? null),
     output: toJsonValue(row.output ?? null),
   };
+}
+
+function mcpToolResult(output: JsonValue): JsonValue {
+  const text = toJsonRecord(output)?.text;
+  if (typeof text !== "string") {
+    return output;
+  }
+  return parseJsonValue(text) ?? text;
 }
 
 function mapToolMetadata(

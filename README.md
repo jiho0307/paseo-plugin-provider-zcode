@@ -210,7 +210,8 @@ ZCode tool calls appear in the Paseo timeline as follows.
 | `ExitPlanMode`                                                        | Plan approval card              |
 | `Skill`, `AskUserQuestion`, `TaskOutput`, `TaskStop`, `analyze_image` | Text card with a label and body |
 | `TodoWrite`                                                           | Todo list item                  |
-| MCP tools and other tools                                             | Input and output JSON           |
+| MCP tools                                                             | Input JSON and the result       |
+| Other tools                                                           | Input and output JSON           |
 
 </details>
 

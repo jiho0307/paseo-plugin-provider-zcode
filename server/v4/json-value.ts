@@ -33,6 +33,15 @@ export function toJsonValue(value: unknown): JsonValue {
   }
 }
 
+export function parseJsonValue(text: string): JsonValue | undefined {
+  try {
+    const parsed: unknown = JSON.parse(text);
+    return toJsonValue(parsed);
+  } catch {
+    return undefined;
+  }
+}
+
 export function toJsonRecord(value: unknown): Record<string, JsonValue> | undefined {
   const json = toJsonValue(value);
   if (json !== null && typeof json === "object" && !Array.isArray(json)) {

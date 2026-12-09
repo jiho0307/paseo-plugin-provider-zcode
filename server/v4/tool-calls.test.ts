@@ -1,4 +1,5 @@
 import { expect, it } from "vitest";
+import type { V4ToolCallRow } from "./rows";
 import { mapToolCallRow } from "./tool-calls";
 
 it("preserves Edit hunk ranges from the V4 tool output", () => {
@@ -49,7 +50,12 @@ it("preserves Edit hunk ranges from the V4 tool output", () => {
   });
 });
 
-function detailOf(toolName: string, input: unknown, output: unknown) {
+function detailOf(
+  toolName: string,
+  input: unknown,
+  output: unknown,
+  display?: V4ToolCallRow["display"],
+) {
   const item = mapToolCallRow(
     {
       rowId: 1,
@@ -59,6 +65,7 @@ function detailOf(toolName: string, input: unknown, output: unknown) {
       status: "success",
       input,
       output,
+      ...(display ? { display } : {}),
     },
     "zcode-row-1",
   );
@@ -204,6 +211,38 @@ it.each([
     detail: { type: "unknown", input: {}, output: null },
     metadata: { zcodeStatus: state.status },
   });
+});
+
+it("shows the result of an MCP call without the envelope ZCode keeps it in", () => {
+  const display: V4ToolCallRow["display"] = {
+    kind: "mcp_tool",
+    serverName: "probe.server",
+    toolName: "read.status",
+  };
+  const toolName = "mcp__probe_server__read_status";
+  expect(
+    detailOf(
+      toolName,
+      { depth: 1 },
+      {
+        text: '{"ok":true,"depth":1}',
+        display: { ...display, description: "Reads the status." },
+      },
+      display,
+    ),
+  ).toEqual({ type: "unknown", input: { depth: 1 }, output: { ok: true, depth: 1 } });
+  expect(
+    detailOf(
+      toolName,
+      { depth: 1 },
+      {
+        text: "pong",
+        display: { ...display, description: "Reads the status." },
+        truncated: { totalBytes: 70_000, ref: "tool-output/mcp-2" },
+      },
+      display,
+    ),
+  ).toEqual({ type: "unknown", input: { depth: 1 }, output: "pong" });
 });
 
 it("names no MCP server for a tool the model provider ran", () => {

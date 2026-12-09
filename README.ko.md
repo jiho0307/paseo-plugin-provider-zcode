@@ -192,7 +192,8 @@ ZCode 도구 호출은 Paseo 타임라인에서 다음과 같이 표시됩니다
 | `ExitPlanMode`                                                        | 계획 승인 카드                 |
 | `Skill`, `AskUserQuestion`, `TaskOutput`, `TaskStop`, `analyze_image` | 라벨과 본문이 있는 텍스트 카드 |
 | `TodoWrite`                                                           | 할 일 목록 아이템              |
-| MCP 도구와 그 밖의 도구                                               | 입력과 출력 JSON               |
+| MCP 도구                                                              | 입력 JSON과 결과               |
+| 그 밖의 도구                                                          | 입력과 출력 JSON               |
 
 </details>
 
