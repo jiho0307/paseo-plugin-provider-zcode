@@ -175,40 +175,47 @@ export function attachHostReverseRpcResponders(
           }
         : {};
 
+      const targetProviderId = providerId;
+      const targetFamily = family;
       // The OS keyring may still be waiting for a person, so nothing is answered before it did.
       // Every step reports a failure as an answer: a request left without one stalls the model
       // call that asked, and a rejection left alone ends the process.
-      void options
-        .resolveAccountAuth(providerId)
-        .then(
-          (auth): RuntimeHeadersAnswer | Promise<RuntimeHeadersAnswer> => {
-            if (!auth) {
-              return {
-                headersApplied: false,
-                errorMessage: `No ZCode login found for ${providerId}`,
-              };
-            }
-            if (auth.type === "api-key") {
-              return { headersApplied: true, requestAuth: { apiKey: auth.apiKey } };
-            }
-            return options.resolveProjectToken(family, retry).then(
-              (material): RuntimeHeadersAnswer => ({
-                headersApplied: true,
-                requestAuth: {
-                  apiKey: material.token,
-                  apiKeyId: material.apiKeyId,
-                  accountScope: material.accountScope,
-                },
-              }),
-              tokenFailureAnswer,
-            );
-          },
-          (error: unknown): RuntimeHeadersAnswer => ({
+      async function resolveRuntimeHeaders(): Promise<RuntimeHeadersAnswer> {
+        let auth: AccountProviderAuth | null;
+        try {
+          auth = await options.resolveAccountAuth(targetProviderId);
+        } catch (error) {
+          return {
             headersApplied: false,
             errorMessage: failureMessage(error, "Failed to read the ZCode credential store"),
-          }),
-        )
-        .then((answer) => answerLate(transport, () => writeAnswer(transport, request.id, answer)));
+          };
+        }
+        if (!auth) {
+          return {
+            headersApplied: false,
+            errorMessage: `No ZCode login found for ${targetProviderId}`,
+          };
+        }
+        if (auth.type === "api-key") {
+          return { headersApplied: true, requestAuth: { apiKey: auth.apiKey } };
+        }
+        try {
+          const material = await options.resolveProjectToken(targetFamily, retry);
+          return {
+            headersApplied: true,
+            requestAuth: {
+              apiKey: material.token,
+              apiKeyId: material.apiKeyId,
+              accountScope: material.accountScope,
+            },
+          };
+        } catch (error) {
+          return tokenFailureAnswer(error);
+        }
+      }
+      void resolveRuntimeHeaders().then((answer) =>
+        answerLate(transport, () => writeAnswer(transport, request.id, answer)),
+      );
       return;
     }
 

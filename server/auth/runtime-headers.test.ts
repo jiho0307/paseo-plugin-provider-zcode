@@ -369,6 +369,42 @@ describe("runtime-headers", () => {
     ]);
     expect(errors).toEqual([]);
   });
+
+  it("answers cleanly when resolveProjectToken throws synchronously or times out", async () => {
+    const { transport, responses, errors, emitServerRequest } = createFakeTransport();
+    let mode: "sync-throw" | "timeout" = "sync-throw";
+    attachHostReverseRpcResponders(transport, {
+      resolveAccountAuth: async () => ({ type: "oauth", family: "zai" }),
+      resolveProjectToken: () => {
+        if (mode === "sync-throw") {
+          throw new Error("sync failure");
+        }
+        return Promise.reject(
+          new ProjectTokenError("project_token_timeout", "project_token_timeout"),
+        );
+      },
+    });
+
+    emitServerRequest({
+      id: 32,
+      method: "interaction/requestProviderRuntimeHeaders",
+      params: { providerId: "account:zai-individual-coding-plan" },
+    });
+    await flush();
+
+    mode = "timeout";
+    emitServerRequest({
+      id: 33,
+      method: "interaction/requestProviderRuntimeHeaders",
+      params: { providerId: "account:zai-individual-coding-plan" },
+    });
+    await flush();
+
+    expect(responses).toEqual([
+      { id: 32, result: { headersApplied: false, errorMessage: "sync failure" } },
+    ]);
+    expect(errors).toEqual([{ id: 33, code: -32033, message: "project_token_timeout" }]);
+  });
 });
 
 describe("official MCP auth", () => {
