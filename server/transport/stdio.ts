@@ -125,6 +125,8 @@ export function createStdioTransport(
   let stdoutRemainder = Buffer.alloc(0);
   let offStdoutEnd = () => {};
   let outputEndTimer: ReturnType<typeof setTimeout> | undefined;
+  // Kept so that a close() while the output of the exited process drains still reports the exit.
+  let exitError: ZCodeTransportClosedError | undefined;
   // A pipe may cut a character of the diagnostics between two reads.
   const stderrDecoder = new StringDecoder("utf8");
 
@@ -313,15 +315,16 @@ export function createStdioTransport(
   });
 
   const offExit = channel.onExit((code, signal) => {
-    const reason =
+    exitError = new ZCodeTransportClosedError(
       signal !== null
         ? `ZCode process exited with signal ${signal}`
-        : `ZCode process exited with code ${code ?? "unknown"}`;
+        : `ZCode process exited with code ${code ?? "unknown"}`,
+    );
     // Node reports the exit of a child while what it wrote may still be on its way, so the output
     // is read until it ends. A process that handed its output on to another never ends it, which
     // is why the wait is bounded.
     function end(): void {
-      finalizeClose(new ZCodeTransportClosedError(reason));
+      finalizeClose(exitError);
     }
     offExit();
     offStdoutEnd = channel.onStdoutEnd(end);
@@ -471,7 +474,7 @@ export function createStdioTransport(
 
     async close() {
       const wasClosed = closed;
-      finalizeClose();
+      finalizeClose(exitError);
       if (!wasClosed) {
         channel.endStdin();
       }

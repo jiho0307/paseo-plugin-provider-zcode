@@ -161,6 +161,21 @@ describe("the exit of the ZCode process", () => {
     channel.emitStdoutEnd();
     expect(channel.terminated).toBe(false);
   });
+
+  it("keeps the exit as the reason when it is closed while the output drains", async () => {
+    const channel = new FakeProcessChannel();
+    const transport = createStdioTransport(channel);
+    const pending = requestOf(transport);
+    const closed: Array<Error | undefined> = [];
+    transport.onClose((error) => closed.push(error));
+
+    channel.emitExitHoldingOutput(null, "SIGKILL");
+    await transport.close();
+
+    const exited = new ZCodeTransportClosedError("ZCode process exited with signal SIGKILL");
+    await expect(pending).rejects.toEqual(exited);
+    expect(closed).toEqual([exited]);
+  });
 });
 
 describe("the stderr of the ZCode process", () => {
