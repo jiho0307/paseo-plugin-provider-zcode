@@ -499,4 +499,50 @@ describe("createDefaultCredentialStoreDependencies", () => {
     expect(await deps.reloadOsKey(filePath)).toEqual(rotated);
     expect(fake.asked.constructed).toHaveLength(2);
   });
+
+  it("does not poison shared memory when one reader has no keyring binding", async () => {
+    const memory = freshMemory();
+    const broken = fakeSources({
+      fileState: () => "size-512",
+    });
+    const brokenSources = {
+      ...broken.sources,
+      load: () => {
+        throw new Error("missing binding");
+      },
+    };
+    const working = fakeSources({
+      read: () => Promise.resolve(key.toString("base64url")),
+      fileState: () => "size-512",
+    });
+
+    const first = createDefaultCredentialStoreDependencies({}, undefined, brokenSources, memory);
+    const second = createDefaultCredentialStoreDependencies(
+      {},
+      installation,
+      working.sources,
+      memory,
+    );
+
+    expect(await first.loadOsKey(filePath)).toBeNull();
+    expect(await second.loadOsKey(filePath)).toEqual(key);
+    expect(working.asked.constructed).toHaveLength(1);
+  });
+
+  it("caps retries when recoveryGeneration keeps changing during a read", async () => {
+    let generationCount = 0;
+    const fake = fakeSources({
+      read: () => Promise.resolve(key.toString("base64url")),
+      recoveryGeneration: () => `gen-${++generationCount}`,
+    });
+    const deps = createDefaultCredentialStoreDependencies(
+      {},
+      installation,
+      fake.sources,
+      freshMemory(),
+    );
+
+    expect(await deps.loadOsKey(filePath)).toEqual(key);
+    expect(fake.asked.constructed).toHaveLength(4);
+  });
 });

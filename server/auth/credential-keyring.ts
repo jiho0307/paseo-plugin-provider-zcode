@@ -16,6 +16,7 @@ const KEYRING_SERVICE = "ZCode Credential Encryption";
 const KEYRING_PASSWORD_PATTERN = /^[A-Za-z0-9_-]{43}$/u;
 // ZCode writes another content into this file whenever it resets a credentials directory.
 const RECOVERY_GENERATION_SUFFIX = ".recovery-generation";
+const MAX_GENERATION_RETRIES = 3;
 const KEYRING_PACKAGE_NAME = ["@napi-rs", "keyring"].join("/");
 
 // ZCode ships exactly one native binding for each platform and architecture it packages.
@@ -253,12 +254,12 @@ export function createDefaultCredentialStoreDependencies(
       readonly promise: Promise<Buffer | null>;
     }
   >();
-  let reader: KeyringReader | undefined;
+  let reader: KeyringReader | null | undefined;
   let warnedAboutReader = false;
   let warnedAboutRead = false;
 
-  function resolveReader(): KeyringReader {
-    if (reader) {
+  function resolveReader(): KeyringReader | null {
+    if (reader !== undefined) {
       return reader;
     }
     const { keyring, failure } = loadKeyring(installation?.unpackedNodeModulesDir, sources);
@@ -272,7 +273,7 @@ export function createDefaultCredentialStoreDependencies(
       warnAboutReader(
         `Cannot load ZCode's keyring binding (${failure}), so ZCode account credentials are skipped.`,
       );
-      reader = async () => null;
+      reader = null;
     }
     return reader;
   }
@@ -296,16 +297,18 @@ export function createDefaultCredentialStoreDependencies(
   }
 
   // One read of the keyring serves every reader in the process that needs the same key.
-  function askKeyring(id: string): Promise<Buffer | null> {
+  function askKeyring(id: string, readAccount: KeyringReader, attempt = 0): Promise<Buffer | null> {
     const previous = memory.keys.get(id);
     // Taken before the keyring is asked, so that a file written while a prompt is open asks again.
     const fileState = sources.fileState(id);
     const generation = sources.recoveryGeneration(id);
     const account = createHash("sha256").update(id).digest("hex");
-    const asked = resolveReader()(account).then(
+    const asked = readAccount(account).then(
       (password) => {
         // All waiters must cross the generation check, including those that joined after a reset.
-        if (generation !== sources.recoveryGeneration(id)) return askKeyring(id);
+        if (generation !== sources.recoveryGeneration(id) && attempt < MAX_GENERATION_RETRIES) {
+          return askKeyring(id, readAccount, attempt + 1);
+        }
         const key = keyFromPassword(password);
         memory.keys.set(
           id,
@@ -314,7 +317,9 @@ export function createDefaultCredentialStoreDependencies(
         return key;
       },
       (error: unknown) => {
-        if (generation !== sources.recoveryGeneration(id)) return askKeyring(id);
+        if (generation !== sources.recoveryGeneration(id) && attempt < MAX_GENERATION_RETRIES) {
+          return askKeyring(id, readAccount, attempt + 1);
+        }
         // A key that was read before still opens everything it sealed.
         if (previous?.kind === "key") {
           memory.keys.set(id, previous);
@@ -332,7 +337,16 @@ export function createDefaultCredentialStoreDependencies(
   // the read that settles is always the one that memory holds as loading.
   function joinOrAskKeyring(id: string): Promise<Buffer | null> {
     const remembered = memory.keys.get(id);
-    return remembered?.kind === "loading" ? remembered.promise : askKeyring(id);
+    if (remembered?.kind === "loading") {
+      return remembered.promise;
+    }
+    const readAccount = resolveReader();
+    // Do not write `{ kind: "no key" }` into shared memory when this reader could not load the
+    // binding; another reader in the same process may have a valid Desktop installation.
+    if (readAccount === null) {
+      return Promise.resolve(null);
+    }
+    return askKeyring(id, readAccount);
   }
 
   // `ask` runs only for the read that loads. A promise made before that and left aside would
