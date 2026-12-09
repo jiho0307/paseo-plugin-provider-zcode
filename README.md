@@ -58,11 +58,11 @@ ZCode Desktop, then retry the turn; see the
 
 ZCode Desktop is found without configuration when it is installed in a standard location.
 
-| Platform | Locations, in order                                                                                                          |
-| -------- | ---------------------------------------------------------------------------------------------------------------------------- |
-| macOS    | `/Applications/ZCode.app`, `~/Applications/ZCode.app`                                                                        |
-| Windows  | `%LOCALAPPDATA%\Programs\ZCode`, `%ProgramFiles%\ZCode`, then the install directory that the installer wrote to the registry |
-| Linux    | `/opt/ZCode` (official .deb, .rpm, and pacman packages), `/usr/share/zcode`, `/usr/lib/zcode` (AUR `zcode-bin`)              |
+| Platform | Locations, in order                                                                                                                                                                                         |
+| -------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| macOS    | `/Applications/ZCode.app`, `~/Applications/ZCode.app`                                                                                                                                                       |
+| Windows  | `%LOCALAPPDATA%\Programs\ZCode`, `%ProgramFiles%\ZCode`, then the install directory that the installer wrote to the registry                                                                                |
+| Linux    | `/opt/ZCode` (official .deb, .rpm, and pacman packages), `/usr/share/zcode`, `/usr/lib/zcode` (AUR `zcode-bin`), then `~/.zcode/runtime/current` (built from source or installed with ZCode's `install.sh`) |
 
 The search happens once, when the plugin loads. After installing ZCode, run
 `paseo plugin reload paseo-plugin-provider-zcode`. A connection that is open keeps the release of

@@ -94,18 +94,15 @@ function desktopVersionFromArchive(
 
 /** The version from a file read whole, where the runtime reads into the archive as a directory. */
 function versionBesideTheArchive(
-  installation: ZCodeInstallation,
+  root: string,
+  archive: string,
   sources: DesktopBundleSources,
 ): string | undefined {
-  const plistVersion = desktopVersionFromInfoPlist(
-    sources.read(join(dirname(installation.root), "Info.plist")),
-  );
+  const plistVersion = desktopVersionFromInfoPlist(sources.read(join(dirname(root), "Info.plist")));
   if (plistVersion) return plistVersion;
   // Electron treats an .asar archive as a directory: it reads the files inside and cannot open the
   // archive as a file. Node does the opposite.
-  return desktopVersionFromPackageJson(
-    sources.read(join(installation.appAsarPath, "package.json")),
-  );
+  return desktopVersionFromPackageJson(sources.read(join(archive, "package.json")));
 }
 
 /**
@@ -126,22 +123,24 @@ export function createDesktopVersionReader(
 ): (installation: ZCodeInstallation) => string | undefined {
   const remembered = new Map<string, FileState & { version: string }>();
   return function desktopVersion(installation: ZCodeInstallation): string | undefined {
-    const beside = versionBesideTheArchive(installation, sources);
+    const archive = installation.appAsarPath;
+    if (archive === undefined) return undefined;
+    const beside = versionBesideTheArchive(installation.root, archive, sources);
     if (beside) return beside;
-    const state = sources.state(installation.appAsarPath);
-    const known = state ? remembered.get(installation.appAsarPath) : undefined;
+    const state = sources.state(archive);
+    const known = state ? remembered.get(archive) : undefined;
     if (known && state && known.size === state.size && known.mtimeMs === state.mtimeMs) {
       return known.version;
     }
-    const version = desktopVersionFromArchive(installation.appAsarPath, sources);
+    const version = desktopVersionFromArchive(archive, sources);
     if (version && state) {
-      if (remembered.size >= 32 && !remembered.has(installation.appAsarPath)) {
+      if (remembered.size >= 32 && !remembered.has(archive)) {
         const oldest = remembered.keys().next().value;
         if (oldest !== undefined) remembered.delete(oldest);
       }
-      remembered.set(installation.appAsarPath, { ...state, version });
+      remembered.set(archive, { ...state, version });
     } else {
-      remembered.delete(installation.appAsarPath);
+      remembered.delete(archive);
     }
     return version;
   };

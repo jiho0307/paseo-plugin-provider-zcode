@@ -78,11 +78,12 @@ describe("desktopVersionFromInfoPlist", () => {
   });
 });
 
+const appAsar = "/usr/lib/zcode/app.asar";
 const installation: ZCodeInstallation = {
   root: "/usr/lib/zcode",
   entry,
   builtinConfigPath: builtin,
-  appAsarPath: "/usr/lib/zcode/app.asar",
+  appAsarPath: appAsar,
   unpackedNodeModulesDir: "/usr/lib/zcode/app.asar.unpacked/node_modules",
 };
 const packageJson = '{"name":"zcode","version":"4.1.2"}';
@@ -140,9 +141,7 @@ describe("the Desktop version of an installation", () => {
   });
 
   it("reads package.json inside the archive on Electron, which treats an .asar file as a directory", () => {
-    expect(
-      versionFrom(runtime({ [join(installation.appAsarPath, "package.json")]: packageJson })),
-    ).toBe("4.1.2");
+    expect(versionFrom(runtime({ [join(appAsar, "package.json")]: packageJson }))).toBe("4.1.2");
   });
 
   it("takes the version from Info.plist and leaves the archive alone", () => {
@@ -153,6 +152,21 @@ describe("the Desktop version of an installation", () => {
       },
     });
     expect(version).toBe("4.1.2");
+  });
+
+  it("reads nothing for the layout of the install script, which has no Desktop archive", () => {
+    const reader = createDesktopVersionReader({
+      read: () => {
+        throw new Error("A file was read");
+      },
+      readBytes: () => {
+        throw new Error("The archive was read");
+      },
+      state: () => {
+        throw new Error("The archive was looked at");
+      },
+    });
+    expect(reader({ ...installation, appAsarPath: undefined })).toBeUndefined();
   });
 
   it("returns undefined when no file of the bundle holds a version", () => {

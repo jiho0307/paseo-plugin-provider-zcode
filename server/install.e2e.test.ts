@@ -172,7 +172,7 @@ describe("an installed ZCode Desktop", () => {
     const installation = foundInstallation();
 
     expect(existsSync(installation.builtinConfigPath)).toBe(true);
-    expect(existsSync(installation.appAsarPath)).toBe(true);
+    expect(existsSync(join(installation.root, "app.asar"))).toBe(true);
     const binding = keyringBindingPath(
       process.platform,
       process.arch,

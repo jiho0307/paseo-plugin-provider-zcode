@@ -153,7 +153,7 @@ describe("ZCode provider launch", () => {
       available: false,
       diagnostic:
         `ZCode was not found at ${entry}\n` +
-        "Looked for: /opt/ZCode/resources/glm/zcode.cjs, /usr/share/zcode/resources/glm/zcode.cjs, /usr/lib/zcode/glm/zcode.cjs\n" +
+        "Looked for: /opt/ZCode/resources/glm/zcode.cjs, /usr/share/zcode/resources/glm/zcode.cjs, /usr/lib/zcode/glm/zcode.cjs, /home/user/.zcode/runtime/current/agent/zcode.cjs\n" +
         "Install ZCode Desktop, or point agents.providers.zcode.command at its zcode.cjs.",
     });
   });

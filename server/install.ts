@@ -11,6 +11,10 @@ const LINUX_CANDIDATES = [
   "/usr/share/zcode/resources/glm/zcode.cjs",
   "/usr/lib/zcode/glm/zcode.cjs",
 ] as const;
+// ZCode's `install.sh`, and a build from source installed the same way, keep the entry, its
+// provider config, and its modules in `agent/`, where Desktop keeps the entry alone in `glm/`.
+const INSTALL_SCRIPT_ENTRY_DIR = "agent";
+const INSTALL_SCRIPT_ENTRY = ".zcode/runtime/current/agent/zcode.cjs";
 
 export type WindowsRegistryRoot = "HKCU" | "HKLM";
 
@@ -29,7 +33,8 @@ export interface ZCodeInstallation {
   root: string;
   entry: string;
   builtinConfigPath: string;
-  appAsarPath: string;
+  /** Undefined for the layout of the install script, which has no Desktop archive. */
+  appAsarPath: string | undefined;
   unpackedNodeModulesDir: string;
 }
 
@@ -52,9 +57,19 @@ export interface ZCodeInstallSearch {
 }
 
 export function installationFromEntry(entry: string, platform: NodeJS.Platform): ZCodeInstallation {
-  const { dirname, join, resolve } = platform === "win32" ? win32 : posix;
+  const { basename, dirname, join, resolve } = platform === "win32" ? win32 : posix;
   const entryPath = resolve(entry);
-  const root = dirname(dirname(entryPath));
+  const entryDir = dirname(entryPath);
+  const root = dirname(entryDir);
+  if (basename(entryDir) === INSTALL_SCRIPT_ENTRY_DIR) {
+    return {
+      root,
+      entry: entryPath,
+      builtinConfigPath: join(entryDir, "provider", "zcode-builtin.json"),
+      appAsarPath: undefined,
+      unpackedNodeModulesDir: join(entryDir, "node_modules"),
+    };
+  }
   return {
     root,
     entry: entryPath,
@@ -89,7 +104,7 @@ function entryCandidates(sources: ZCodeInstallSources): string[] {
     }
     // Every other platform gets the Linux layouts: the registration always needs an entry.
     default:
-      return [...LINUX_CANDIDATES];
+      return [...LINUX_CANDIDATES, join(sources.homedir, INSTALL_SCRIPT_ENTRY)];
   }
 }
 

@@ -57,6 +57,18 @@ describe("installationFromEntry", () => {
     });
   });
 
+  it("takes the provider config and modules beside the entry of the install script layout", () => {
+    expect(
+      installationFromEntry("/home/user/.zcode/runtime/current/agent/zcode.cjs", "linux"),
+    ).toEqual({
+      root: "/home/user/.zcode/runtime/current",
+      entry: "/home/user/.zcode/runtime/current/agent/zcode.cjs",
+      builtinConfigPath: "/home/user/.zcode/runtime/current/agent/provider/zcode-builtin.json",
+      appAsarPath: undefined,
+      unpackedNodeModulesDir: "/home/user/.zcode/runtime/current/agent/node_modules",
+    });
+  });
+
   it("resolves a relative entry against the working directory of the plugin", () => {
     const root = resolve("resources");
     expect(installationFromEntry("resources/glm/zcode.cjs", process.platform)).toEqual({
@@ -234,6 +246,7 @@ describe("searchZCodeInstallation", () => {
     "/opt/ZCode/resources/glm/zcode.cjs",
     "/usr/share/zcode/resources/glm/zcode.cjs",
     "/usr/lib/zcode/glm/zcode.cjs",
+    "/home/user/.zcode/runtime/current/agent/zcode.cjs",
   ];
 
   it("prefers official Linux packages over the AUR layout", () => {
@@ -265,6 +278,12 @@ describe("searchZCodeInstallation", () => {
     expect(searchZCodeInstallation(sources({}, [linuxCandidates[2]])).installation?.root).toBe(
       "/usr/lib/zcode",
     );
+  });
+
+  it("finds the install script layout after the Desktop packages", () => {
+    const search = searchZCodeInstallation(sources({}, [linuxCandidates[3]]));
+    expect(search.installation?.root).toBe("/home/user/.zcode/runtime/current");
+    expect(search.candidates).toEqual(linuxCandidates);
   });
 
   it("reports every candidate and no installation when none exists", () => {

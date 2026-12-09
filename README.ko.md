@@ -50,11 +50,11 @@ ZCode가 프로바이더 목록에 보이지 않으면 `paseo plugin ls`로 대�
 
 표준 위치에 설치한 ZCode Desktop은 설정 없이 찾습니다.
 
-| 플랫폼  | 순서대로 찾는 위치                                                                                                |
-| ------- | ----------------------------------------------------------------------------------------------------------------- |
-| macOS   | `/Applications/ZCode.app`, `~/Applications/ZCode.app`                                                             |
-| Windows | `%LOCALAPPDATA%\Programs\ZCode`, `%ProgramFiles%\ZCode`, 그다음은 설치 프로그램이 레지스트리에 적은 설치 디렉터리 |
-| Linux   | `/opt/ZCode`(공식 .deb, .rpm, pacman 패키지), `/usr/share/zcode`, `/usr/lib/zcode`(AUR `zcode-bin`)               |
+| 플랫폼  | 순서대로 찾는 위치                                                                                                                                                               |
+| ------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| macOS   | `/Applications/ZCode.app`, `~/Applications/ZCode.app`                                                                                                                            |
+| Windows | `%LOCALAPPDATA%\Programs\ZCode`, `%ProgramFiles%\ZCode`, 그다음은 설치 프로그램이 레지스트리에 적은 설치 디렉터리                                                                |
+| Linux   | `/opt/ZCode`(공식 .deb, .rpm, pacman 패키지), `/usr/share/zcode`, `/usr/lib/zcode`(AUR `zcode-bin`), 그다음 `~/.zcode/runtime/current`(소스 빌드 또는 ZCode `install.sh`로 설치) |
 
 찾는 시점은 플러그인이 로드될 때 한 번입니다. ZCode를 나중에 설치했다면 `paseo plugin reload paseo-plugin-provider-zcode`를 실행하세요. 열려 있는 연결은 시작할 때의 ZCode 릴리스로 계속 실행되므로 ZCode를 업데이트한 뒤에도 같은 명령을 실행하세요. 플러그인을 다시 로드하면 이 플러그인으로 실행 중인 모든 에이전트의 ZCode 프로세스와 백그라운드 작업·서브에이전트가 함께 종료되므로 진행 중인 작업이 끝난 뒤 실행하세요. 자세한 내용은 [알려진 제한 사항](docs/known-limitations/plugin-reload-ends-running-work.md)을 참고하세요.
 
