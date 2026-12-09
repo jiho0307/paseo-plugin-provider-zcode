@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import type { AccountProviderAuth } from "./account";
-import { ProjectTokenError, type ProjectTokenResolveOptions } from "./project-token";
+import type { ProjectTokenResolveOptions } from "./project-token";
+import { ProjectTokenError } from "./project-token-request";
 import type { OfficialMcpAuthAnswer, OfficialMcpAuthRequest } from "./official-mcp-auth";
 import { attachHostReverseRpcResponders } from "./runtime-headers";
 import { createFakeTransport, flush } from "./runtime-headers-fixtures";

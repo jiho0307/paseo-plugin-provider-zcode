@@ -5,13 +5,12 @@ import { familyForProviderId, type AccountProviderAuth, type CodingPlanFamily } 
 import type { CredentialCipherResult } from "./credential-cipher";
 import type { OfficialMcpAuthAnswer, OfficialMcpAuthRequest } from "./official-mcp-auth";
 import { officialMcpAuthRequestSchema } from "./official-mcp-auth";
+import type { ProjectTokenMaterial, ProjectTokenResolveOptions } from "./project-token";
 import {
   isProjectTokenTransportFailureCode,
   ProjectTokenError,
-  type ProjectTokenMaterial,
-  type ProjectTokenResolveOptions,
   type ProjectTokenTransportCode,
-} from "./project-token";
+} from "./project-token-request";
 
 const runtimeHeadersParamsSchema = z.object({
   providerId: z.string().optional(),

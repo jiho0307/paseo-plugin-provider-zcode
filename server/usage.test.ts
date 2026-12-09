@@ -10,7 +10,7 @@ import {
 } from "./auth/credential-keyring";
 import { encryptV2EnvForTest, fakeClock } from "./auth/credential-fixtures";
 import type { CredentialStoreDependencies } from "./auth/credential-store";
-import { ProjectTokenError } from "./auth/project-token";
+import { ProjectTokenError } from "./auth/project-token-request";
 import { installationFromEntry, type ZCodeInstallation } from "./install";
 import {
   createZaiUsageSource,

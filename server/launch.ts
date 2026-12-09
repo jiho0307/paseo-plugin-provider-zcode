@@ -17,7 +17,8 @@ import {
   isOfficialMcpOriginTrusted,
   resolveOfficialMcpAuthHeaders,
 } from "./auth/official-mcp-auth";
-import { createDefaultFetchJson, createProjectTokenResolver } from "./auth/project-token";
+import { createProjectTokenResolver } from "./auth/project-token";
+import { createDefaultFetchJson } from "./auth/project-token-request";
 import {
   accountProviderRules,
   buildAccountProviderConfig,

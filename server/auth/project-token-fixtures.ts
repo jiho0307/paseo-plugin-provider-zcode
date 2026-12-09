@@ -1,4 +1,5 @@
-import { createProjectTokenResolver, ProjectTokenError } from "./project-token";
+import { createProjectTokenResolver } from "./project-token";
+import { ProjectTokenError } from "./project-token-request";
 
 export const START_MS = 1_700_000_000_000;
 export const START_SEC = START_MS / 1000;

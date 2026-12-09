@@ -18,11 +18,8 @@ import {
   readCredentialStore,
   type CredentialStoreDependencies,
 } from "./auth/credential-store";
-import {
-  createDefaultFetchJson,
-  createProjectTokenResolver,
-  ProjectTokenError,
-} from "./auth/project-token";
+import { createProjectTokenResolver } from "./auth/project-token";
+import { createDefaultFetchJson, ProjectTokenError } from "./auth/project-token-request";
 import { installationForLaunch, type ZCodeInstallation } from "./install";
 import {
   findPersonalCodingPlanApiKey,
