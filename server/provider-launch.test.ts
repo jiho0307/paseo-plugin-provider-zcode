@@ -1,7 +1,7 @@
 import { win32 } from "node:path";
 import type { ProviderEvent, ProviderLaunch } from "@getpaseo/plugin/server/provider";
 import { describe, expect, it } from "vitest";
-import type { ZCodeInstallSources } from "./install";
+import { installationForLaunch, type ZCodeInstallSources } from "./install";
 import { createZCodeProvider, UnsupportedProviderProtocolError } from "./provider";
 import {
   createFakeZCodeTransport,
@@ -47,6 +47,28 @@ describe("ZCode provider launch", () => {
     expect(provider.docsUrl).toBe(
       "https://github.com/jiho0307/paseo-plugin-provider-zcode#quick-start",
     );
+  });
+
+  it("searches the machine once for the registration and for a launch that names no entry", () => {
+    const checked: string[] = [];
+    const sources = installSourcesWith("/usr/lib/zcode/glm/zcode.cjs");
+    const counted: ZCodeInstallSources = {
+      ...sources,
+      exists(path) {
+        checked.push(path);
+        return sources.exists(path);
+      },
+    };
+    createZCodeProvider({ installSources: counted, runtime: NODE_RUNTIME });
+
+    expect(
+      installationForLaunch({ command: "zcode", args: ["app-server"], env: {} }, counted)?.entry,
+    ).toBe("/usr/lib/zcode/glm/zcode.cjs");
+    expect(checked).toEqual([
+      "/opt/ZCode/resources/glm/zcode.cjs",
+      "/usr/share/zcode/resources/glm/zcode.cjs",
+      "/usr/lib/zcode/glm/zcode.cjs",
+    ]);
   });
 
   it("registers the first candidate when no installation is found", () => {

@@ -11,9 +11,9 @@ import {
 import { MissingZCodeEntryError, resolveBuiltinConfig, type BuiltinConfig } from "./builtin-config";
 import { defaultOsKeyFingerprint, defaultResolveCatalog } from "./catalog";
 import {
+  detectZCodeInstallation,
   installationFromLaunch,
   localZCodeInstallSources,
-  searchZCodeInstallation,
   type ZCodeInstallSources,
 } from "./install";
 import { defaultCreateTransport, defaultPrepareTransport, pinBuiltinConfig } from "./launch";
@@ -102,7 +102,7 @@ export function createZCodeProvider(deps: ZCodeProviderDependencies = {}): Provi
   // Paseo reads `command` once at registration, so the installation is located here and never
   // again. A missing one still registers the first candidate, or a bare entry name where a
   // platform named none, for status() to explain.
-  const search = searchZCodeInstallation(installSources);
+  const search = detectZCodeInstallation(installSources);
   const command: readonly [string, ...string[]] = [
     runtime.execPath,
     search.installation?.entry ?? search.candidates[0] ?? "zcode.cjs",

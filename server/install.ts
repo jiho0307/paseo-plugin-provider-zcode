@@ -163,16 +163,14 @@ export function localZCodeInstallSources(): ZCodeInstallSources {
 
 const detections = new WeakMap<ZCodeInstallSources, ZCodeInstallSearch>();
 
-/** The installation that the sources find, searched once because a process sees one layout. */
-export function detectedZCodeInstallation(
-  sources = localZCodeInstallSources(),
-): ZCodeInstallation | undefined {
+/** What the sources find, searched once because a process sees one layout. */
+export function detectZCodeInstallation(sources = localZCodeInstallSources()): ZCodeInstallSearch {
   let detection = detections.get(sources);
   if (detection === undefined) {
     detection = searchZCodeInstallation(sources);
     detections.set(sources, detection);
   }
-  return detection.installation;
+  return detection;
 }
 
 /** The installation that a launch runs, or else the one found on this machine. */
@@ -182,7 +180,7 @@ export function installationForLaunch(
 ): ZCodeInstallation | undefined {
   return (
     (launch && installationFromLaunch(launch, sources.platform)) ??
-    detectedZCodeInstallation(sources)
+    detectZCodeInstallation(sources).installation
   );
 }
 
