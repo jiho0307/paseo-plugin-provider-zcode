@@ -87,6 +87,7 @@ export async function sendPrompt(
     emit,
     recoverSession,
     ensurePromptActive,
+    denyPendingPermissions,
   }: {
     transport: ZCodeTransport;
     clientId: string;
@@ -95,6 +96,7 @@ export async function sendPrompt(
     /** Catches a session up whose conversation frames stopped applying, before ZCode is asked to run anything. */
     recoverSession(session: ActiveSession): Promise<void>;
     ensurePromptActive(): void;
+    denyPendingPermissions(session: ActiveSession): Promise<void>;
   },
 ): Promise<void> {
   if (!session) {
@@ -450,23 +452,30 @@ export async function sendPrompt(
       });
     }
 
+    const steered = accepted && steeredTurnId !== null && goalObjective === undefined;
+    // ZCode queues the guide behind a pending permission without resolving it, so the turn would
+    // stay blocked on it.
+    if (steered && input.prompt.clearPendingPermissions) {
+      await denyPendingPermissions(session);
+    }
+
     // ZCode already owns the input, including queued attachments. A different result
     // would make Paseo replace the running turn and submit the same message again.
     emit({
       type: "session.prompt_result",
       sessionId: input.sessionId,
       clientMessageId: input.prompt.clientMessageId,
-      result: accepted
-        ? steeredTurnId && goalObjective === undefined
-          ? { type: "steer", turnId: steeredTurnId }
-          : { type: "turn", turnId }
-        : {
-            type: "failed",
-            error: {
-              ...(ack.reasonCode ? { code: ack.reasonCode } : {}),
-              message: ack.message ?? `ZCode prompt ${ack.status}`,
+      result: steered
+        ? { type: "steer", turnId: steeredTurnId }
+        : accepted
+          ? { type: "turn", turnId }
+          : {
+              type: "failed",
+              error: {
+                ...(ack.reasonCode ? { code: ack.reasonCode } : {}),
+                message: ack.message ?? `ZCode prompt ${ack.status}`,
+              },
             },
-          },
     });
   } catch (error) {
     emit({

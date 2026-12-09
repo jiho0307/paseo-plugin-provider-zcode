@@ -572,17 +572,33 @@ export async function createConnection(
     input: Extract<ProviderInput, { type: "session.permission" }>,
   ): Promise<void> {
     const session = sessions.get(input.sessionId);
-    if (!session) {
-      return;
+    if (session) {
+      await answerPermission(session, input.permissionId, input.response);
     }
+  }
+
+  /** Paseo asks a steer to deny what blocks it, as the user answered with a message instead. */
+  async function denyPendingPermissions(session: ActiveSession): Promise<void> {
+    for (const request of session.projection.getPermissionRequests()) {
+      if (!session.autoApprovedPermissions.has(request.id)) {
+        await answerPermission(session, request.id, { behavior: "deny" });
+      }
+    }
+  }
+
+  async function answerPermission(
+    session: ActiveSession,
+    permissionId: string,
+    response: ProviderPermissionResponse,
+  ): Promise<void> {
     try {
-      await resolvePermission(session, input.permissionId, input.response);
+      await resolvePermission(session, permissionId, response);
     } catch (error) {
       emit({
         type: "session.notice",
-        sessionId: input.sessionId,
+        sessionId: session.paseoSessionId,
         notice: {
-          id: `perm-err-${input.permissionId}`,
+          id: `perm-err-${permissionId}`,
           severity: "error",
           title: "Failed to resolve ZCode permission",
           description: error instanceof Error ? error.message : String(error),
@@ -692,6 +708,7 @@ export async function createConnection(
           connectionId,
           emit,
           recoverSession: (target) => resyncForPrompt(target, frameRecovery),
+          denyPendingPermissions,
           ensurePromptActive() {
             if (closed) {
               throw new ProviderConnectionClosedError();

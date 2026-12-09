@@ -1,5 +1,6 @@
 import type { ProviderEvent } from "@getpaseo/plugin/server/provider";
 import { describe, expect, it } from "vitest";
+import { z } from "zod";
 import { DEFAULT_ZCODE_MODES } from "./catalog";
 import { createZCodeProvider } from "./provider";
 import {
@@ -748,4 +749,78 @@ describe("createZCodeProvider", () => {
     ]);
     await connection.close();
   });
+
+  it.each([true, false])(
+    "denies the permissions blocking a steer only when Paseo asks (%s)",
+    async (clearPendingPermissions) => {
+      const { fake, connection } = await openImageSession();
+      fake.emitNotification(snapshotFrame(1, "running", "running", "active-1"));
+      fake.emitNotification(
+        settingsFrame(2, {
+          op: "state.updated",
+          patch: {
+            pendingInteractions: [
+              {
+                interactionId: "perm-1",
+                kind: "permission",
+                payload: {
+                  kind: "permission",
+                  toolCallId: "call-1",
+                  toolName: "Bash",
+                  summary: "Run ls",
+                  options: [
+                    { optionId: "allowOnce", label: "Allow" },
+                    { optionId: "rejectOnce", label: "Reject", kind: "reject_once" },
+                  ],
+                },
+              },
+            ],
+          },
+        }),
+      );
+      const events: ProviderEvent[] = [];
+      connection.onEvent((event) => events.push(event));
+      const callsBefore = fake.calls.length;
+
+      await connection.send({
+        type: "session.prompt",
+        sessionId: "paseo-1",
+        prompt: {
+          clientMessageId: "guide-1",
+          delivery: "steer",
+          clearPendingPermissions,
+          input: { type: "message", content: [{ type: "text", text: "Do X instead" }] },
+        },
+      });
+      await flushMicrotasks();
+
+      expect(
+        fake.calls
+          .slice(callsBefore)
+          .map(({ params }) => z.object({ type: z.string(), payload: z.unknown() }).parse(params)),
+      ).toEqual([
+        expect.objectContaining({ type: "sendText" }),
+        ...(clearPendingPermissions
+          ? [
+              {
+                type: "resolveInteraction",
+                payload: {
+                  interactionId: "perm-1",
+                  answer: { optionId: "rejectOnce", action: "decline" },
+                },
+              },
+            ]
+          : []),
+      ]);
+      expect(events).toEqual([
+        {
+          type: "session.prompt_result",
+          sessionId: "paseo-1",
+          clientMessageId: "guide-1",
+          result: { type: "steer", turnId: "active-1" },
+        },
+      ]);
+      await connection.close();
+    },
+  );
 });

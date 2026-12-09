@@ -92,6 +92,7 @@ export interface V4SessionProjection {
   getRunningBackgroundWork(): readonly V4BackgroundWork[];
   getSubagents(): V4SubagentDescriptor[];
   getPermissionRequest(permissionId: string): ProviderPermissionRequest | undefined;
+  getPermissionRequests(): ProviderPermissionRequest[];
   getMcpPermissionTool(request: ProviderPermissionRequest): McpToolIdentity | undefined;
   /**
    * The tool calls of the open turn that have not ended, as canceled. They are sent when the
@@ -746,6 +747,9 @@ export function createV4SessionProjection(
     },
     getPermissionRequest(permissionId) {
       return pendingPermissions.get(permissionId);
+    },
+    getPermissionRequests() {
+      return Array.from(pendingPermissions.values());
     },
   };
 }
