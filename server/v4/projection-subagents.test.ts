@@ -1,6 +1,8 @@
 import { describe, expect, it } from "vitest";
 import { createV4SessionProjection } from "./projection";
 import { completeFrame } from "./projection-fixtures";
+import { conversationRowSchema } from "./rows";
+import { rowToTimelineItem } from "./timeline";
 
 describe("V4 projection subagent state", () => {
   it("tracks subagent descriptors from snapshots, deltas, and rows while preserving sticky metadata", () => {
@@ -330,5 +332,198 @@ describe("V4 projection subagent state", () => {
         status: "running",
       },
     ]);
+  });
+
+  it("projects Agent/Task tool calls and paired subagent rows into sub_agent tool_call items", () => {
+    const projection = createV4SessionProjection("paseo-sess-7");
+    expect(
+      projection.applyWireFrame(
+        completeFrame("sub-1", 0, 1, {
+          kind: "snapshot",
+          snapshot: {
+            protocolVersion: 1,
+            sessionId: "z-sess-1",
+            logEpoch: "epoch-1",
+            seq: 1,
+            revision: 1,
+            control: { phase: "running" },
+            rows: {
+              window: [
+                {
+                  rowId: 1,
+                  kind: "toolCall",
+                  toolCallId: "tc-agent-1",
+                  toolName: "Agent",
+                  status: "running",
+                  input: { subagent_type: "Explore", description: "Inspect V4 rows" },
+                },
+              ],
+            },
+          },
+        }),
+      ),
+    ).toEqual([
+      { type: "session.turn", sessionId: "paseo-sess-7", turnId: "zcode-turn-1", state: "started" },
+      {
+        type: "timeline.item",
+        sessionId: "paseo-sess-7",
+        item: {
+          id: "zcode-row-1",
+          type: "tool_call",
+          callId: "tc-agent-1",
+          name: "Agent",
+          status: "running",
+          error: null,
+          detail: {
+            type: "sub_agent",
+            subAgentType: "Explore",
+            description: "Inspect V4 rows",
+            log: "",
+          },
+          metadata: { zcodeStatus: "running" },
+        },
+      },
+    ]);
+
+    expect(
+      projection.applyWireFrame(
+        completeFrame("sub-1", 1, 2, {
+          kind: "deltas",
+          deltas: [
+            {
+              op: "row.appended",
+              row: {
+                rowId: 2,
+                kind: "subagent",
+                parentToolCallId: "tc-agent-1",
+                subagentType: "Explore",
+                status: "success",
+                summaryText: "Found 9 V4 row kinds",
+                childSessionId: "z-child-1",
+                backgrounded: true,
+                workId: "work-1",
+              },
+            },
+            {
+              op: "row.upserted",
+              row: {
+                rowId: 1,
+                kind: "toolCall",
+                toolCallId: "tc-agent-1",
+                toolName: "Agent",
+                status: "success",
+                input: { subagent_type: "Explore", description: "Inspect V4 rows" },
+                output: { text: "Found 9 V4 row kinds" },
+              },
+            },
+          ],
+        }),
+      ),
+    ).toEqual([
+      {
+        type: "timeline.item",
+        sessionId: "paseo-sess-7",
+        item: {
+          id: "zcode-row-1",
+          type: "tool_call",
+          callId: "tc-agent-1",
+          name: "Agent",
+          status: "running",
+          error: null,
+          detail: {
+            type: "sub_agent",
+            subAgentType: "Explore",
+            description: "Inspect V4 rows",
+            childSessionId: "z-child-1",
+            log: "Found 9 V4 row kinds",
+          },
+          metadata: { zcodeStatus: "running", zcodeChildSessionId: "z-child-1" },
+        },
+      },
+      {
+        type: "timeline.item",
+        sessionId: "paseo-sess-7",
+        item: {
+          id: "zcode-row-1",
+          type: "tool_call",
+          callId: "tc-agent-1",
+          name: "Agent",
+          status: "completed",
+          error: null,
+          detail: {
+            type: "sub_agent",
+            subAgentType: "Explore",
+            description: "Inspect V4 rows",
+            childSessionId: "z-child-1",
+            log: "Found 9 V4 row kinds",
+          },
+          metadata: { zcodeStatus: "success", zcodeChildSessionId: "z-child-1" },
+        },
+      },
+    ]);
+
+    expect(
+      projection
+        .applyWireFrame(
+          completeFrame("sub-1", 2, 3, {
+            kind: "deltas",
+            deltas: [
+              { op: "state.updated", patch: { control: { phase: "completedSuccess" } } },
+              {
+                op: "row.appended",
+                row: {
+                  rowId: 3,
+                  kind: "turnHeader",
+                  origin: "backgroundResult",
+                  originMeta: {
+                    backgroundSource: "agent",
+                    workId: "work-1",
+                    title: "Inspect V4 rows",
+                  },
+                  state: "running",
+                  sourceCommandId: "background-turn",
+                },
+              },
+              { op: "state.updated", patch: { control: { phase: "running" } } },
+              {
+                op: "row.upserted",
+                row: {
+                  rowId: 2,
+                  kind: "subagent",
+                  parentToolCallId: "tc-agent-1",
+                  subagentType: "Explore",
+                  status: "success",
+                  summaryText: "Found 9 V4 row kinds",
+                  childSessionId: "z-child-1",
+                },
+              },
+            ],
+          }),
+        )
+        .map((event) => (event.type === "timeline.item" ? event.item.id : event.type)),
+    ).toEqual(["session.turn", "session.turn", "zcode-row-3"]);
+
+    const standaloneFailed = conversationRowSchema.parse({
+      rowId: 9,
+      kind: "subagent",
+      entityId: "sub-ent-9",
+      subagentType: "Plan",
+      status: "failed",
+      summaryText: "Timed out",
+    });
+    expect(rowToTimelineItem(standaloneFailed)).toEqual({
+      id: "zcode-row-9",
+      type: "tool_call",
+      callId: "sub-ent-9",
+      name: "Plan",
+      status: "failed",
+      error: "Timed out",
+      detail: {
+        type: "sub_agent",
+        subAgentType: "Plan",
+        log: "Timed out",
+      },
+      metadata: { zcodeStatus: "failed" },
+    });
   });
 });

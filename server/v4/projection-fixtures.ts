@@ -43,3 +43,9 @@ export function snapshot(
     rows: { window },
   };
 }
+
+// The separators are escapes because the editing tools of this workspace turn the
+// characters themselves into ASCII.
+export function tokenLine(input: string, output: string): string {
+  return `${input} \u2191 \u00B7 ${output} \u2193`;
+}
