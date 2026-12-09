@@ -91,8 +91,11 @@ export async function openSession(
   }: OpenSessionContext,
 ): Promise<void> {
   let openingTopic: string | undefined;
+  let openingPendingFrames: SessionFrame[] | undefined;
+  let subscribedTopic: string | undefined;
   let openingSubscriptionId: string | undefined;
   let registeredSession: ActiveSession | undefined;
+  let keepSubscription = false;
   try {
     const catalog = getCatalog();
     const requestedModelId = input.config.model ?? catalog.defaultModel;
@@ -151,8 +154,10 @@ export async function openSession(
       throw new Error(`ZCode conversation is already subscribed: ${topic}`);
     }
     openingTopic = topic;
+    subscribedTopic = topic;
     // The subscribe ACK and initial frames can arrive in the same stdout chunk.
     const pendingFrames: SessionFrame[] = [];
+    openingPendingFrames = pendingFrames;
     openingFrames.set(topic, pendingFrames);
     if (persistedSessionId) {
       // A V4 cold subscription cannot pass MCP servers or the tool exclusion, which ZCode does not
@@ -230,7 +235,6 @@ export async function openSession(
     sessions.set(input.sessionId, session);
     sessionsByTopic.set(topic, session);
     registeredSession = session;
-    onRegistered(session);
 
     const persistence: ProviderPersistence = {
       version: 1,
@@ -277,8 +281,11 @@ export async function openSession(
       }
     }
     syncZCodeConfig(session, getCatalog, emit);
-    openingFrames.delete(topic);
+    if (openingFrames.get(topic) === pendingFrames) {
+      openingFrames.delete(topic);
+    }
     openingTopic = undefined;
+    openingPendingFrames = undefined;
     if (replayHistory) {
       const descriptors = mergeSubagentDescriptors([
         olderHistory?.subagents ?? [],
@@ -288,9 +295,22 @@ export async function openSession(
     } else {
       syncLiveSubsessions(session, subsessionContext);
     }
-    if (capabilities.includes("prompt.command")) {
-      await publishCommands(transport, session, emit);
+    if (sessions.get(input.sessionId) !== session) {
+      throw new Error(`ZCode session closed while opening: ${input.sessionId}`);
     }
+    if (capabilities.includes("prompt.command")) {
+      await publishCommands(
+        transport,
+        session,
+        emit,
+        () => sessions.get(input.sessionId) === session,
+      );
+    }
+    if (sessions.get(input.sessionId) !== session) {
+      throw new Error(`ZCode session closed while opening: ${input.sessionId}`);
+    }
+    keepSubscription = true;
+    onRegistered(session);
     if (agentId) onReady(agentId, session);
     emit({
       type: "session.ready",
@@ -310,8 +330,12 @@ export async function openSession(
   } catch (error) {
     if (registeredSession) {
       // The subscription is released below; a session kept registered could never receive a frame.
-      sessions.delete(registeredSession.paseoSessionId);
-      sessionsByTopic.delete(registeredSession.topic);
+      if (sessions.get(registeredSession.paseoSessionId) === registeredSession) {
+        sessions.delete(registeredSession.paseoSessionId);
+      }
+      if (sessionsByTopic.get(registeredSession.topic) === registeredSession) {
+        sessionsByTopic.delete(registeredSession.topic);
+      }
     }
     emit({
       type: "request.failed",
@@ -321,11 +345,11 @@ export async function openSession(
       },
     });
   } finally {
-    if (openingTopic) {
+    if (openingTopic && openingFrames.get(openingTopic) === openingPendingFrames) {
       openingFrames.delete(openingTopic);
-      if (openingSubscriptionId) {
-        await unsubscribeV4(transport, openingTopic, connectionId, openingSubscriptionId);
-      }
+    }
+    if (!keepSubscription && subscribedTopic && openingSubscriptionId) {
+      await unsubscribeV4(transport, subscribedTopic, connectionId, openingSubscriptionId);
     }
   }
 }

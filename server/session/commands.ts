@@ -35,6 +35,7 @@ export async function publishCommands(
   transport: ZCodeTransport,
   session: ActiveSession,
   emit: (event: ProviderEvent) => void,
+  isLive: () => boolean = () => true,
 ): Promise<void> {
   const workspace = { workspacePath: session.workspacePath, workspaceKey: session.workspacePath };
   const params = { workspace, sessionId: session.zcodeSessionId };
@@ -50,6 +51,9 @@ export async function publishCommands(
       timeoutMs,
     }),
   ]);
+  if (!isLive()) {
+    return;
+  }
   const commands = new Map<string, ProviderCommand>();
   const mentions = new Map<string, string>();
   if (presentation.status === "fulfilled") {
