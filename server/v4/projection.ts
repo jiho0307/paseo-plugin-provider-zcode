@@ -599,7 +599,7 @@ export function createV4SessionProjection(
       }
 
       if (delta.op === "row.delta" && "rowId" in delta && "path" in delta && "append" in delta) {
-        const item = rowProjection.append(delta.rowId, delta.path, delta.append);
+        const item = rowProjection.append(delta.rowId, delta.path, delta.append, activeTurnId);
         if (item) {
           events.push({ type: "timeline.item", sessionId: paseoSessionId, item });
         }

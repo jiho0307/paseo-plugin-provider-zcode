@@ -334,6 +334,72 @@ describe("V4 projection subagent state", () => {
     ]);
   });
 
+  it("streams the summary ZCode appends to a subagent into its card", () => {
+    const projection = createV4SessionProjection("paseo-sess-7");
+    projection.applyWireFrame(
+      completeFrame("sub-1", 0, 1, {
+        kind: "snapshot",
+        snapshot: {
+          protocolVersion: 1,
+          sessionId: "z-sess-1",
+          logEpoch: "epoch-1",
+          seq: 1,
+          revision: 1,
+          control: { phase: "running" },
+          rows: {
+            window: [
+              {
+                rowId: 1,
+                kind: "toolCall",
+                toolCallId: "tc-agent-1",
+                toolName: "Agent",
+                status: "running",
+                input: { subagent_type: "Explore", description: "Inspect V4 rows" },
+              },
+              {
+                rowId: 2,
+                kind: "subagent",
+                parentToolCallId: "tc-agent-1",
+                subagentType: "Explore",
+                status: "running",
+                summaryText: "Found",
+              },
+            ],
+          },
+        },
+      }),
+    );
+
+    expect(
+      projection.applyWireFrame(
+        completeFrame("sub-1", 1, 2, {
+          kind: "deltas",
+          deltas: [{ op: "row.delta", rowId: 2, path: "summaryText", append: " 9 kinds" }],
+        }),
+      ),
+    ).toEqual([
+      {
+        type: "timeline.item",
+        sessionId: "paseo-sess-7",
+        item: {
+          id: "zcode-row-1",
+          type: "tool_call",
+          callId: "tc-agent-1",
+          name: "Agent",
+          status: "running",
+          error: null,
+          detail: {
+            type: "sub_agent",
+            subAgentType: "Explore",
+            description: "Inspect V4 rows",
+            log: "Found 9 kinds",
+          },
+          metadata: { zcodeStatus: "running" },
+        },
+      },
+    ]);
+  });
+
   it("projects Agent/Task tool calls and paired subagent rows into sub_agent tool_call items", () => {
     const projection = createV4SessionProjection("paseo-sess-7");
     expect(

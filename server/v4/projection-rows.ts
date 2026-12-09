@@ -60,7 +60,12 @@ export function createProjectionRows(isSubsession: boolean) {
     }
   }
 
-  function append(rowId: number, path: string, text: string): ProviderTimelineItem | null {
+  function append(
+    rowId: number,
+    path: string,
+    text: string,
+    turnId: string | null,
+  ): ProviderTimelineItem | null {
     const existing = rows.get(rowId);
     if (!existing) {
       return null;
@@ -79,6 +84,14 @@ export function createProjectionRows(isSubsession: boolean) {
         inputText: (existing.inputText ?? "") + text,
       };
       rows.set(rowId, updated);
+    } else if (
+      path === "summaryText" &&
+      existing.kind === "subagent" &&
+      "subagentType" in existing
+    ) {
+      const updated: V4Row = { ...existing, summaryText: existing.summaryText + text };
+      rows.set(rowId, updated);
+      return projectSubagentCall(updated, turnId);
     }
     return null;
   }
