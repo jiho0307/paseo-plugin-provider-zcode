@@ -1,3 +1,4 @@
+import { homedir } from "node:os";
 import { join, posix, win32 } from "node:path";
 import { describe, expect, it } from "vitest";
 import {
@@ -337,6 +338,19 @@ describe("resolveBuiltinConfig", () => {
       appVersion: "4.1.2",
       cachedContent: release(50),
     });
+  });
+
+  it("looks for the cache in the data directory ZCode takes, below the home directory for ~/", () => {
+    const homeCache = posix.join(homedir(), "zc", posix.relative("/data", cache));
+    const deps: BuiltinConfigSources = {
+      ...dependencies(),
+      read: (path) =>
+        path === homeCache ? release(50) : path === builtin ? release(47) : undefined,
+    };
+
+    expect(resolveBuiltinConfig({ ...launch, env: { ZCODE_DATA_BASE_DIR: "~/zc" } }, deps)).toEqual(
+      { path: homeCache, revision: 50, appVersion: "4.1.2", cachedContent: release(50) },
+    );
   });
 
   it.each([undefined, release(46), release(47), "{", '{"schemaVersion":1,"revision":99}'])(

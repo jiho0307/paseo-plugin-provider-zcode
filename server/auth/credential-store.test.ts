@@ -1,4 +1,6 @@
 import { randomBytes } from "node:crypto";
+import { homedir } from "node:os";
+import { join } from "node:path";
 import { describe, expect, it } from "vitest";
 import {
   credentialsFile,
@@ -19,10 +21,35 @@ import {
 } from "./credential-fixtures";
 import type { ManagedSecret, ManagedSecretResolution } from "./credential-secret";
 import {
+  defaultCredentialsFilePath,
   readCredentialStore,
   readCredentialStoreWithOsKey,
+  RelativeCredentialsFileError,
   waitForStoreOsKey,
 } from "./credential-store";
+
+describe("defaultCredentialsFilePath", () => {
+  it("takes the file the launch assigns before its data directory, as named", () => {
+    expect(
+      defaultCredentialsFilePath({
+        ZCODE_CREDENTIALS_FILE: ` ${credentialsFile} `,
+        ZCODE_DATA_BASE_DIR: "/elsewhere",
+      }),
+    ).toBe(credentialsFile);
+  });
+
+  it("finds the file in the data directory, below the home directory for ~/", () => {
+    expect(
+      defaultCredentialsFilePath({ ZCODE_CREDENTIALS_FILE: " ", ZCODE_DATA_BASE_DIR: "~/zc" }),
+    ).toBe(join(homedir(), "zc", ".zcode", "v2", "credentials.json"));
+  });
+
+  it("refuses an assigned file that is not absolute, as ZCode does", () => {
+    expect(() =>
+      defaultCredentialsFilePath({ ZCODE_CREDENTIALS_FILE: "credentials.json" }),
+    ).toThrow(RelativeCredentialsFileError);
+  });
+});
 
 describe("readCredentialStore", () => {
   it("decrypts plaintext, enc:v1, and enc:v2:os entries while skipping unknown enc prefixes", async () => {

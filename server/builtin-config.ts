@@ -1,10 +1,10 @@
 import { createHash } from "node:crypto";
 import { closeSync, openSync, readFileSync, readSync, statSync } from "node:fs";
-import { homedir } from "node:os";
 import { dirname, join, posix, win32 } from "node:path";
 import type { ProviderLaunch } from "@getpaseo/plugin/server/provider";
 import { z } from "zod";
 import { builtinProviderConfigSchema } from "./auth/provider-config";
+import { zcodeDataBaseDir } from "./data-base-dir";
 import { installationFromLaunch, type ZCodeInstallation } from "./install";
 
 const INFO_PLIST_VERSION_PATTERN =
@@ -252,7 +252,7 @@ export function resolveBuiltinConfig(
 
   const pathOps = sources.platform === "win32" ? win32 : posix;
   const cachedPath = pathOps.join(
-    launch.env.ZCODE_DATA_BASE_DIR?.trim() || homedir(),
+    zcodeDataBaseDir(launch.env, pathOps),
     ".zcode",
     "v2",
     "runtime",

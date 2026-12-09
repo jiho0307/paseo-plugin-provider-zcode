@@ -1,12 +1,12 @@
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
-import { homedir, tmpdir } from "node:os";
+import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { ProviderLaunch } from "@getpaseo/plugin/server/provider";
 import { resolveAccountProviderAuth, detectEntitledCodingPlanFamilies } from "./auth/account";
 import { createCredentialCipher } from "./auth/credential-cipher";
 import { createDefaultCredentialStoreDependencies } from "./auth/credential-keyring";
-import { MANAGED_SECRET_KEYS } from "./auth/credential-secret";
 import {
+  CREDENTIAL_ENV_KEYS,
   defaultCredentialsFilePath,
   OS_KEY_BUDGET_MS,
   readCredentialStore,
@@ -26,6 +26,7 @@ import {
 } from "./auth/provider-config";
 import { attachHostReverseRpcResponders } from "./auth/runtime-headers";
 import { type BuiltinConfig, resolveBuiltinConfig, zcodeApiOrigin } from "./builtin-config";
+import { zcodeDataBaseDir } from "./data-base-dir";
 import { installationForLaunch } from "./install";
 import { forwardStderrLines } from "./transport/stderr";
 import { spawnZCodeProcessChannel } from "./transport/process-channel";
@@ -36,7 +37,7 @@ export function personalProviderConfigFilePath(
 ): string {
   return (
     env.ZCODE_PERSONAL_PROVIDER_CONFIG_FILE?.trim() ||
-    join(env.ZCODE_DATA_BASE_DIR?.trim() || homedir(), ".zcode", "v2", "provider_config.json")
+    join(zcodeDataBaseDir(env), ".zcode", "v2", "provider_config.json")
   );
 }
 
@@ -98,9 +99,6 @@ export function defaultCreateTransport(launch: ProviderLaunch): ZCodeTransport {
   });
   return transport;
 }
-
-// The variables of a launch that say which credentials are read, and how they are sealed.
-const CREDENTIAL_ENV_KEYS: readonly string[] = ["ZCODE_DATA_BASE_DIR", ...MANAGED_SECRET_KEYS];
 
 /** What says which credentials a launch reads, whichever else its environment names. */
 function credentialIdentity(launch: ProviderLaunch): string {

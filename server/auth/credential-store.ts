@@ -1,6 +1,6 @@
-import { homedir } from "node:os";
 import path from "node:path";
 import { z } from "zod";
+import { zcodeDataBaseDir } from "../data-base-dir";
 import {
   decryptV1Value,
   decryptV2EnvValue,
@@ -13,7 +13,12 @@ import {
   V2_OS_PREFIX,
   v2Fingerprint,
 } from "./credential-crypto";
-import { isEnoent, type ManagedSecretResolution, type RefusedDirectory } from "./credential-secret";
+import {
+  isEnoent,
+  MANAGED_SECRET_KEYS,
+  type ManagedSecretResolution,
+  type RefusedDirectory,
+} from "./credential-secret";
 
 // The file whose content binds a directory to the key of the OS keyring.
 const CREDENTIAL_SOURCE_FILE = "credential-source";
@@ -52,11 +57,32 @@ export interface CredentialStoreDependencies {
   resolveFallbackSecret(): string;
 }
 
+/** The variables of a launch that say which credentials are read, and how they are sealed. */
+export const CREDENTIAL_ENV_KEYS: readonly string[] = [
+  "ZCODE_CREDENTIALS_FILE",
+  "ZCODE_DATA_BASE_DIR",
+  ...MANAGED_SECRET_KEYS,
+];
+
+/** The launch assigns a credentials file that ZCode refuses to resolve against a directory. */
+export class RelativeCredentialsFileError extends Error {
+  constructor() {
+    super("ZCODE_CREDENTIALS_FILE must be an absolute file path");
+    this.name = "RelativeCredentialsFileError";
+  }
+}
+
+/** The credentials file that the process of ZCode reads and writes under `env`. */
 export function defaultCredentialsFilePath(
   env: Readonly<Record<string, string | undefined>>,
 ): string {
-  const baseDir = env.ZCODE_DATA_BASE_DIR?.trim() || homedir();
-  return path.join(baseDir, ".zcode", "v2", "credentials.json");
+  // ZCode takes an assigned file as named, and fails its start on one that is not absolute.
+  const assigned = env.ZCODE_CREDENTIALS_FILE?.trim();
+  if (assigned) {
+    if (!path.isAbsolute(assigned)) throw new RelativeCredentialsFileError();
+    return assigned;
+  }
+  return path.join(zcodeDataBaseDir(env), ".zcode", "v2", "credentials.json");
 }
 
 function failureOf(error: unknown): string {

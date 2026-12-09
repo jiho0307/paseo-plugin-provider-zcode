@@ -1,5 +1,6 @@
 import { randomBytes } from "node:crypto";
-import { join } from "node:path";
+import { homedir } from "node:os";
+import { join, resolve } from "node:path";
 import { describe, expect, it } from "vitest";
 import {
   credentialsFile,
@@ -25,7 +26,7 @@ import { createFakeZCodeTransport, flushMicrotasks } from "./provider-fixtures";
 describe("personalProviderConfigFilePath", () => {
   it("prefers the launch override over the data base directory default", () => {
     expect(personalProviderConfigFilePath({ ZCODE_DATA_BASE_DIR: "/data" })).toBe(
-      join("/data", ".zcode", "v2", "provider_config.json"),
+      join(resolve("/data"), ".zcode", "v2", "provider_config.json"),
     );
     expect(
       personalProviderConfigFilePath({
@@ -33,6 +34,12 @@ describe("personalProviderConfigFilePath", () => {
         ZCODE_PERSONAL_PROVIDER_CONFIG_FILE: "/custom/provider_config.json",
       }),
     ).toBe("/custom/provider_config.json");
+  });
+
+  it("finds the file in the data directory that ZCode takes, below the home directory for ~/", () => {
+    expect(personalProviderConfigFilePath({ ZCODE_DATA_BASE_DIR: "~/zc" })).toBe(
+      join(homedir(), "zc", ".zcode", "v2", "provider_config.json"),
+    );
   });
 });
 
@@ -56,7 +63,12 @@ describe("withBuiltinProviderConfigEnv", () => {
         PATH: "/usr/bin",
         ZCODE_DATA_BASE_DIR: "/data",
         ZCODE_BUILTIN_PROVIDER_CONFIG_FILE: "/builtin.json",
-        ZCODE_PERSONAL_PROVIDER_CONFIG_FILE: join("/data", ".zcode", "v2", "provider_config.json"),
+        ZCODE_PERSONAL_PROVIDER_CONFIG_FILE: join(
+          resolve("/data"),
+          ".zcode",
+          "v2",
+          "provider_config.json",
+        ),
         ZCODE_APP_VERSION: "4.1.2",
         ZCODE_BASE_URL: "https://zcode.z.ai",
       },
@@ -78,7 +90,12 @@ describe("withBuiltinProviderConfigEnv", () => {
       ZCODE_ENV: "test",
       ZCODE_TEST_BASE_URL: "https://test.example",
       ZCODE_BUILTIN_PROVIDER_CONFIG_FILE: "/builtin.json",
-      ZCODE_PERSONAL_PROVIDER_CONFIG_FILE: join("/data", ".zcode", "v2", "provider_config.json"),
+      ZCODE_PERSONAL_PROVIDER_CONFIG_FILE: join(
+        resolve("/data"),
+        ".zcode",
+        "v2",
+        "provider_config.json",
+      ),
       ZCODE_BASE_URL: "https://test.example",
     });
   });
@@ -103,7 +120,12 @@ describe("withBuiltinProviderConfigEnv", () => {
       ZCODE_DATA_BASE_DIR: "/data",
       ZCODE_ENDPOINT_ORIGIN: "ftp://zcode.example",
       ZCODE_BUILTIN_PROVIDER_CONFIG_FILE: "/builtin.json",
-      ZCODE_PERSONAL_PROVIDER_CONFIG_FILE: join("/data", ".zcode", "v2", "provider_config.json"),
+      ZCODE_PERSONAL_PROVIDER_CONFIG_FILE: join(
+        resolve("/data"),
+        ".zcode",
+        "v2",
+        "provider_config.json",
+      ),
     });
   });
 
@@ -210,6 +232,20 @@ describe("createLaunchReaders", () => {
     await prepare(launch);
     expect(fake.asked.constructed).toHaveLength(2);
     expect(fake.warnings).toHaveLength(2);
+  });
+
+  it("reads the key of the credentials file the launch assigns, with a reader of its own", async () => {
+    const { readers, created } = readersOn(
+      fakeSources({ password: () => key.toString("base64url") }),
+    );
+    const assigned = {
+      ...signedOut,
+      env: { ...signedOut.env, ZCODE_CREDENTIALS_FILE: credentialsFile },
+    };
+
+    await expect(readers.catalogueOsKey(signedOut)).resolves.toBeNull();
+    await expect(readers.catalogueOsKey(assigned)).resolves.toEqual(key);
+    expect(created).toHaveLength(2);
   });
 
   it("names the key on hand for the key of a later catalogue, and asks the keyring for nothing", async () => {
