@@ -157,29 +157,25 @@ const customerInfoResponseSchema = z.object({
     organizations: z.array(
       z.object({
         organizationId: z.string().min(1),
-        organizationName: z.string().optional(),
+        organizationName: z.string().nullish(),
         projects: z
           .array(
             z.object({
               projectId: z.string().min(1),
-              projectName: z.string().optional(),
-              projectType: z.union([z.string(), z.number()]).optional(),
+              projectName: z.string().nullish(),
+              projectType: z.union([z.string(), z.number()]).nullish(),
             }),
           )
-          .optional(),
+          .nullish(),
       }),
     ),
   }),
 });
 
-const apiKeysResponseSchema = z.object({
-  data: z.array(
-    z.object({
-      apiKey: z.string().min(1),
-      name: z.string().optional(),
-    }),
-  ),
-});
+// ZCode reads only the key it looks for, since the list may hold others it cannot read.
+const apiKeysResponseSchema = z.object({ data: z.array(z.unknown()) });
+const zcodeKeyNameSchema = z.object({ name: z.literal(ZCODE_KEY_NAME) });
+const apiKeySchema = z.object({ apiKey: z.string().trim().min(1) });
 
 // The codes BigModel and Z.AI answer a successful request with.
 const successCodeSchema = z.union([z.literal(200), z.literal(0), z.literal("200"), z.literal("0")]);
@@ -265,7 +261,20 @@ export function createDefaultFetchJson(
         },
       );
     }
-    return response.json();
+    try {
+      return await response.json();
+    } catch (error) {
+      // The body can break off like the request. One that is not JSON is not quoted, since the
+      // message of the parser would quote it, credentials and all.
+      const code = transportFailureCode(error);
+      if (code !== undefined) {
+        throw new ProjectTokenError(code, code);
+      }
+      throw new ProjectTokenError(
+        "project_token_invalid_response",
+        "ZCode answered with a body that is not JSON",
+      );
+    }
   };
 }
 
@@ -370,16 +379,17 @@ export function createProjectTokenResolver(
         },
       },
     );
+    const keysInvalid = new ProjectTokenError(
+      "project_token_keys_invalid",
+      "Unexpected response while listing ZCode API keys",
+    );
     const keys = apiKeysResponseSchema.safeParse(keysRaw);
     if (!keys.success) {
-      throw new ProjectTokenError(
-        "project_token_keys_invalid",
-        "Unexpected response while listing ZCode API keys",
-      );
+      throw keysInvalid;
     }
 
-    const zcodeKey = keys.data.data.find((entry) => entry.name === ZCODE_KEY_NAME);
-    if (!zcodeKey) {
+    const zcodeEntry = keys.data.data.find((entry) => zcodeKeyNameSchema.safeParse(entry).success);
+    if (zcodeEntry === undefined) {
       // ZCode Desktop creates the key when it first asks ZCode for a token, which a prompt makes
       // it do. Opening Desktop alone does not.
       throw new ProjectTokenError(
@@ -387,12 +397,16 @@ export function createProjectTokenResolver(
         "No zcode-api-key found; send a prompt in ZCode Desktop, which creates it",
       );
     }
+    const zcodeKey = apiKeySchema.safeParse(zcodeEntry);
+    if (!zcodeKey.success) {
+      throw keysInvalid;
+    }
 
     const location: CachedLocation = {
       loginHash,
       organizationId: chosenOrg.organizationId,
       projectId: chosenProject.projectId,
-      apiKeyId: zcodeKey.apiKey,
+      apiKeyId: zcodeKey.data.apiKey,
     };
     locations.set(family, location);
     return location;

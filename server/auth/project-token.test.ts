@@ -672,6 +672,38 @@ describe("a retry made after a project token was rejected", () => {
   });
 });
 
+describe("the account answers ZCode accepts", () => {
+  it("accept names that are null and keys other than the zcode-api-key that ZCode cannot read", async () => {
+    const { resolver } = createResolver([envelope(200, ENABLED_TOKEN)], () => START_MS, {
+      organizations: () => [
+        {
+          organizationId: "org-1",
+          organizationName: null,
+          projects: [{ projectId: "proj-1", projectName: null, projectType: null }],
+        },
+      ],
+      apiKeys: () => [
+        { apiKey: null, name: null },
+        { apiKey: "key-1", name: "zcode-api-key" },
+      ],
+    });
+
+    const material = await resolver.resolve("zai");
+
+    expect(material).toMatchObject({ token: "pat-token-1", apiKeyId: "key-1" });
+  });
+
+  it("fail a zcode-api-key that names no key", async () => {
+    const { resolver } = createResolver([], () => START_MS, {
+      apiKeys: () => [{ apiKey: " ", name: "zcode-api-key" }],
+    });
+
+    await expect(resolver.resolve("zai")).rejects.toMatchObject({
+      code: "project_token_keys_invalid",
+    });
+  });
+});
+
 describe("what a rate limit asks for", () => {
   it.each<[string, string | null, number | undefined]>([
     ["a number of seconds", " 1.5 ", 1_500],
@@ -699,6 +731,43 @@ describe("what a rate limit asks for", () => {
       message: "ZCode token exchange failed with HTTP 429",
       status: 429,
       retryAfterMs: 2_000,
+    });
+  });
+});
+
+describe("the body of an answer", () => {
+  it("fails one that is not JSON with a code, and without quoting it", async () => {
+    const fetchJson = createDefaultFetchJson(
+      async () => new Response("pat-secret", { status: 200 }),
+    );
+
+    const failure: unknown = await fetchJson("https://api.z.ai/api/biz/x", {
+      method: "GET",
+    }).catch((error: unknown) => error);
+
+    expect(failure).toBeInstanceOf(ProjectTokenError);
+    expect(failure).toMatchObject({
+      code: "project_token_invalid_response",
+      message: "ZCode answered with a body that is not JSON",
+    });
+  });
+
+  it("names a connection that broke while the body was read the way ZCode does", async () => {
+    const body = new ReadableStream({
+      pull(controller) {
+        controller.error(new TypeError("terminated"));
+      },
+    });
+    const fetchJson = createDefaultFetchJson(async () => new Response(body, { status: 200 }));
+
+    const failure: unknown = await fetchJson("https://api.z.ai/api/biz/x", {
+      method: "GET",
+    }).catch((error: unknown) => error);
+
+    expect(failure).toMatchObject({
+      name: "ProjectTokenError",
+      code: "project_token_network_error",
+      message: "project_token_network_error",
     });
   });
 });
