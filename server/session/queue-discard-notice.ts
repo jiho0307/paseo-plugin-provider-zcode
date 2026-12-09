@@ -2,6 +2,13 @@ import { setTimeout } from "node:timers/promises";
 import type { PluginHookContext } from "@getpaseo/plugin/server";
 import { QUEUE_DISCARD_KIND } from "../../shared/queue-discard";
 
+export class PaseoTimelineUnavailableError extends Error {
+  constructor() {
+    super("Paseo agent timeline is unavailable");
+    this.name = "PaseoTimelineUnavailableError";
+  }
+}
+
 export async function publishQueueDiscard(
   paseo: PluginHookContext["paseo"],
   agentId: string,

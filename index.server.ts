@@ -1,7 +1,10 @@
 import type { PluginHookContext, PluginServerContext } from "@getpaseo/plugin/server";
 import { createZCodeProvider } from "./server/provider";
 import { createBackgroundWork } from "./server/session/background-work";
-import { publishQueueDiscard } from "./server/session/queue-discard-notice";
+import {
+  PaseoTimelineUnavailableError,
+  publishQueueDiscard,
+} from "./server/session/queue-discard-notice";
 import { createQueuedInputs } from "./server/session/queued-inputs";
 import { zaiUsageSource } from "./server/usage";
 import { cancelBackgroundWork, watchBackgroundWork } from "./shared/background-work";
@@ -41,7 +44,7 @@ export default function contribute(server: PluginServerContext) {
       backgroundWork,
       queuedInputs: (agentId, sessionId) =>
         createQueuedInputs(agentId, sessionId, async (commandId) => {
-          if (!paseo) throw new Error("Paseo agent timeline is unavailable");
+          if (!paseo) throw new PaseoTimelineUnavailableError();
           await publishQueueDiscard(paseo, agentId, commandId);
         }),
     }),
