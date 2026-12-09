@@ -1,5 +1,9 @@
 import { describe, expect, it } from "vitest";
-import { mapPermissionResponseToV4Answer, QuestionAnswersMissingError } from "./permissions";
+import {
+  mapPermissionInteraction,
+  mapPermissionResponseToV4Answer,
+  QuestionAnswersMissingError,
+} from "./permissions";
 
 describe("mapPermissionResponseToV4Answer", () => {
   it("maps Paseo permission responses to ZCode V4 resolveInteraction answers", () => {
@@ -173,5 +177,52 @@ describe("mapPermissionResponseToV4Answer", () => {
     expect(() =>
       mapPermissionResponseToV4Answer("int-ask", request, { behavior: "allow" }),
     ).toThrow(QuestionAnswersMissingError);
+  });
+});
+
+describe("mapPermissionInteraction", () => {
+  it("shows an option ZCode answers with a denial, such as workflow Refine, as one", () => {
+    const request = mapPermissionInteraction({
+      interactionId: "int-wf",
+      kind: "permission",
+      payload: {
+        kind: "permission",
+        toolCallId: "call-1",
+        toolName: "CreateWorkflow",
+        summary: "Create the workflow",
+        options: [
+          {
+            optionId: "allowOnce",
+            label: "Allow",
+            kind: "allowOnce",
+            response: { decision: "allow" },
+          },
+          { optionId: "deny", label: "Deny", kind: "deny", response: { decision: "deny" } },
+          {
+            optionId: "workflowRefine",
+            label: "Refine",
+            kind: "custom",
+            response: { decision: "deny", reason: "Denied" },
+          },
+        ],
+      },
+    });
+
+    expect(request?.actions).toEqual([
+      { id: "allowOnce", label: "Allow", behavior: "allow", variant: "primary" },
+      { id: "deny", label: "Deny", behavior: "deny", variant: "danger" },
+      { id: "workflowRefine", label: "Refine", behavior: "deny", variant: "danger" },
+    ]);
+    // ZCode turns the text of a Refine into feedback for the workflow.
+    expect(
+      mapPermissionResponseToV4Answer("int-wf", request ?? undefined, {
+        behavior: "deny",
+        selectedActionId: "workflowRefine",
+        message: "Add a review step",
+      }),
+    ).toEqual({
+      interactionId: "int-wf",
+      answer: { optionId: "workflowRefine", freeText: "Add a review step", action: "decline" },
+    });
   });
 });

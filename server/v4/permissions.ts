@@ -11,6 +11,7 @@ const permissionOptionSchema = z.object({
   optionId: z.string(),
   label: z.string(),
   kind: z.string().optional(),
+  response: z.object({ decision: z.string() }).optional(),
 });
 
 const permissionPayloadSchema = z.object({
@@ -93,11 +94,16 @@ export class QuestionAnswersMissingError extends Error {
   }
 }
 
-function isRejectOption(option: { optionId: string; kind?: string }): boolean {
+function isRejectOption(option: z.infer<typeof permissionOptionSchema>): boolean {
   const kind = option.kind?.toLowerCase() ?? "";
   const id = option.optionId.toLowerCase();
   return (
-    kind.includes("reject") || kind.includes("deny") || id.includes("reject") || id.includes("deny")
+    // ZCode answers an option it does not know, such as workflow Refine, with its own response.
+    option.response?.decision === "deny" ||
+    kind.includes("reject") ||
+    kind.includes("deny") ||
+    id.includes("reject") ||
+    id.includes("deny")
   );
 }
 
