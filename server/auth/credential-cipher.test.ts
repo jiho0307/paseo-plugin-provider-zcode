@@ -28,6 +28,7 @@ import {
   withManagedSecret,
 } from "./credential-fixtures";
 import { createDefaultCredentialStoreDependencies } from "./credential-keyring";
+import type { CredentialStoreDependencies } from "./credential-store";
 import type {
   ManagedSecret,
   ManagedSecretRefusal,
@@ -63,6 +64,11 @@ function sealingOf(source: "os" | "env", key: Buffer) {
   );
 }
 
+/** The dependencies in a directory whose marker ZCode wrote when it took the key of the keyring. */
+function pinned(deps: CredentialStoreDependencies) {
+  return inDirectory(deps, { [sourceFile]: "os\n" });
+}
+
 describe("createCredentialCipher", () => {
   it("opens an enc:v2:os value that the keyring key sealed", async () => {
     const key = randomBytes(32);
@@ -76,7 +82,7 @@ describe("createCredentialCipher", () => {
 
   it("seals a value as enc:v2:os that the same key opens again", async () => {
     const key = randomBytes(32);
-    const cipher = createCredentialCipher(credentialsFile, storeDependencies(key).deps);
+    const cipher = createCredentialCipher(credentialsFile, pinned(storeDependencies(key).deps));
     const sealed = await cipher.run("encrypt", "secret-token-value");
 
     expect(sealed.ok && sealed.value).toMatch(
@@ -219,7 +225,7 @@ describe("createCredentialCipher", () => {
 
   it("seals and opens an empty plaintext across enc:v2:os, enc:v2:env, and enc:v1", async () => {
     const osKey = randomBytes(32);
-    const osCipher = createCredentialCipher(credentialsFile, storeDependencies(osKey).deps);
+    const osCipher = createCredentialCipher(credentialsFile, pinned(storeDependencies(osKey).deps));
     const sealedOs = await osCipher.run("encrypt", "");
     expect(sealedOs).toEqual({ ok: true, value: sealingOf("os", osKey) });
     expect(await osCipher.run("decrypt", sealedOs.ok ? sealedOs.value : "")).toEqual({
@@ -375,18 +381,54 @@ describe("createCredentialCipher", () => {
   });
 
   it.each<[string, Record<string, string | Error>]>([
-    ["a value sealed for the keyring", { [credentialsFile]: sealedForKeyring }],
-    ["its source marker", { [sourceFile]: "os\n" }],
-  ])("seals as enc:v2:os in a directory bound to the keyring by %s", async (_, files) => {
-    const { deps } = storeDependencies(keyringKey);
-    const cipher = createCredentialCipher(
-      credentialsFile,
-      inDirectory(withManagedSecret(deps, discoveredSecret), files),
-    );
+    ["alone", { [sourceFile]: "os\n" }],
+    [
+      "beside a value sealed for the keyring",
+      { [sourceFile]: "os\n", [credentialsFile]: sealedForKeyring },
+    ],
+  ])(
+    "seals as enc:v2:os in a directory bound to the keyring by its source marker %s",
+    async (_, files) => {
+      const { deps } = storeDependencies(keyringKey);
+      const cipher = createCredentialCipher(
+        credentialsFile,
+        inDirectory(withManagedSecret(deps, discoveredSecret), files),
+      );
 
-    const sealed = await cipher.run("encrypt", "secret-token-value");
-    expect(sealed).toEqual({ ok: true, value: sealingOf("os", keyringKey) });
-  });
+      const sealed = await cipher.run("encrypt", "secret-token-value");
+      expect(sealed).toEqual({ ok: true, value: sealingOf("os", keyringKey) });
+    },
+  );
+
+  // ZCode writes the marker before it seals with the key of the keyring, and refuses to write a new
+  // enc:v2:os value into a directory without one. The plugin writes no file of ZCode.
+  it.each<[string, Record<string, string | Error>]>([
+    [
+      "bound to the keyring by a value sealed for it alone",
+      { [credentialsFile]: sealedForKeyring },
+    ],
+    ["bound to no key at all", {}],
+  ])(
+    "answers an unavailable store for sealing with the key of the keyring in a directory %s",
+    async (_, files) => {
+      const { deps, asked } = storeDependencies(keyringKey);
+      const warnings: string[] = [];
+      const cipher = createCredentialCipher(credentialsFile, inDirectory(deps, files), (message) =>
+        warnings.push(message),
+      );
+
+      expect(await cipher.run("encrypt", "secret-token-value")).toEqual(storageUnavailable);
+      // Nobody is asked to unlock the keyring for a value ZCode would not write.
+      expect(asked.loaded).toEqual([]);
+      expect(warnings).toEqual([
+        "ZCode answers an unavailable store, so this cipher does: The directory of the credentials file has no credential-source marker, and ZCode writes no new value sealed with the key of the OS keyring without one. ZCode Desktop writes the marker when it opens the credentials.",
+      ]);
+      expect(await cipher.run("decrypt", encryptV2OsForTest("kept-value", keyringKey))).toEqual({
+        ok: true,
+        value: "kept-value",
+      });
+    },
+  );
 
   // ZCode answers an unavailable store for each of these directories, whatever key the keyring
   // holds. It never writes a value of another source beside the values that are already there.
@@ -501,11 +543,7 @@ describe("createCredentialCipher", () => {
         ok: true,
         value: "kept-value",
       });
-      expect(await cipher.run("encrypt", "secret-token-value")).toEqual({
-        ok: true,
-        value: sealingOf("os", keyringKey),
-      });
-      expect(asked.loaded).toEqual([credentialsFile, credentialsFile]);
+      expect(asked.loaded).toEqual([credentialsFile]);
       expect(warnings).toEqual([]);
     },
   );
@@ -560,6 +598,7 @@ describe("createCredentialCipher", () => {
     const cipher = createCredentialCipher(
       credentialsFile,
       inDirectory(deps, {
+        [sourceFile]: "os\n",
         [credentialsFile]: JSON.stringify({
           kept: encryptV2OsForTest("kept-value", currentKey),
         }),
@@ -616,7 +655,7 @@ describe("createCredentialCipher", () => {
     const memory = freshMemory();
     const first = createDefaultCredentialStoreDependencies({}, installation, fake.sources, memory);
     const second = createDefaultCredentialStoreDependencies({}, installation, fake.sources, memory);
-    const cipher = createCredentialCipher(credentialsFile, inDirectory(second, {}));
+    const cipher = createCredentialCipher(credentialsFile, pinned(second));
 
     const pending = first.loadOsKey(credentialsFile);
     generation = "reset";
@@ -633,6 +672,7 @@ describe("createCredentialCipher", () => {
     const cipher = createCredentialCipher(
       credentialsFile,
       inDirectory(deps, {
+        [sourceFile]: "os\n",
         [credentialsFile]: JSON.stringify({
           kept: encryptV2OsForTest("kept-value", randomBytes(32)),
         }),
@@ -668,7 +708,7 @@ describe("createCredentialCipher", () => {
     const key = randomBytes(32);
     const read = deferred<Buffer | null>();
     const { deps } = storeDependencies(key, { load: () => read.promise });
-    const cipher = createCredentialCipher(credentialsFile, deps);
+    const cipher = createCredentialCipher(credentialsFile, pinned(deps));
 
     let answered = false;
     const running = cipher.run("encrypt", "secret-token-value").then((result) => {

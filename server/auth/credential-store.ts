@@ -97,7 +97,12 @@ function failureOf(error: unknown): string {
  */
 export type KeySource =
   | { readonly source: "env"; readonly key: Buffer; readonly secret: string }
-  | { readonly source: "os"; readonly bound: boolean }
+  | {
+      readonly source: "os";
+      readonly bound: boolean;
+      /** Whether its marker binds the directory, which ZCode asks of a new value the key seals. */
+      readonly pinned: boolean;
+    }
   | RefusedDirectory;
 
 function keyFromSecret(secret: string): KeySource {
@@ -105,7 +110,9 @@ function keyFromSecret(secret: string): KeySource {
 }
 
 /** What the directory of a credentials file says about its key, from its marker and its values. */
-type Binding = { readonly os: boolean; readonly values: string } | RefusedDirectory;
+type Binding =
+  | { readonly os: boolean; readonly pinned: boolean; readonly values: string }
+  | RefusedDirectory;
 
 /** The text of the credentials file, null when there is none. A file that cannot be read throws. */
 function readCredentialText(filePath: string, deps: CredentialStoreDependencies): string | null {
@@ -165,7 +172,7 @@ function readBinding(filePath: string, deps: CredentialStoreDependencies): Bindi
   } catch (error) {
     return { refused: `The credentials file cannot be read: ${failureOf(error)}` };
   }
-  return { os: marker !== null || values.includes(V2_OS_PREFIX), values };
+  return { os: marker !== null || values.includes(V2_OS_PREFIX), pinned: marker !== null, values };
 }
 
 /**
@@ -186,7 +193,7 @@ export function resolveKeySource(filePath: string, deps: CredentialStoreDependen
     return binding;
   }
   if (binding.os) {
-    return { source: "os", bound: true };
+    return { source: "os", bound: true, pinned: binding.pinned };
   }
   if (managed) {
     return "refused" in managed ? managed : keyFromSecret(managed.secret);
@@ -198,7 +205,7 @@ export function resolveKeySource(filePath: string, deps: CredentialStoreDependen
         "The credentials file holds values that a managed secret sealed, and ZCode finds none",
     };
   }
-  return { source: "os", bound: false };
+  return { source: "os", bound: false, pinned: false };
 }
 
 export async function keyForFingerprint(

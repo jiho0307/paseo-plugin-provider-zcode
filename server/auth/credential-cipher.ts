@@ -166,6 +166,13 @@ export function createCredentialCipher(
       if (source.source === "env") {
         return { ok: true, value: encryptV2Sealed(value, "env", source.key) };
       }
+      // ZCode writes the marker before it seals with the key of the keyring, and its writer refuses
+      // a new enc:v2:os value without one. The plugin writes no file of ZCode, so it seals none.
+      if (!source.pinned) {
+        return unavailableFor(
+          "The directory of the credentials file has no credential-source marker, and ZCode writes no new value sealed with the key of the OS keyring without one. ZCode Desktop writes the marker when it opens the credentials.",
+        );
+      }
       // The cipher creates no key, so a directory that holds none stays a job for ZCode Desktop.
       const osKey = await keyForSealing(filePath, deps);
       return osKey ? { ok: true, value: encryptV2Sealed(value, "os", osKey) } : storageUnavailable;
