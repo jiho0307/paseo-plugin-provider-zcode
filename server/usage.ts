@@ -18,7 +18,11 @@ import {
   readCredentialStore,
   type CredentialStoreDependencies,
 } from "./auth/credential-store";
-import { createDefaultFetchJson, createProjectTokenResolver } from "./auth/project-token";
+import {
+  createDefaultFetchJson,
+  createProjectTokenResolver,
+  ProjectTokenError,
+} from "./auth/project-token";
 import { installationForLaunch, type ZCodeInstallation } from "./install";
 import {
   findPersonalCodingPlanApiKey,
@@ -358,7 +362,10 @@ export function createZaiUsageSource(
           return { status: "error", error: `Z.ai quota request failed (HTTP ${response.status}).` };
         }
         return parseZaiUsage(await response.json());
-      } catch {
+      } catch (error) {
+        if (error instanceof ProjectTokenError && (error.status === 401 || error.status === 403)) {
+          return unavailable({ kind: "rejected", status: error.status });
+        }
         return { status: "error", error: "Could not read Z.ai Coding Plan quota." };
       }
     },

@@ -10,6 +10,7 @@ import {
 } from "./auth/credential-keyring";
 import { encryptV2EnvForTest } from "./auth/credential-fixtures";
 import type { CredentialStoreDependencies } from "./auth/credential-store";
+import { ProjectTokenError } from "./auth/project-token";
 import { installationFromEntry, type ZCodeInstallation } from "./install";
 import {
   createZaiUsageSource,
@@ -590,7 +591,7 @@ describe("Z.ai subscription usage", () => {
     expect(readerCount).toBe(1);
   });
 
-  it("accepts nullable quota fields", () => {
+  it("maps 401/403 from token exchange to rejected and accepts nullable quota fields", async () => {
     expect(
       parseZaiUsage({
         code: 200,
@@ -626,5 +627,20 @@ describe("Z.ai subscription usage", () => {
         },
       ],
     });
+
+    const usage = createZaiUsageSource({
+      createCredentialStoreDependencies: () =>
+        storeIn({
+          [credentialsPath]: JSON.stringify({ "oauth:zai:access_token": "Bearer zai-jwt" }),
+        }),
+      readPersonalProviderConfigFile: () => null,
+      fetchJson: async () => {
+        throw new ProjectTokenError("project_token_http_error", "HTTP 401", { status: 401 });
+      },
+    });
+    const account = sole(await usage.discover({ kind: "global", launch }));
+    expect(await usage.fetch(account.input)).toEqual(
+      unavailable({ kind: "rejected", status: 401 }),
+    );
   });
 });
