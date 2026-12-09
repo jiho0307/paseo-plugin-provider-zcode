@@ -16,16 +16,12 @@ import {
   searchZCodeInstallation,
   type ZCodeInstallSources,
 } from "./install";
-import {
-  defaultCreateTransport,
-  defaultPrepareTransport,
-  pinBuiltinConfig,
-  withBuiltinProviderConfigEnv,
-} from "./launch";
+import { defaultCreateTransport, defaultPrepareTransport, pinBuiltinConfig } from "./launch";
 import { loadLocalZCodeMcpConfig, type ZCodeMcpConfig } from "./mcp-servers";
 import type { createBackgroundWork } from "./session/background-work";
 import { createConnection } from "./session/connection";
 import type { QueuedInputsFactory } from "./session/queued-inputs";
+import { withoutManagedSecret } from "./transport/process-channel";
 import type { ZCodeTransport } from "./transport/stdio";
 
 export const ZCODE_PROVIDER_ID = "zcode";
@@ -218,12 +214,18 @@ export function createZCodeProvider(deps: ZCodeProviderDependencies = {}): Provi
         }
         const appServerIndex = launch.args.indexOf("app-server");
         const args = appServerIndex < 0 ? launch.args : launch.args.slice(0, appServerIndex);
-        const { stdout } = await runVersionCommand(launch.command, [...args, "--version"], {
-          env: withBuiltinProviderConfigEnv(withRuntime(launch), selectBuiltinConfig(launch)).env,
-          signal,
-          timeout: 10_000,
-        });
-        return { status: "installed", version: stdout.trim() || undefined };
+        const runtimeLaunch = withRuntime(launch);
+        const pinned = pin(runtimeLaunch, selectBuiltinConfig(runtimeLaunch));
+        try {
+          const { stdout } = await runVersionCommand(launch.command, [...args, "--version"], {
+            env: withoutManagedSecret(pinned.launch.env),
+            signal,
+            timeout: 10_000,
+          });
+          return { status: "installed", version: stdout.trim() || undefined };
+        } finally {
+          pinned.dispose();
+        }
       },
     },
     async connect(request) {
