@@ -1,5 +1,8 @@
+import { basename } from "node:path";
+import type { ProviderEvent, ProviderInput } from "@getpaseo/plugin/server/provider";
 import { z } from "zod";
 import type { ZCodeTransport } from "../transport/stdio";
+import { readSessionsIndex } from "../v4/sessions-index";
 
 // As many sessions as ZCode seeds a cold sessions index with for one directory.
 const STORED_SESSIONS_LIMIT = 200;
@@ -57,4 +60,44 @@ export async function readStoredSessions(transport: ZCodeTransport): Promise<Lis
       lastActivityAt: updatedAt,
       cwd: workspace.workspacePath,
     }));
+}
+
+/** Answers a request of Paseo for the sessions it can import, newest first. */
+export async function listSessions(
+  input: Extract<ProviderInput, { type: "sessions" }>,
+  transport: ZCodeTransport,
+  emit: (event: ProviderEvent) => void,
+): Promise<void> {
+  try {
+    const { cwd } = input;
+    const entries: ListedSession[] = cwd
+      ? (await readSessionsIndex(transport, cwd)).map((entry) => ({ ...entry, cwd }))
+      : await readStoredSessions(transport);
+    const query = input.query?.trim().toLowerCase();
+    const sessions = entries
+      .filter(
+        (entry) =>
+          !query ||
+          [entry.title, entry.lastAssistantPreview, basename(entry.cwd)].some((value) =>
+            value?.toLowerCase().includes(query),
+          ),
+      )
+      .sort((a, b) => b.lastActivityAt - a.lastActivityAt)
+      .slice(0, input.limit)
+      .map(({ sessionId, title, lastAssistantPreview, lastActivityAt, cwd: workspacePath }) => ({
+        persistence: { version: 1, data: { zcodeSessionId: sessionId, workspacePath } },
+        cwd: workspacePath,
+        title,
+        ...(lastAssistantPreview ? { description: lastAssistantPreview } : {}),
+        updatedAt: new Date(lastActivityAt).toISOString(),
+      }));
+    emit({ type: "sessions", requestId: input.requestId, sessions });
+    emit({ type: "request.completed", requestId: input.requestId });
+  } catch (error) {
+    emit({
+      type: "request.failed",
+      requestId: input.requestId,
+      error: { message: error instanceof Error ? error.message : String(error) },
+    });
+  }
 }

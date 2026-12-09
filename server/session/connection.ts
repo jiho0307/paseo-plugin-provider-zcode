@@ -1,5 +1,4 @@
 import { randomUUID } from "node:crypto";
-import { basename } from "node:path";
 import {
   requireProviderCapabilities,
   type ProviderCatalog,
@@ -13,16 +12,16 @@ import type { ZCodeMcpConfig } from "../mcp-servers";
 import type { ZCodeNotification } from "../transport/protocol";
 import { ZCodeTransportClosedError, type ZCodeTransport } from "../transport/stdio";
 import { mapPermissionResponseToV4Answer } from "../v4/permissions";
-import { readSessionsIndex } from "../v4/sessions-index";
 import { unsubscribeV4 } from "../v4/subscription";
 import type { createBackgroundWork } from "./background-work";
 import { configureSession, syncZCodeConfig } from "./configuration";
+import { createIdleSessions } from "./idle-sessions";
 import { openSession } from "./open";
 import { sendPrompt } from "./prompt";
 import type { QueuedInputsFactory } from "./queued-inputs";
 import { applySessionFrame, resyncForPrompt, type FrameRecoveryContext } from "./recovery";
 import type { ActiveSession, SessionFrame } from "./state";
-import { readStoredSessions, type ListedSession } from "./stored-sessions";
+import { listSessions } from "./stored-sessions";
 import {
   closeDescendants,
   isSubsessionEvent,
@@ -104,10 +103,6 @@ export async function createConnection(
 ): Promise<ProviderConnection> {
   const { queuedInputs, backgroundWork } = options;
   const idleSessionMs = options.idleSessionMs ?? IDLE_SESSION_MS;
-  const setTimer = options.setTimer ?? startTimer;
-  // Paseo opens a session again from its persistence, which it can only where this is negotiated.
-  const endsIdleSessions = idleSessionMs > 0 && capabilities.includes("session.persistence");
-  const idleTimers = new Map<ActiveSession, () => void>();
   const connectionId = `paseo-conn-${randomUUID()}`;
   const clientId = `paseo-client-${randomUUID()}`;
   const listeners = new Set<(event: ProviderEvent) => void>();
@@ -160,6 +155,22 @@ export async function createConnection(
       return () => clearTimeout(timer);
     },
   };
+
+  const idleSessions = createIdleSessions({
+    idleSessionMs,
+    // Paseo opens a session again from its persistence, which it can only where this is negotiated.
+    enabled: idleSessionMs > 0 && capabilities.includes("session.persistence"),
+    setTimer: options.setTimer ?? startTimer,
+    isLive: (session) => !closed && sessions.get(session.paseoSessionId) === session,
+    end(session) {
+      // Forget the session and close descendants before telling Paseo the parent closed, and before
+      // any await, so a message sent right away reopens cleanly and child closures precede the
+      // parent.
+      void releaseSession(session, () => {
+        emit({ type: "session.closed", sessionId: session.paseoSessionId });
+      });
+    },
+  });
 
   async function applyPendingTitle(session: ActiveSession, title: string): Promise<void> {
     try {
@@ -261,7 +272,7 @@ export async function createConnection(
     if (!session || session.subscriptionId !== subscriptionId) {
       return;
     }
-    restartIdleTimer(session);
+    idleSessions.restart(session);
     const previous = session.projection.getState();
     const previousWork = session.projection.getRunningBackgroundWork();
     const events = applySessionFrame(session, notification.params, frameRecovery);
@@ -302,57 +313,13 @@ export async function createConnection(
     trackedWork.clear();
   }
 
-  /** Counts the idle time of a session from now. */
-  function restartIdleTimer(session: ActiveSession): void {
-    idleTimers.get(session)?.();
-    // A subagent session is not ended for its idle time: Paseo does not open it again, and the next
-    // frame of its parent would open a second session for the same subagent.
-    if (endsIdleSessions && !session.notPersisted && !session.parentSessionId) {
-      idleTimers.set(
-        session,
-        setTimer(() => endIdleSession(session), idleSessionMs),
-      );
-    }
-  }
-
-  function hasNothingToDo(session: ActiveSession): boolean {
-    const state = session.projection.getState();
-    return (
-      state.phase !== null &&
-      state.phase !== "running" &&
-      state.phase !== "prewarming" &&
-      !state.hasPendingWork &&
-      !state.hasInterruptedQueue &&
-      !session.promptRequestsInFlight
-    );
-  }
-
-  function endIdleSession(session: ActiveSession): void {
-    if (closed || sessions.get(session.paseoSessionId) !== session) {
-      idleTimers.delete(session);
-      return;
-    }
-    // ZCode stores a session from its first input on, and one it has not stored is gone once it
-    // reclaims it.
-    if (!session.hasUserInput || !hasNothingToDo(session)) {
-      restartIdleTimer(session);
-      return;
-    }
-    // Forget the session and close descendants before telling Paseo the parent closed, and before
-    // any await, so a message sent right away reopens cleanly and child closures precede the parent.
-    void releaseSession(session, () => {
-      emit({ type: "session.closed", sessionId: session.paseoSessionId });
-    });
-  }
-
   /** Ends what the connection keeps of a session and of its descendants, then their subscriptions. */
   async function releaseSession(
     session: ActiveSession,
     afterDescendantsClosed?: () => void,
   ): Promise<void> {
     const currentTransport = transport;
-    idleTimers.get(session)?.();
-    idleTimers.delete(session);
+    idleSessions.cancel(session);
     trackedWork.get(session)?.close();
     trackedWork.delete(session);
     sessions.delete(session.paseoSessionId);
@@ -408,8 +375,7 @@ export async function createConnection(
     sessionsByTopic.clear();
     openingFrames.clear();
     openingSubsessions.clear();
-    for (const cancel of idleTimers.values()) cancel();
-    idleTimers.clear();
+    idleSessions.cancelAll();
   }
 
   function attach(next: ZCodeTransport): void {
@@ -486,44 +452,6 @@ export async function createConnection(
       return;
     }
     await handle();
-  }
-
-  async function handleSessions(
-    input: Extract<ProviderInput, { type: "sessions" }>,
-  ): Promise<void> {
-    try {
-      const { cwd } = input;
-      const live = await liveTransport();
-      const entries: ListedSession[] = cwd
-        ? (await readSessionsIndex(live, cwd)).map((entry) => ({ ...entry, cwd }))
-        : await readStoredSessions(live);
-      const query = input.query?.trim().toLowerCase();
-      const sessions = entries
-        .filter(
-          (entry) =>
-            !query ||
-            [entry.title, entry.lastAssistantPreview, basename(entry.cwd)].some((value) =>
-              value?.toLowerCase().includes(query),
-            ),
-        )
-        .sort((a, b) => b.lastActivityAt - a.lastActivityAt)
-        .slice(0, input.limit)
-        .map(({ sessionId, title, lastAssistantPreview, lastActivityAt, cwd: workspacePath }) => ({
-          persistence: { version: 1, data: { zcodeSessionId: sessionId, workspacePath } },
-          cwd: workspacePath,
-          title,
-          ...(lastAssistantPreview ? { description: lastAssistantPreview } : {}),
-          updatedAt: new Date(lastActivityAt).toISOString(),
-        }));
-      emit({ type: "sessions", requestId: input.requestId, sessions });
-      emit({ type: "request.completed", requestId: input.requestId });
-    } catch (error) {
-      emit({
-        type: "request.failed",
-        requestId: input.requestId,
-        error: { message: error instanceof Error ? error.message : String(error) },
-      });
-    }
   }
 
   async function resumeQueue(session: ActiveSession): Promise<void> {
@@ -695,7 +623,7 @@ export async function createConnection(
     // does not count the idle time of the session again, or no idle session would ever be ended.
     if ("sessionId" in input && input.type !== "session.can_stop_runtime") {
       const session = sessions.get(input.sessionId);
-      if (session) restartIdleTimer(session);
+      if (session) idleSessions.restart(session);
     }
     switch (input.type) {
       case "catalog":
@@ -710,7 +638,7 @@ export async function createConnection(
         });
         return;
       case "sessions":
-        void handleSessions(input);
+        void whenZCodeRuns(input, () => listSessions(input, transport, emit));
         return;
       case "session.open":
         void whenZCodeRuns(input, () =>
@@ -726,7 +654,7 @@ export async function createConnection(
             subsessionContext,
             queuedInputs,
             discardedSessionIds,
-            onRegistered: restartIdleTimer,
+            onRegistered: idleSessions.restart,
             onReady(agentId, session) {
               if (!backgroundWork || closed || sessions.get(session.paseoSessionId) !== session)
                 return;
@@ -865,8 +793,7 @@ export async function createConnection(
       openingFrames.clear();
       openingSubsessions.clear();
       listeners.clear();
-      for (const cancel of idleTimers.values()) cancel();
-      idleTimers.clear();
+      idleSessions.cancelAll();
       // `closed` is set first, so `startTransport` starts no process from here on, and a start that
       // began earlier attached its transport as it began. This is the last transport of the
       // connection. Its close fails the RPCs a start in flight waits on, and that start ends when
