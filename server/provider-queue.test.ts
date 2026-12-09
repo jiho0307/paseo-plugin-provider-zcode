@@ -43,7 +43,11 @@ describe("ZCode provider queue", () => {
       { type: "stop" },
     ]);
 
-    const queue = { items: [{ inputId: "queued-1" }], autoDrain: false, pauseReason: "stopped" };
+    const queue = {
+      items: [{ queueItemId: "queued-1", dispatch: { state: "queued" } }],
+      autoDrain: false,
+      pauseReason: "stopped",
+    };
     const patch = { control: { phase: "completedInterrupted" }, queue, revision: 3 };
     fake.emitNotification(settingsFrame(3, { op: "state.updated", patch }));
     fake.emitNotification(settingsFrame(4, { op: "state.updated", patch: { queue } }));
@@ -75,6 +79,101 @@ describe("ZCode provider queue", () => {
     ]);
   });
 
+  it("sends the queue head that a goal paused by a stop holds back, once per item", async () => {
+    const { fake, connection } = await openConfiguredSession(DEFAULT_SESSION_CONFIG);
+    const goal = { objective: "Ship it", status: "active" };
+    fake.emitNotification(
+      settingsFrame(2, { op: "state.updated", patch: { control: { phase: "running" }, goal } }),
+    );
+    const callsBeforeStop = fake.calls.length;
+    const item = (queueItemId: string) => ({ queueItemId, dispatch: { state: "queued" } });
+    const paused = { ...goal, status: "paused" };
+    const stopped = { items: [item("q-1"), item("q-2")], autoDrain: false, pauseReason: "stopped" };
+    fake.emitNotification(
+      settingsFrame(3, {
+        op: "state.updated",
+        patch: { control: { phase: "completedInterrupted" }, goal: paused, queue: stopped },
+      }),
+    );
+    const resumed = { items: stopped.items, autoDrain: true };
+    fake.emitNotification(
+      settingsFrame(4, { op: "state.updated", patch: { queue: resumed, revision: 4 } }),
+    );
+    fake.emitNotification(settingsFrame(5, { op: "state.updated", patch: { queue: resumed } }));
+    await flushMicrotasks();
+    // ZCode reserves the head before the turn starts, which is no new head to send.
+    fake.emitNotification(
+      settingsFrame(6, {
+        op: "state.updated",
+        patch: {
+          queue: {
+            items: [{ ...item("q-1"), dispatch: { state: "reserved" } }, item("q-2")],
+            autoDrain: true,
+          },
+        },
+      }),
+    );
+    fake.emitNotification(
+      settingsFrame(
+        7,
+        { op: "state.updated", patch: { control: { phase: "running" } } },
+        { op: "state.updated", patch: { queue: { items: [item("q-2")], autoDrain: true } } },
+      ),
+    );
+    fake.emitNotification(
+      settingsFrame(8, {
+        op: "state.updated",
+        patch: { control: { phase: "completedSuccess" }, revision: 8 },
+      }),
+    );
+    await flushMicrotasks();
+
+    expect(fake.calls.slice(callsBeforeStop).map(({ params }) => params)).toMatchObject([
+      { type: "setAutoDrain", payload: { autoDrain: true } },
+      { type: "sendQueuedNow", baseRevision: 4, payload: { queueItemId: "q-1" } },
+      { type: "sendQueuedNow", baseRevision: 8, payload: { queueItemId: "q-2" } },
+    ]);
+    await connection.close();
+  });
+
+  it("resumes the ZCode queue after /goal clear, which skips ZCode's queue drain", async () => {
+    const { fake, connection } = await openConfiguredSession(DEFAULT_SESSION_CONFIG);
+    fake.emitNotification(
+      settingsFrame(2, {
+        op: "state.updated",
+        patch: {
+          control: { phase: "completedSuccess" },
+          goal: { objective: "Ship it", status: "active" },
+          queue: {
+            items: [{ queueItemId: "q-1", dispatch: { state: "queued" } }],
+            autoDrain: true,
+          },
+          revision: 2,
+        },
+      }),
+    );
+    const callsBefore = fake.calls.length;
+
+    await connection.send({
+      type: "session.prompt",
+      sessionId: "paseo-1",
+      prompt: {
+        clientMessageId: "goal-clear",
+        delivery: "auto",
+        input: { type: "command", name: "goal", arguments: "clear" },
+      },
+    });
+    await flushMicrotasks();
+
+    expect(
+      fake.calls.slice(callsBefore).map(({ method, params }) => ({ method, params })),
+    ).toMatchObject([
+      { method: "session/goal", params: { action: "clear" } },
+      { method: "v4/command", params: { type: "setAutoDrain", payload: { autoDrain: true } } },
+    ]);
+    await connection.close();
+  });
+
   it("fails an interrupt that ZCode rejects", async () => {
     const { fake, connection, events } = await openConfiguredSession(DEFAULT_SESSION_CONFIG);
     fake.setCommandAcks("stop", [
@@ -92,15 +191,25 @@ describe("ZCode provider queue", () => {
   });
 
   it.each([
-    { origin: "backgroundResult", items: [{ inputId: "queued-1" }], autoDrain: true, resume: true },
+    {
+      origin: "backgroundResult",
+      items: [{ queueItemId: "queued-1", dispatch: { state: "queued" } }],
+      autoDrain: true,
+      resume: true,
+    },
     { origin: "backgroundResult", items: [], autoDrain: true, resume: false },
     {
       origin: "backgroundResult",
-      items: [{ inputId: "queued-1" }],
+      items: [{ queueItemId: "queued-1", dispatch: { state: "queued" } }],
       autoDrain: false,
       resume: false,
     },
-    { origin: "userInput", items: [{ inputId: "queued-1" }], autoDrain: true, resume: false },
+    {
+      origin: "userInput",
+      items: [{ queueItemId: "queued-1", dispatch: { state: "queued" } }],
+      autoDrain: true,
+      resume: false,
+    },
   ])(
     "reevaluates automatic queue draining after $origin (resume=$resume)",
     async ({ origin, items, autoDrain, resume }) => {

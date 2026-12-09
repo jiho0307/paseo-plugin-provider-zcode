@@ -282,13 +282,18 @@ export async function createConnection(
     if (currentWork !== previousWork) trackedWork.get(session)?.update(currentWork);
     if (!session.parentSessionId) {
       syncZCodeConfig(session, getCatalog, emit);
-      const { hasInterruptedQueue, backgroundQueueTurnId } = session.projection.getState();
+      const { hasInterruptedQueue, backgroundQueueTurnId, goalHeldQueueItemId } =
+        session.projection.getState();
       // Stop can acknowledge before pausing the queue, and background turns skip ZCode's drain hook.
       if (
         (!previous.hasInterruptedQueue && hasInterruptedQueue) ||
         (backgroundQueueTurnId !== null && backgroundQueueTurnId !== previous.backgroundQueueTurnId)
       ) {
         void resumeQueue(session);
+      }
+      // Paseo reported the queued prompts as turns, so they run as ZCode Desktop's "send now" would.
+      if (goalHeldQueueItemId !== null && goalHeldQueueItemId !== previous.goalHeldQueueItemId) {
+        void sendQueueCommand(session, "sendQueuedNow", { queueItemId: goalHeldQueueItemId });
       }
     }
     syncLiveSubsessions(session, subsessionContext);
@@ -452,16 +457,19 @@ export async function createConnection(
     await handle();
   }
 
-  async function resumeQueue(session: ActiveSession): Promise<void> {
+  function resumeQueue(session: ActiveSession): Promise<void> {
+    return sendQueueCommand(session, "setAutoDrain", { autoDrain: true });
+  }
+
+  async function sendQueueCommand(
+    session: ActiveSession,
+    type: string,
+    payload: unknown,
+  ): Promise<void> {
     try {
       await sendCasCommand(
         transport,
-        {
-          clientId,
-          sessionId: session.zcodeSessionId,
-          type: "setAutoDrain",
-          payload: { autoDrain: true },
-        },
+        { clientId, sessionId: session.zcodeSessionId, type, payload },
         session.projection.getState().revision,
       );
     } catch (error) {
@@ -716,6 +724,7 @@ export async function createConnection(
           emit,
           recoverSession: (target) => resyncForPrompt(target, frameRecovery),
           denyPendingPermissions,
+          resumeQueue,
           ensurePromptActive() {
             if (closed) {
               throw new ProviderConnectionClosedError();

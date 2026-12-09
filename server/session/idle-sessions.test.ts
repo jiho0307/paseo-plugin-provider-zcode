@@ -151,7 +151,11 @@ describe("a session with nothing to do", () => {
           op: "state.updated",
           patch: {
             control: { phase: "completedInterrupted" },
-            queue: { items: [{ inputId: "queued-1" }], autoDrain: false, pauseReason: "stopped" },
+            queue: {
+              items: [{ queueItemId: "queued-1", dispatch: { state: "queued" } }],
+              autoDrain: false,
+              pauseReason: "stopped",
+            },
             revision: 2,
           },
         }),

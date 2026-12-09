@@ -99,7 +99,7 @@ const backgroundWorkSchema = z.object({
 export type V4BackgroundWork = z.infer<typeof backgroundWorkSchema>;
 
 export const queueStateSchema = z.object({
-  items: z.array(z.unknown()),
+  items: z.array(z.object({ queueItemId: z.string(), dispatch: z.object({ state: z.string() }) })),
   autoDrain: z.boolean().optional(),
   pauseReason: z.string().optional(),
 });

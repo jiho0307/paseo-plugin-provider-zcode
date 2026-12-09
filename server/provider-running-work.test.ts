@@ -117,7 +117,9 @@ describe("createZCodeProvider", () => {
     },
     {
       work: "a held queue",
-      patch: { queue: { items: [{ queueItemId: "q-1" }], autoDrain: false } },
+      patch: {
+        queue: { items: [{ queueItemId: "q-1", dispatch: { state: "queued" } }], autoDrain: false },
+      },
       canStop: false,
     },
     {

@@ -59,6 +59,13 @@ export interface V4SessionProjectionState {
   hasPendingWork: boolean;
   hasInterruptedQueue: boolean;
   backgroundQueueTurnId: string | null;
+  /** The queue item ZCode promotes next on its own, once nothing holds the queue back. */
+  queueHeadId: string | null;
+  /**
+   * The queue head of an idle session whose goal is paused, as a stop leaves it. ZCode drains its
+   * queue only while no goal is set or once it completes, so this item waits for good.
+   */
+  goalHeldQueueItemId: string | null;
 }
 
 export interface V4SessionConfig {
@@ -697,6 +704,8 @@ export function createV4SessionProjection(
     applyWireFrame,
 
     getState() {
+      const head = queue?.autoDrain === true ? queue.items[0] : undefined;
+      const queueHeadId = head?.dispatch.state === "queued" ? head.queueItemId : null;
       return {
         logEpoch,
         seq,
@@ -715,6 +724,11 @@ export function createV4SessionProjection(
         backgroundQueueTurnId:
           phase === "completedSuccess" && queue?.autoDrain === true && queue.items.length > 0
             ? backgroundTurnId
+            : null,
+        queueHeadId,
+        goalHeldQueueItemId:
+          phase !== null && !isRunningPhase(phase) && goal?.status === "paused"
+            ? queueHeadId
             : null,
         hasPendingWork:
           activeWorkCount > 0 ||

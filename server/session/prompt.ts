@@ -88,6 +88,7 @@ export async function sendPrompt(
     recoverSession,
     ensurePromptActive,
     denyPendingPermissions,
+    resumeQueue,
   }: {
     transport: ZCodeTransport;
     clientId: string;
@@ -97,6 +98,7 @@ export async function sendPrompt(
     recoverSession(session: ActiveSession): Promise<void>;
     ensurePromptActive(): void;
     denyPendingPermissions(session: ActiveSession): Promise<void>;
+    resumeQueue(session: ActiveSession): Promise<void>;
   },
 ): Promise<void> {
   if (!session) {
@@ -348,17 +350,22 @@ export async function sendPrompt(
         },
         { resultSchema: z.object({ response: z.string() }), timeoutMs: 15_000 },
       );
+      const cleared = response === "Goal cleared.";
+      // V3 skips the V4 queue drain that ZCode runs after a state change, so a queue the goal held
+      // back would wait for the next turn.
+      if (cleared && state.queueHeadId !== null) {
+        await resumeQueue(session);
+      }
       emit({
         type: "session.prompt_result",
         sessionId: input.sessionId,
         clientMessageId: input.prompt.clientMessageId,
-        result:
-          response === "Goal cleared."
-            ? { type: "completed" }
-            : {
-                type: "failed",
-                error: { message: response || "Failed to clear ZCode goal" },
-              },
+        result: cleared
+          ? { type: "completed" }
+          : {
+              type: "failed",
+              error: { message: response || "Failed to clear ZCode goal" },
+            },
       });
       return;
     }
