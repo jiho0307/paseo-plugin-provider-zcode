@@ -16,8 +16,8 @@ const DEFAULT_ORGANIZATION_NAME = "默认机构";
 const DEFAULT_PROJECT_NAME = "默认项目";
 const TEAM_PROJECT_TYPE = "2";
 // The version named where the entry of a launch belongs to no Desktop installation, which leaves
-// the version of the app unknown. It is that of the release this plugin was first verified with.
-const DESKTOP_VERSION_WHEN_UNKNOWN = "4.1.2";
+// the version of the app unknown. It is that of the latest release this plugin is verified with.
+const DESKTOP_VERSION_WHEN_UNKNOWN = "4.2.0";
 const REFRESH_LEAD_MS = 120_000;
 const REQUEST_TIMEOUT_MS = 15_000;
 // ZCode asks for a token twice at the most. Behind a rate limit it waits from a quarter of a

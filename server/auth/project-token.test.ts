@@ -389,8 +389,8 @@ describe("the organization a token is asked for", () => {
 
 describe("the version a token is asked for in the name of", () => {
   it.each([
-    { known: "the version it is given", clientVersion: "4.2.0", named: "4.2.0" },
-    { known: "no version", clientVersion: undefined, named: "4.1.2" },
+    { known: "the version it is given", clientVersion: "4.1.2", named: "4.1.2" },
+    { known: "no version", clientVersion: undefined, named: "4.2.0" },
   ])("names $named where the resolver knows $known", async ({ clientVersion, named }) => {
     const { resolver, tokenBodies } = createResolver(
       [envelope(200, ENABLED_TOKEN)],
