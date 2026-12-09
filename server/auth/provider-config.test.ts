@@ -336,6 +336,64 @@ describe("provider-config", () => {
       providerId: "zai-api",
       apiKey: "zai-key",
     });
+
+    const sparsePersonal = {
+      schemaVersion: 1,
+      config: {
+        providerConfigRules: {
+          providerRules: [
+            {
+              providerId: "zai-api",
+              providerName: null,
+              templateId: "zai-api",
+              config: {
+                builtinModelIds: null,
+                access: { type: "zhipu-coding-plan-api-key", apiKey: "zai-key" },
+              },
+            },
+            {
+              providerId: "disabled-plan",
+              templateId: "zai-api",
+              enabled: false,
+              config: { access: { type: "zhipu-coding-plan-api-key", apiKey: "disabled-key" } },
+            },
+            {
+              providerId: "cleared-plan",
+              templateId: "zai-api",
+              config: { access: { type: "zhipu-coding-plan-api-key", apiKey: "   " } },
+            },
+            {
+              providerId: "other-cleared",
+              templateId: null,
+              config: { access: null },
+            },
+          ],
+        },
+      },
+    };
+    expect(resolveBuiltinModelCatalog(builtin, new Set(), sparsePersonal)).toEqual([
+      entry("zai-api", "Z.ai Coding Plan", "GLM-5.4"),
+      entry("zai-api", "Z.ai Coding Plan", "GLM-5.3-Flash"),
+    ]);
+    expect(
+      findPersonalCodingPlanApiKey(
+        {
+          config: {
+            providerConfigRules: {
+              providerRules: [
+                {
+                  providerId: "disabled-plan",
+                  templateId: "zai-api",
+                  enabled: false,
+                  config: { access: { type: "zhipu-coding-plan-api-key", apiKey: "disabled-key" } },
+                },
+              ],
+            },
+          },
+        },
+        "zai-api",
+      ),
+    ).toBeNull();
     expect(findPersonalCodingPlanApiKey(personal, "bigmodel-api")).toBe(null);
     expect(findPersonalCodingPlanApiKey(null, "zai-api")).toBe(null);
   });
