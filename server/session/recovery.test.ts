@@ -12,6 +12,7 @@ import {
 import {
   applySessionFrame,
   createFrameRecovery,
+  releasePromptWait,
   resyncForPrompt,
   type FrameRecoveryContext,
 } from "./recovery";
@@ -568,6 +569,23 @@ describe("resyncForPrompt", () => {
     expect(applySessionFrame(session, frame("recovery", greeting(5, "Hello!")), context)).toEqual(
       [],
     );
+  });
+
+  it("lets a prompt waiting for a resync go on when its session is released, without the timer", async () => {
+    const session = createSession();
+    const { requests, live, context, timers } = createContext(session);
+    giveUp(session, context);
+
+    const prompt = track(resyncForPrompt(session, context));
+    live.delete(session.paseoSessionId);
+    releasePromptWait(session);
+    await flush();
+    requests[3]?.settle.reject(new ZCodeTransportClosedError());
+    await flush();
+
+    // The prompt then finds its session gone, which is what it reports.
+    expect(prompt.state()).toBe("resolved");
+    expect(timers).toMatchObject([{ ms: 15_000, cancelled: true }]);
   });
 
   it("fails the prompt when ZCode rejects the resync", async () => {

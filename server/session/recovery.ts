@@ -141,6 +141,14 @@ export function resyncForPrompt(
   return settle.promise;
 }
 
+/**
+ * Lets the prompts that wait for a resync of a released session go on, as no recovery snapshot
+ * reaches it anymore. They then find the session gone and report that.
+ */
+export function releasePromptWait(session: ActiveSession): void {
+  settlePrompt(session.frameRecovery);
+}
+
 /** Ends the wait of the prompts that asked for a resync, successfully or with `error`. */
 function settlePrompt(recovery: FrameRecovery, error?: Error): void {
   const prompt = recovery.prompt;

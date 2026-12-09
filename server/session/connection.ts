@@ -20,7 +20,12 @@ import { createIdleSessions } from "./idle-sessions";
 import { openSession } from "./open";
 import { sendPrompt } from "./prompt";
 import type { QueuedInputsFactory } from "./queued-inputs";
-import { applySessionFrame, resyncForPrompt, type FrameRecoveryContext } from "./recovery";
+import {
+  applySessionFrame,
+  releasePromptWait,
+  resyncForPrompt,
+  type FrameRecoveryContext,
+} from "./recovery";
 import type { ActiveSession, SessionFrame } from "./state";
 import { listSessions } from "./stored-sessions";
 import {
@@ -315,6 +320,7 @@ export async function createConnection(
     trackedWork.delete(session);
     sessions.delete(session.paseoSessionId);
     sessionsByTopic.delete(session.topic);
+    releasePromptWait(session);
     const descendantsClosed = closeDescendants(session, subsessionContext);
     afterDescendantsClosed?.();
     await descendantsClosed;
@@ -360,6 +366,7 @@ export async function createConnection(
         sessionId: session.paseoSessionId,
         ...(error ? { error: { message: error.message } } : {}),
       });
+      releasePromptWait(session);
     }
     clearTrackedWork();
     sessions.clear();
@@ -794,6 +801,7 @@ export async function createConnection(
       offNotifications();
       offClose();
       clearTrackedWork();
+      for (const session of sessions.values()) releasePromptWait(session);
       sessions.clear();
       sessionsByTopic.clear();
       openingFrames.clear();
