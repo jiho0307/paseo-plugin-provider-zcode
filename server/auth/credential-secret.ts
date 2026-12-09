@@ -71,8 +71,8 @@ export function localSecretFile(filePath: string): PrivateSecretFile | null {
     throw error;
   }
   // ZCode asks for a regular file before it reads anything, so nothing else is read here.
-  if (!stats.isFile()) {
-    return { isFile: false, mode: stats.mode, content: "" };
+  if (!stats.isFile() || stats.size > MANAGED_SECRET_MAX_BYTES) {
+    return { isFile: stats.isFile(), mode: stats.mode, content: "" };
   }
   return { isFile: true, mode: stats.mode, content: readFileSync(filePath, "utf8") };
 }
