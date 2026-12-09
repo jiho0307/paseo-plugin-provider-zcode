@@ -186,6 +186,7 @@ describe("createZCodeProvider", () => {
         method: "v4/command",
         params: {
           sessionId: "zcode-sess-1",
+          baseRevision: 0,
           type: "switchModelConfig",
           payload: {
             provider: "account:zai-individual-coding-plan",
@@ -198,6 +199,7 @@ describe("createZCodeProvider", () => {
         method: "v4/command",
         params: {
           sessionId: "zcode-sess-1",
+          baseRevision: 0,
           type: "switchCollaborationMode",
           payload: {
             mode: "yolo",
@@ -303,6 +305,86 @@ describe("createZCodeProvider", () => {
         requestId: "cfg",
         error: { message: "Unsupported ZCode option: fast" },
       },
+    ]);
+    await connection.close();
+  });
+
+  it("retries a stale ZCode switch and fails the request that ZCode rejects", async () => {
+    const fake = createFakeZCodeTransport();
+    const provider = createZCodeProvider({
+      createTransport: () => fake.transport,
+      prepareTransport: async () => {},
+      pinBuiltinConfig: keepBuiltinConfigInPlace,
+      resolveCatalog: () => ({
+        models: [{ id: "glm-5", label: "glm-5", metadata: { zcodeProviderId: "zai" } }],
+        modes: DEFAULT_ZCODE_MODES,
+      }),
+    });
+    const connection = await provider.connect({
+      versions: [1],
+      capabilities: ["prompt.message", "session.configure"],
+      launch: desktopLaunch(),
+    });
+    const events: ProviderEvent[] = [];
+    connection.onEvent((event) => events.push(event));
+    await connection.send({
+      type: "session.open",
+      requestId: "open",
+      sessionId: "paseo-1",
+      config: { ...DEFAULT_SESSION_CONFIG, mode: "build" },
+      history: "replay",
+    });
+    await flushMicrotasks();
+    events.length = 0;
+    fake.calls.length = 0;
+    fake.setCommandAcks("switchCollaborationMode", [
+      { status: "stale", reasonCode: "proto.staleRevision", revisionAtDecision: 7 },
+      { status: "noop", revisionAtDecision: 7 },
+    ]);
+    fake.setCommandAcks("switchModelConfig", [
+      {
+        status: "rejected",
+        reasonCode: "proto.invalidPayload",
+        message: "Invalid model",
+        revisionAtDecision: 7,
+      },
+    ]);
+
+    await connection.send({
+      type: "session.configure",
+      requestId: "cfg-mode",
+      sessionId: "paseo-1",
+      changes: { mode: "yolo" },
+    });
+    await flushMicrotasks();
+    await connection.send({
+      type: "session.configure",
+      requestId: "cfg-model",
+      sessionId: "paseo-1",
+      changes: { model: "glm-5" },
+    });
+    await flushMicrotasks();
+
+    expect(fake.calls.map(({ params }) => params)).toMatchObject([
+      { type: "switchCollaborationMode", baseRevision: 0 },
+      { type: "switchCollaborationMode", baseRevision: 7 },
+      { type: "switchModelConfig", baseRevision: 0 },
+    ]);
+    expect(events).toEqual([
+      {
+        type: "session.config",
+        sessionId: "paseo-1",
+        config: {
+          mode: "yolo",
+          models: [{ id: "glm-5", label: "glm-5", metadata: { zcodeProviderId: "zai" } }],
+          modes: DEFAULT_ZCODE_MODES,
+          thinkingOptions: [],
+          controls: [PLAN_MODE_CONTROL],
+          providerOptions: { plan_mode: false },
+        },
+      },
+      { type: "request.completed", requestId: "cfg-mode" },
+      { type: "request.failed", requestId: "cfg-model", error: { message: "Invalid model" } },
     ]);
     await connection.close();
   });

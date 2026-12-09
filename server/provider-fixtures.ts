@@ -33,6 +33,7 @@ export function createFakeZCodeTransport(initialFrame?: ZCodeNotification) {
   let commandQuery: unknown = { results: [] };
   let beforePromptAck: (() => Promise<void>) | undefined;
   let beforeAttachmentChunk: (() => Promise<void>) | undefined;
+  const commandAcks = new Map<unknown, unknown[]>();
 
   const transport: ZCodeTransport = {
     async request(
@@ -55,7 +56,11 @@ export function createFakeZCodeTransport(initialFrame?: ZCodeNotification) {
         } else if (type === "resolveInteraction") {
           result = permissionAck;
         } else {
-          result = { status: "accepted", commandId: "cmd-next" };
+          result = commandAcks.get(type)?.shift() ?? {
+            status: "accepted",
+            commandId: "cmd-next",
+            revisionAtDecision: 0,
+          };
         }
       } else if (method === "session/create") {
         result = { session: { sessionId: "zcode-sess-1" } };
@@ -211,6 +216,10 @@ export function createFakeZCodeTransport(initialFrame?: ZCodeNotification) {
     },
     setPermissionAck(ack: unknown) {
       permissionAck = ack;
+    },
+    /** Acks to answer the next commands of a type with, in order, before the default accept. */
+    setCommandAcks(type: string, acks: unknown[]) {
+      commandAcks.set(type, [...acks]);
     },
     isClosed: () => closed,
     emitClose(error?: Error) {

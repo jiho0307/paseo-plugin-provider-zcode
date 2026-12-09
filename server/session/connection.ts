@@ -14,6 +14,7 @@ import { ZCodeTransportClosedError, type ZCodeTransport } from "../transport/std
 import { mapPermissionResponseToV4Answer } from "../v4/permissions";
 import { unsubscribeV4 } from "../v4/subscription";
 import type { createBackgroundWork } from "./background-work";
+import { commandAckSchema, requireCommandSucceeded, sendCasCommand } from "./command";
 import { configureSession, syncZCodeConfig } from "./configuration";
 import { createIdleSessions } from "./idle-sessions";
 import { openSession } from "./open";
@@ -455,21 +456,16 @@ export async function createConnection(
   }
 
   async function resumeQueue(session: ActiveSession): Promise<void> {
-    const { revision, logEpoch } = session.projection.getState();
     try {
-      await transport.request(
-        "v4/command",
+      await sendCasCommand(
+        transport,
         {
-          commandId: randomUUID(),
           clientId,
           sessionId: session.zcodeSessionId,
-          baseRevision: revision,
-          baseLogEpoch: logEpoch,
           type: "setAutoDrain",
           payload: { autoDrain: true },
-          issuedAt: Date.now(),
         },
-        { resultSchema: acceptedCommandSchema, timeoutMs: 10_000 },
+        session.projection.getState().revision,
       );
     } catch (error) {
       emit({
@@ -503,7 +499,7 @@ export async function createConnection(
     );
     delete session.pendingPromptAbort;
     try {
-      await transport.request(
+      const ack = await transport.request(
         "v4/command",
         {
           commandId: randomUUID(),
@@ -513,8 +509,9 @@ export async function createConnection(
           payload: {},
           issuedAt: Date.now(),
         },
-        { timeoutMs: 10_000 },
+        { resultSchema: commandAckSchema, timeoutMs: 10_000 },
       );
+      requireCommandSucceeded(ack);
       emit({ type: "request.completed", requestId: input.requestId });
     } catch (error) {
       emit({

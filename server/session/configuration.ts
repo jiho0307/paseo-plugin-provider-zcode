@@ -1,4 +1,3 @@
-import { randomUUID } from "node:crypto";
 import type {
   ProviderCatalog,
   ProviderConfigState,
@@ -10,6 +9,7 @@ import type {
 } from "@getpaseo/plugin/server/provider";
 import { VALID_ZCODE_MODES } from "../catalog";
 import type { ZCodeTransport } from "../transport/stdio";
+import { sendCasCommand } from "./command";
 import type { ActiveSession } from "./state";
 
 // ZCode keeps plan mode as a flag next to the permission mode, so Paseo shows it as a toggle.
@@ -204,10 +204,9 @@ export async function configureSession(
         nextThinking = matchedModel?.defaultThinkingOptionId ?? catalog.defaultThinkingOption;
       }
 
-      await transport.request(
-        "v4/command",
+      await sendCasCommand(
+        transport,
         {
-          commandId: randomUUID(),
           clientId,
           sessionId: session.zcodeSessionId,
           type: "switchModelConfig",
@@ -216,9 +215,8 @@ export async function configureSession(
             model: nextModelId,
             thought: nextThinking ?? "",
           },
-          issuedAt: Date.now(),
         },
-        { timeoutMs: 10_000 },
+        session.projection.getState().revision,
       );
 
       session.providerId = nextProviderId;
@@ -231,17 +229,15 @@ export async function configureSession(
       if (!nextMode || !VALID_ZCODE_MODES.has(nextMode)) {
         throw new Error(`Unsupported ZCode mode: ${String(nextMode)}`);
       }
-      await transport.request(
-        "v4/command",
+      await sendCasCommand(
+        transport,
         {
-          commandId: randomUUID(),
           clientId,
           sessionId: session.zcodeSessionId,
           type: "switchCollaborationMode",
           payload: { mode: nextMode },
-          issuedAt: Date.now(),
         },
-        { timeoutMs: 10_000 },
+        session.projection.getState().revision,
       );
       session.mode = nextMode;
     }

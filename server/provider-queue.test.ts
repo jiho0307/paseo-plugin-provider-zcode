@@ -51,13 +51,10 @@ describe("ZCode provider queue", () => {
 
     expect(fake.calls.slice(callsBeforeStop).map(({ params }) => params)).toMatchObject([
       { type: "stop" },
-      {
-        type: "setAutoDrain",
-        baseRevision: 3,
-        baseLogEpoch: "epoch-1",
-        payload: { autoDrain: true },
-      },
+      { type: "setAutoDrain", baseRevision: 3, payload: { autoDrain: true } },
     ]);
+    // setAutoDrain does not target a row, and ZCode rejects a null log epoch.
+    expect(fake.calls.at(-1)?.params).not.toHaveProperty("baseLogEpoch");
     fake.emitNotification(snapshotFrame(5, "running", "running", "queued-1"));
     fake.emitNotification(snapshotFrame(6, "completedSuccess", "completed", "queued-1"));
     expect(
@@ -76,6 +73,22 @@ describe("ZCode provider queue", () => {
       { type: "session.turn", sessionId: "paseo-1", turnId: "queued-1", state: "started" },
       { type: "session.turn", sessionId: "paseo-1", turnId: "queued-1", state: "completed" },
     ]);
+  });
+
+  it("fails an interrupt that ZCode rejects", async () => {
+    const { fake, connection, events } = await openConfiguredSession(DEFAULT_SESSION_CONFIG);
+    fake.setCommandAcks("stop", [
+      { status: "rejected", reasonCode: "proto.sessionNotFound", revisionAtDecision: 0 },
+    ]);
+    events.length = 0;
+
+    await connection.send({ type: "session.interrupt", requestId: "stop", sessionId: "paseo-1" });
+    await flushMicrotasks();
+
+    expect(events).toEqual([
+      { type: "request.failed", requestId: "stop", error: { message: "proto.sessionNotFound" } },
+    ]);
+    await connection.close();
   });
 
   it.each([
@@ -134,16 +147,7 @@ describe("ZCode provider queue", () => {
       await flushMicrotasks();
 
       expect(fake.calls.slice(callCount).map(({ params }) => params)).toMatchObject(
-        resume
-          ? [
-              {
-                type: "setAutoDrain",
-                baseRevision: 5,
-                baseLogEpoch: "epoch-1",
-                payload: { autoDrain: true },
-              },
-            ]
-          : [],
+        resume ? [{ type: "setAutoDrain", baseRevision: 5, payload: { autoDrain: true } }] : [],
       );
       await connection.close();
     },
