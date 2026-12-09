@@ -1,6 +1,10 @@
 import { createHash } from "node:crypto";
 import { z } from "zod";
-import { extractCodingPlanLoginToken, type CodingPlanFamily } from "./account";
+import {
+  codingPlanAccountIdentity,
+  extractCodingPlanLoginToken,
+  type CodingPlanFamily,
+} from "./account";
 
 const FAMILY_ORIGIN: Record<CodingPlanFamily, string> = {
   zai: "https://api.z.ai",
@@ -212,17 +216,21 @@ function invalidatedScope(): ProjectTokenError {
 
 /** What tells the account of a login apart from another, or null where the family is signed out. */
 function accountScopeOf(family: CodingPlanFamily, store: Record<string, string>): string | null {
-  const loginToken = extractCodingPlanLoginToken(store, family);
-  if (!loginToken) {
+  if (!extractCodingPlanLoginToken(store, family)) {
     return null;
   }
+  // As in ZCode, the scope leaves the login token out: ZCode rotates it for the same account, on
+  // a launch of Desktop or a pairing of a phone, and a scope that changed with it ended the turns
+  // of the account with project_token_scope_invalidated. A new login gets a new ZCode JWT.
+  const { accountIdentity, zcodeUserId } = codingPlanAccountIdentity(store, family);
   return sha256Hex(
     JSON.stringify([
       family,
       "individual-coding-plan",
       null,
-      loginToken,
       store.zcodejwttoken?.trim() || null,
+      accountIdentity,
+      zcodeUserId,
     ]),
   );
 }

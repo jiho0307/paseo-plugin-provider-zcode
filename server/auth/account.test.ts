@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import {
+  codingPlanAccountIdentity,
   detectEntitledCodingPlanFamilies,
   extractCodingPlanLoginToken,
   resolveAccountProviderAuth,
@@ -82,5 +83,26 @@ describe("account", () => {
 
     expect(detectEntitledCodingPlanFamilies(oauthToken)).toEqual(new Set(["zai"]));
     expect(detectEntitledCodingPlanFamilies({})).toEqual(new Set());
+  });
+
+  it("names the account of a login by the customer of a BigModel account linked to the ZCode user", () => {
+    const store = {
+      "oauth:active_provider": "zai_cn",
+      "oauth:zai_cn:user_info": JSON.stringify({ user_id: "user-42" }),
+      "oauth:linked_bigmodel": JSON.stringify({
+        userId: "user-42",
+        customerId: "customer-7",
+        accessToken: "linked-bm-jwt",
+      }),
+    };
+
+    expect(codingPlanAccountIdentity(store, "bigmodel")).toEqual({
+      accountIdentity: "customer-7",
+      zcodeUserId: "user-42",
+    });
+    expect(codingPlanAccountIdentity(store, "zai")).toEqual({
+      accountIdentity: "user-42",
+      zcodeUserId: "user-42",
+    });
   });
 });

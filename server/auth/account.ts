@@ -4,6 +4,7 @@ export type CodingPlanFamily = "zai" | "bigmodel";
 
 const linkedBigModelSchema = z.object({
   userId: z.string().min(1),
+  customerId: z.string().trim().min(1).optional(),
   accessToken: z.string().min(1),
 });
 
@@ -43,6 +44,24 @@ function resolveActiveAccountId(store: Record<string, string>): string | null {
     return parsed.data.user_id;
   }
   return null;
+}
+
+/**
+ * The ids that tell the account of a login apart, as ZCode takes them: the ZCode user, and the
+ * account of the family, which is the customer of a linked BigModel account.
+ */
+export function codingPlanAccountIdentity(
+  store: Record<string, string>,
+  family: CodingPlanFamily,
+): { accountIdentity: string | null; zcodeUserId: string | null } {
+  const zcodeUserId = resolveActiveAccountId(store);
+  const linked =
+    family === "bigmodel"
+      ? linkedBigModelSchema.safeParse(parseJsonSafe(store["oauth:linked_bigmodel"]))
+      : undefined;
+  const customerId =
+    linked?.success && linked.data.userId === zcodeUserId ? linked.data.customerId : undefined;
+  return { accountIdentity: customerId ?? zcodeUserId, zcodeUserId };
 }
 
 // The providers a login to ZCode is made through.

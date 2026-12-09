@@ -44,8 +44,20 @@ function tokenRequests(requests: readonly string[]): string[] {
   return requests.filter((url) => url.endsWith("/access_tokens"));
 }
 
-const SIGNED_IN = { "oauth:zai:access_token": "zai-login-jwt" };
-const SWITCHED = { "oauth:zai:access_token": "zai-login-of-another-account" };
+const SIGNED_IN = {
+  "oauth:active_provider": "zai",
+  "oauth:zai:user_info": JSON.stringify({ id: "user-1" }),
+  "oauth:zai:access_token": "zai-login-jwt",
+  zcodejwttoken: "zcode-jwt-1",
+};
+/** The same account, whose login token ZCode has rotated, as a launch of Desktop does. */
+const ROTATED = { ...SIGNED_IN, "oauth:zai:access_token": "zai-login-jwt-rotated" };
+const SWITCHED = {
+  "oauth:active_provider": "zai",
+  "oauth:zai:user_info": JSON.stringify({ id: "user-2" }),
+  "oauth:zai:access_token": "zai-login-of-another-account",
+  zcodejwttoken: "zcode-jwt-2",
+};
 
 /** The organization ZCode gives an account on its own, with the project it gives with it. */
 const PERSONAL_ORGANIZATION = {
@@ -113,9 +125,7 @@ describe("project-token", () => {
     let nowMs = 1_700_000_000_000;
 
     const resolver = createProjectTokenResolver({
-      readStore: async () => ({
-        "oauth:zai:access_token": "zai-login-jwt",
-      }),
+      readStore: async () => SIGNED_IN,
       now: () => nowMs,
       fetchJson: async (url, init) => {
         requests.push([url, new Headers(init.headers).get("authorization")]);
@@ -152,7 +162,7 @@ describe("project-token", () => {
     expect(first).toEqual({
       token: "pat-token-1",
       apiKeyId: "key-1",
-      accountScope: "99cede5f972f57d28bebae5d61fde3f5f057f4115e67af33bdd794146dafac8f",
+      accountScope: "f2eabe18502c5802a91019028505f5dbf3900356d02ca7fb90dea19b3cd96a71",
     });
     expect(requests.map(([url]) => url)).toEqual([
       "https://api.z.ai/api/biz/customer/getCustomerInfo",
@@ -533,6 +543,25 @@ describe("a retry made after a project token was rejected", () => {
       () => START_MS,
     );
     const first = await resolver.resolve("zai");
+
+    const second = await resolver.resolve("zai", {
+      rejectedFingerprint: fingerprintOf(first.token),
+      expectedAccountScope: first.accountScope,
+    });
+
+    expect(second).toEqual({ ...first, token: "pat-2" });
+    expect(tokenRequests(requests)).toHaveLength(2);
+  });
+
+  it("is minted for the account whose login token ZCode rotated since the rejected token was minted", async () => {
+    const hooks: ResolverHooks = {};
+    const { resolver, requests } = createResolver(
+      [envelope(200, ENABLED_TOKEN), envelope(200, { ...ENABLED_TOKEN, accessToken: "pat-2" })],
+      () => START_MS,
+      hooks,
+    );
+    const first = await resolver.resolve("zai");
+    hooks.store = () => ROTATED;
 
     const second = await resolver.resolve("zai", {
       rejectedFingerprint: fingerprintOf(first.token),
