@@ -194,7 +194,7 @@ and enable specific features when negotiated with Paseo.
 | `permission`                  | Optional    | ✅     |                                                                                                                                                                                                                                                                       |
 | `permission.tool_policy`      | Optional    | ✅     |                                                                                                                                                                                                                                                                       |
 | `request.cancel`              | Optional    | ❌     | Catalog lookup and runtime stop checks run synchronously, so they cannot be canceled while running. Revisited when both become cancellable tasks.                                                                                                                     |
-| `timeline.plugin`             | Optional    | ❌     | Paseo’s built-in tool UI already covers shell commands and output, and no ZCode V4 `artifact` rows requiring custom rendering have been observed. Revisited when a display need that the built-in tool UI cannot handle is confirmed along with ZCode V4 data for it. |
+| `timeline.plugin`             | Optional    | ❌     | The only custom timeline item, the discarded queued input notice, is added through the Paseo agent timeline, since Paseo drops provider items sent before it subscribes to a resumed session. Revisited when Paseo subscribes before the session reports it is ready. |
 
 ZCode tool calls appear in the Paseo timeline as follows.
 
