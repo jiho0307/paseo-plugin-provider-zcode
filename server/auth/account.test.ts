@@ -105,4 +105,45 @@ describe("account", () => {
       zcodeUserId: "user-42",
     });
   });
+
+  it("ignores blank linked tokens, falls back to user_id when id is null, and gates direct tokens by active provider", () => {
+    expect(
+      extractCodingPlanLoginToken(
+        {
+          "oauth:active_provider": "zai_cn",
+          "oauth:zai_cn:user_info": JSON.stringify({ id: null, user_id: "user-42" }),
+          "oauth:linked_bigmodel": JSON.stringify({
+            userId: "user-42",
+            accessToken: "Bearer   ",
+          }),
+        },
+        "bigmodel",
+      ),
+    ).toBeNull();
+
+    expect(
+      extractCodingPlanLoginToken(
+        {
+          "oauth:active_provider": "zai_cn",
+          "oauth:zai_cn:user_info": JSON.stringify({ id: null, user_id: "user-42" }),
+          "oauth:linked_bigmodel": JSON.stringify({
+            userId: "user-42",
+            accessToken: "linked-bm-jwt",
+          }),
+        },
+        "bigmodel",
+      ),
+    ).toBe("linked-bm-jwt");
+
+    expect(
+      extractCodingPlanLoginToken(
+        {
+          "oauth:active_provider": "zai",
+          "oauth:zai:access_token": "zai-jwt",
+          "oauth:bigmodel:access_token": "stale-bm-jwt",
+        },
+        "bigmodel",
+      ),
+    ).toBeNull();
+  });
 });

@@ -9,9 +9,17 @@ const linkedBigModelSchema = z.object({
 });
 
 const userInfoSchema = z.object({
-  id: z.string().min(1).optional(),
-  user_id: z.string().min(1).optional(),
+  id: z.unknown().optional(),
+  user_id: z.unknown().optional(),
 });
+
+function nonEmptyString(value: unknown): string | null {
+  if (typeof value !== "string") {
+    return null;
+  }
+  const trimmed = value.trim();
+  return trimmed.length > 0 ? trimmed : null;
+}
 
 function parseJsonSafe(raw: string | undefined): unknown {
   if (!raw) {
@@ -37,11 +45,13 @@ function resolveActiveAccountId(store: Record<string, string>): string | null {
   if (!parsed.success) {
     return null;
   }
-  if (parsed.data.id) {
-    return parsed.data.id;
+  const id = nonEmptyString(parsed.data.id);
+  if (id) {
+    return id;
   }
-  if ((provider === "zai" || provider === "zai_cn") && parsed.data.user_id) {
-    return parsed.data.user_id;
+  const userId = nonEmptyString(parsed.data.user_id);
+  if ((provider === "zai" || provider === "zai_cn") && userId) {
+    return userId;
   }
   return null;
 }
@@ -88,9 +98,18 @@ export function extractCodingPlanLoginToken(
     if (linked.success) {
       const accountId = resolveActiveAccountId(store);
       if (accountId && linked.data.userId === accountId) {
-        return stripBearerPrefix(linked.data.accessToken);
+        const bare = stripBearerPrefix(linked.data.accessToken);
+        if (bare.length > 0) {
+          return bare;
+        }
       }
     }
+  }
+  // When an active login provider is recorded, direct tokens belong only to that provider, as in
+  // ZCode: a leftover token from a previous sign-in must not masquerade as an active login.
+  const activeProvider = store["oauth:active_provider"]?.trim();
+  if (activeProvider && activeProvider !== family) {
+    return null;
   }
   const direct = store[`oauth:${family}:access_token`]?.trim();
   if (!direct) {
