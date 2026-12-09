@@ -30,7 +30,11 @@ import { zcodeDataBaseDir } from "./data-base-dir";
 import { installationForLaunch } from "./install";
 import { forwardStderrLines } from "./transport/stderr";
 import { spawnZCodeProcessChannel } from "./transport/process-channel";
-import { createStdioTransport, type ZCodeTransport } from "./transport/stdio";
+import {
+  createStdioTransport,
+  ZCodeTransportClosedError,
+  type ZCodeTransport,
+} from "./transport/stdio";
 
 export function personalProviderConfigFilePath(
   env: Readonly<Record<string, string | undefined>>,
@@ -186,6 +190,7 @@ export async function defaultPrepareTransport(
     resolveBuiltin = resolveBuiltinConfig,
     fetchJson = createDefaultFetchJson(),
     budgetMs = OS_KEY_BUDGET_MS,
+    warn = (message) => console.warn(`[zcode] ${message}`),
   }: {
     storeDependencies?: (launch: ProviderLaunch) => CredentialStoreDependencies;
     readStore?: () => Promise<Record<string, string>>;
@@ -193,6 +198,7 @@ export async function defaultPrepareTransport(
     resolveBuiltin?: typeof resolveBuiltinConfig;
     fetchJson?: (url: string, init: RequestInit) => Promise<unknown>;
     budgetMs?: number;
+    warn?: (message: string) => void;
   } = {},
 ): Promise<void> {
   const credentialsPath = defaultCredentialsFilePath(launch.env);
@@ -209,9 +215,6 @@ export async function defaultPrepareTransport(
     clientVersion: builtin.appVersion,
   });
 
-  function warn(message: string): void {
-    console.warn(`[zcode] ${message}`);
-  }
   const builtinPath = builtin.path;
   const builtinRaw = readBuiltin(builtinPath);
   // The process of ZCode looks at the destination of an official MCP server before it asks. Its
@@ -244,8 +247,10 @@ export async function defaultPrepareTransport(
         await transport.request("provider/updateAccountConfig", accountConfig, {
           timeoutMs: 10_000,
         });
-      } catch {
-        // Account config push is best-effort; sessions still open for configured API providers.
+      } catch (error) {
+        // A process that is gone has nothing left to configure. Any other failure reaches the
+        // warning below; sessions still open for the API providers it configured itself.
+        if (!(error instanceof ZCodeTransportClosedError)) throw error;
       }
     }
   }

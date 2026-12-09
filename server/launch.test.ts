@@ -22,6 +22,11 @@ import {
   withBuiltinProviderConfigEnv,
 } from "./launch";
 import { createFakeZCodeTransport, flushMicrotasks } from "./provider-fixtures";
+import {
+  ZCodeRequestTimeoutError,
+  ZCodeRpcError,
+  ZCodeTransportClosedError,
+} from "./transport/stdio";
 
 describe("personalProviderConfigFilePath", () => {
   it("prefers the launch override over the data base directory default", () => {
@@ -383,6 +388,46 @@ describe("defaultPrepareTransport", () => {
     store.resolve({ "oauth:zai:access_token": "a-test-login-token" });
     await flushMicrotasks();
     expect(calls).toEqual([accountConfigPush]);
+  });
+
+  it.each<[string, Error, string[]]>([
+    [
+      "warns of a push of the account configuration that ZCode did not answer",
+      new ZCodeRequestTimeoutError("provider/updateAccountConfig", 10_000),
+      [
+        "Failed to prepare ZCode account configuration: ZCode RPC request timed out after 10000ms: provider/updateAccountConfig",
+      ],
+    ],
+    [
+      "warns of a push of the account configuration that ZCode refused",
+      new ZCodeRpcError(-32602, "Invalid params"),
+      ["Failed to prepare ZCode account configuration: Invalid params"],
+    ],
+    [
+      "leaves out a push of the account configuration to a process that is gone",
+      new ZCodeTransportClosedError(),
+      [],
+    ],
+  ])("%s", async (_, failure, expected) => {
+    const { transport } = createFakeTransport();
+    const warnings: string[] = [];
+    await defaultPrepareTransport(
+      {
+        ...transport,
+        async request() {
+          throw failure;
+        },
+      },
+      launch,
+      {
+        storeDependencies: () => answered,
+        readStore: async () => ({ "oauth:zai:access_token": "a-test-login-token" }),
+        readBuiltin: () => builtin,
+        warn: (message) => warnings.push(message),
+      },
+    );
+
+    expect(warnings).toEqual(expected);
   });
 
   it("asks for a project token in the name of the Desktop app whose ZCode it runs", async () => {
