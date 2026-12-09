@@ -63,6 +63,74 @@ describe("createZCodeProvider", () => {
     await connection.close();
   });
 
+  it("checks and keeps the thinking options a model takes from the catalogue", async () => {
+    const fake = createFakeZCodeTransport();
+    const metadata = { zcodeProviderId: "account:zai-individual-coding-plan" };
+    const provider = createZCodeProvider({
+      createTransport: () => fake.transport,
+      prepareTransport: async () => {},
+      pinBuiltinConfig: keepBuiltinConfigInPlace,
+      resolveCatalog: () => ({
+        models: [
+          { id: "GLM-5.3-Flash", label: "GLM-5.3-Flash", isDefault: true, metadata },
+          { id: "GLM-5-Turbo", label: "GLM-5-Turbo", metadata },
+        ],
+        modes: [{ id: "build", label: "Build" }],
+        thinkingOptions: [
+          { id: "low", label: "Low" },
+          { id: "high", label: "High", isDefault: true },
+        ],
+        defaultModel: "GLM-5.3-Flash",
+        defaultMode: "build",
+        defaultThinkingOption: "high",
+      }),
+    });
+    const connection = await provider.connect({
+      versions: [1],
+      capabilities: ["prompt.message", "session.configure"],
+      launch: desktopLaunch(),
+    });
+    const events: ProviderEvent[] = [];
+    connection.onEvent((event) => events.push(event));
+    await connection.send({
+      type: "session.open",
+      requestId: "open",
+      sessionId: "paseo-cfg",
+      config: { ...DEFAULT_SESSION_CONFIG, model: "GLM-5.3-Flash", thinkingOption: "low" },
+      history: "replay",
+    });
+    await flushMicrotasks();
+    fake.calls.length = 0;
+    events.length = 0;
+
+    await connection.send({
+      type: "session.configure",
+      requestId: "switch",
+      sessionId: "paseo-cfg",
+      changes: { model: "GLM-5-Turbo" },
+    });
+    await flushMicrotasks();
+    await connection.send({
+      type: "session.configure",
+      requestId: "bogus",
+      sessionId: "paseo-cfg",
+      changes: { thinkingOption: "max" },
+    });
+    await flushMicrotasks();
+
+    expect(fake.calls.map(({ params }) => params)).toMatchObject([
+      { type: "switchModelConfig", payload: { model: "GLM-5-Turbo", thought: "low" } },
+    ]);
+    expect(events.filter((event) => event.type === "request.failed")).toEqual([
+      {
+        type: "request.failed",
+        requestId: "bogus",
+        error: { message: 'Unsupported thinking option "max" for model GLM-5-Turbo' },
+      },
+    ]);
+    await connection.close();
+  });
+
   it("passes model, mode, and thinkingOption on open/prompt and handles session.configure", async () => {
     const fake = createFakeZCodeTransport();
     const catalog = {

@@ -183,7 +183,7 @@ export async function configureSession(
       if (!nextProviderId) {
         throw new Error(`Unable to resolve ZCode provider for model: ${nextModelId}`);
       }
-      const modelThinkingOptions = matchedModel?.thinkingOptions ?? [];
+      const modelThinkingOptions = resolveThinkingOptionsForModel(catalog, nextModelId);
       let nextThinking: string | undefined;
       if (thinkingChanged) {
         if (
@@ -201,7 +201,7 @@ export async function configureSession(
       ) {
         nextThinking = session.thinkingOption;
       } else {
-        nextThinking = matchedModel?.defaultThinkingOptionId ?? catalog.defaultThinkingOption;
+        nextThinking = matchedModel.defaultThinkingOptionId ?? catalog.defaultThinkingOption;
       }
 
       await sendCasCommand(
