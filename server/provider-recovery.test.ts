@@ -57,29 +57,18 @@ function conversationSnapshot(
 }
 
 describe("ZCode provider recovery", () => {
-  it("fails the open when a frame buffered while opening is corrupt, and leaves the conversation free to open again", async () => {
+  it("resynchronizes a session whose frame buffered while opening is corrupt, instead of failing the open", async () => {
     const topic = "conversation/zcode-sess-1";
-    const frameNotification = (payload: Record<string, unknown>): ZCodeNotification => ({
-      method: "v4/conversation/frame",
-      params: {
-        wireVersion: 3,
-        kind: "complete",
-        deliveryKind: "initial",
-        logicalFrameId: "frame-1",
-        logicalFrameOrdinal: 1,
-        topic,
-        subscriptionId: "sub-1",
-        frame: {
-          topic,
-          subscriptionId: "sub-1",
-          fromSeq: 0,
-          toSeq: 1,
-          sentAt: 1_700_000_000_000,
-          payload,
-        },
-      },
-    });
-    const fake = createFakeZCodeTransport(frameNotification({ kind: "deltbs", deltas: [] }));
+    const user = { rowId: 1, kind: "userInput", text: "Hello", origin: "realUser" };
+    const fake = createFakeZCodeTransport(
+      conversationFrame(topic, "initial", 1, 0, 1, { kind: "deltbs", deltas: [] }),
+    );
+    fake.setRecoveryFrame(
+      conversationFrame(topic, "recovery", 2, 0, 1, {
+        kind: "snapshot",
+        snapshot: conversationSnapshot(1, [user]),
+      }),
+    );
     const provider = createZCodeProvider({
       createTransport: () => fake.transport,
       prepareTransport: async () => {},
@@ -103,56 +92,31 @@ describe("ZCode provider recovery", () => {
     });
     await flushMicrotasks();
 
-    expect(events.map((event) => event.type)).toEqual([
-      "session.opened",
-      "session.config",
-      "request.failed",
-    ]);
-    expect(events[2]).toEqual({
-      type: "request.failed",
-      requestId: "open-1",
-      error: {
-        message:
-          "ZCode conversation frame frame-1 (ordinal 1, initial) does not match the V4 " +
-          "conversation frame schema: " +
-          "{\"payload\":[\"Invalid discriminator value. Expected 'snapshot' | 'deltas'\"]}",
+    expect(events.filter((event) => event.type !== "session.config")).toEqual([
+      {
+        type: "session.opened",
+        requestId: "open-1",
+        sessionId: "paseo-1",
+        capabilities: ["prompt.message"],
+        cwd: "/tmp/workspace",
+        persistence: {
+          version: 1,
+          data: { workspacePath: "/tmp/workspace", zcodeSessionId: "zcode-sess-1" },
+        },
+        restoration: "core",
       },
-    });
+      {
+        type: "timeline.item",
+        sessionId: "paseo-1",
+        item: { id: "zcode-row-1", type: "user_message", text: "Hello" },
+      },
+      { type: "session.ready", requestId: "open-1", sessionId: "paseo-1" },
+      { type: "request.completed", requestId: "open-1" },
+    ]);
     expect(fake.calls.map(({ method }) => method)).toEqual([
       "session/create",
       "v4/conversation/subscribe",
-      "v4/conversation/unsubscribe",
-    ]);
-
-    fake.setInitialFrame(
-      frameNotification({
-        kind: "snapshot",
-        snapshot: {
-          protocolVersion: 1,
-          sessionId: "zcode-sess-1",
-          logEpoch: "epoch-1",
-          seq: 1,
-          revision: 1,
-          control: { phase: "draft" },
-          rows: { window: [] },
-        },
-      }),
-    );
-    events.length = 0;
-    await connection.send({
-      type: "session.open",
-      requestId: "open-2",
-      sessionId: "paseo-2",
-      config: DEFAULT_SESSION_CONFIG,
-      history: "replay",
-    });
-    await flushMicrotasks();
-
-    expect(events.map((event) => event.type)).toEqual([
-      "session.opened",
-      "session.config",
-      "session.ready",
-      "request.completed",
+      "v4/conversation/resync",
     ]);
     await connection.close();
   });

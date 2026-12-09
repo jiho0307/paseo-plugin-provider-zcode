@@ -21,7 +21,7 @@ import {
   UnavailableZCodeModelError,
 } from "./configuration";
 import { ZCODE_CRON_TOOL_DENYLIST, type ActiveSession, type SessionFrame } from "./state";
-import { createFrameRecovery } from "./recovery";
+import { applySessionFrame, createFrameRecovery, type FrameRecoveryContext } from "./recovery";
 import { reconcileQueuedInputs, type QueuedInputsFactory } from "./queued-inputs";
 import {
   hydrateSubsessions,
@@ -65,6 +65,7 @@ interface OpenSessionContext {
   sessionsByTopic: Map<string, ActiveSession>;
   openingFrames: Map<string, SessionFrame[]>;
   subsessionContext: SubsessionContext;
+  frameRecovery: FrameRecoveryContext;
   queuedInputs?: QueuedInputsFactory;
   /** ZCode sessions closed before their first input, which ZCode no longer has. */
   discardedSessionIds: ReadonlySet<string>;
@@ -86,6 +87,7 @@ export async function openSession(
     sessionsByTopic,
     openingFrames,
     subsessionContext,
+    frameRecovery,
     queuedInputs,
     discardedSessionIds,
     onRegistered,
@@ -282,7 +284,7 @@ export async function openSession(
     }
     for (const frame of pendingFrames) {
       if (frame.subscriptionId === session.subscriptionId) {
-        for (const event of session.projection.applyWireFrame(frame.params)) {
+        for (const event of applySessionFrame(session, frame.params, frameRecovery)) {
           emit(event);
         }
       }

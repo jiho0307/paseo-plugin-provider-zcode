@@ -120,6 +120,21 @@ export async function createConnection(
   let offNotifications = () => {};
   let offClose = () => {};
 
+  const frameRecovery: FrameRecoveryContext = {
+    get transport() {
+      return transport;
+    },
+    connectionId,
+    sessions,
+    isLive: (session) => !closed && sessionsByTopic.get(session.topic) === session,
+    emit,
+    warn: (message) => console.warn(message),
+    setTimer(callback, ms) {
+      const timer = setTimeout(callback, ms);
+      return () => clearTimeout(timer);
+    },
+  };
+
   const subsessionContext: SubsessionContext = {
     // Read at each use, because a process that ended is replaced. No session outlives the
     // process it was opened on.
@@ -135,21 +150,7 @@ export async function createConnection(
     isClosed: () => closed,
     emit,
     catalog: getCatalog,
-  };
-
-  const frameRecovery: FrameRecoveryContext = {
-    get transport() {
-      return transport;
-    },
-    connectionId,
-    sessions,
-    isLive: (session) => !closed && sessionsByTopic.get(session.topic) === session,
-    emit,
-    warn: (message) => console.warn(message),
-    setTimer(callback, ms) {
-      const timer = setTimeout(callback, ms);
-      return () => clearTimeout(timer);
-    },
+    frameRecovery,
   };
 
   const idleSessions = createIdleSessions({
@@ -673,6 +674,7 @@ export async function createConnection(
             sessionsByTopic,
             openingFrames,
             subsessionContext,
+            frameRecovery,
             queuedInputs,
             discardedSessionIds,
             onRegistered: idleSessions.restart,

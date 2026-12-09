@@ -10,7 +10,7 @@ import {
 } from "../v4/subagents";
 import { subscribeToSnapshot, unsubscribeV4 } from "../v4/subscription";
 import { resolveThinkingOptionsForModel } from "./configuration";
-import { createFrameRecovery } from "./recovery";
+import { applySessionFrame, createFrameRecovery, type FrameRecoveryContext } from "./recovery";
 import { findRootSessionId, type ActiveSession, type SessionFrame } from "./state";
 
 export interface SubsessionContext {
@@ -24,6 +24,7 @@ export interface SubsessionContext {
   isClosed: () => boolean;
   emit: (event: ProviderEvent) => void;
   catalog: () => ProviderCatalog;
+  frameRecovery: FrameRecoveryContext;
 }
 
 export function isSubsessionEvent(event: ProviderEvent): boolean {
@@ -241,7 +242,7 @@ async function openSubsession(
       if (frame.subscriptionId !== subscriptionId) {
         continue;
       }
-      for (const event of childProjection.applyWireFrame(frame.params)) {
+      for (const event of applySessionFrame(childSession, frame.params, context.frameRecovery)) {
         if (!isSubsessionEvent(event)) {
           continue;
         }

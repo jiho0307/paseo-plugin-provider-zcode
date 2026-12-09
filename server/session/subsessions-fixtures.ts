@@ -100,6 +100,15 @@ export function createSubsessionFakeTransport(topics: Record<string, TopicFixtur
             logEpoch: "epoch-1",
           },
         };
+      } else if (method === "v4/conversation/resync") {
+        const { topic } = topicParamsSchema.parse(params);
+        result = {
+          ack: {
+            subscriptionId: topics[topic]?.subscriptionId,
+            mode: "snapshot",
+            logEpoch: "epoch-1",
+          },
+        };
       } else if (method === "v4/conversation/unsubscribe") {
         const { topic } = topicParamsSchema.parse(params);
         await topics[topic]?.deferUnsubscribe;

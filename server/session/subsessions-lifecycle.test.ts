@@ -353,7 +353,7 @@ describe("session.subsession support", () => {
     await connection.close();
   });
 
-  it("unregisters a subagent session when a frame buffered during its open is corrupt", async () => {
+  it("resynchronizes a subagent session when a frame buffered during its open is corrupt, instead of failing the open", async () => {
     const olderHistory = Promise.withResolvers<void>();
     const fake = createSubsessionFakeTransport({
       "conversation/zcode-parent": {
@@ -479,17 +479,21 @@ describe("session.subsession support", () => {
         item: { id: "zcode-row-3", type: "assistant_message", text: "Child tail" },
       },
       {
-        type: "session.notice",
-        sessionId: "paseo-parent",
-        notice: {
-          id: "zcode-subsession-z-child-corrupt",
-          severity: "warning",
-          title: "Could not load ZCode subagent session",
-          description:
-            "ZCode conversation frame conversation/z-child-corrupt-5 (ordinal 5, online) does " +
-            "not match the V4 conversation frame schema: " +
-            "{\"payload\":[\"Invalid discriminator value. Expected 'snapshot' | 'deltas'\"]}",
-        },
+        type: "session.turn",
+        sessionId: "z-child-corrupt",
+        turnId: "zcode-subsession-final-z-child-corrupt",
+        state: "completed",
+      },
+    ]);
+    expect(
+      fake.calls.filter((call) => call.method === "v4/conversation/resync").map((c) => c.params),
+    ).toEqual([
+      {
+        topic: "conversation/z-child-corrupt",
+        connectionId: expect.any(String),
+        subscriptionId: "sub-child-corrupt",
+        base: null,
+        forceSnapshot: true,
       },
     ]);
     const childUnsubscribes = () =>
@@ -498,9 +502,8 @@ describe("session.subsession support", () => {
           call.method === "v4/conversation/unsubscribe" &&
           JSON.stringify(call.params).includes("z-child-corrupt"),
       ).length;
-    expect(childUnsubscribes()).toBe(1);
+    expect(childUnsubscribes()).toBe(0);
 
-    // Paseo closing the failed child finds nothing left to release.
     events.length = 0;
     await connection.send({
       type: "session.close",
