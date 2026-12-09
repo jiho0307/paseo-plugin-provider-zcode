@@ -897,5 +897,62 @@ describe("createV4SessionProjection", () => {
         },
       ]);
     });
+
+    it("takes the tool time ZCode measured for the turn over the calls still in its window", () => {
+      const projection = createV4SessionProjection("paseo-1", false, true);
+      projection.applyWireFrame(
+        completeFrame("sub-1", 0, 1, {
+          kind: "snapshot",
+          snapshot: snapshot(1, [], { phase: "draft" }),
+        }),
+      );
+      const header = { rowId: 1, kind: "turnHeader", startedAt: 1000, sourceCommandId: "cmd-1" };
+      projection.applyWireFrame(
+        completeFrame("sub-1", 1, 2, {
+          kind: "deltas",
+          deltas: [
+            { op: "row.appended", row: { ...header, state: "running" } },
+            { op: "state.updated", patch: { revision: 2, control: { phase: "running" } } },
+          ],
+        }),
+      );
+
+      const events = projection.applyWireFrame(
+        completeFrame("sub-1", 2, 3, {
+          kind: "deltas",
+          deltas: [
+            {
+              op: "row.appended",
+              row: {
+                rowId: 2,
+                kind: "toolCall",
+                toolCallId: "tc-1",
+                toolName: "Bash",
+                status: "success",
+                startedAt: 1100,
+                endedAt: 1200,
+              },
+            },
+            {
+              op: "row.upserted",
+              row: { ...header, state: "completedSuccess", endedAt: 9000, toolDurationMs: 4000 },
+            },
+            { op: "state.updated", patch: { revision: 3, control: { phase: "completedSuccess" } } },
+          ],
+        }),
+      );
+
+      expect(summarize(events)).toEqual([
+        { item: "tc-1", status: "completed" },
+        {
+          turn: "completed",
+          turnId: "cmd-1",
+          metrics: [
+            { label: "Elapsed", value: "8.0s" },
+            { label: "Tool time", value: "4.0s" },
+          ],
+        },
+      ]);
+    });
   });
 });

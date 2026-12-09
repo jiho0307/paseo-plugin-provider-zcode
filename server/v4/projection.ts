@@ -381,6 +381,7 @@ export function createV4SessionProjection(
               activeMs: finished.activeMs ?? null,
               steps: finished.historyRoundCount ?? null,
               toolRuns: turnToolRuns(finished.rowId),
+              toolMs: finished.toolDurationMs ?? null,
               fileChanges: finished.fileChanges ?? null,
             })
           : [];

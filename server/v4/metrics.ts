@@ -40,6 +40,8 @@ export interface TurnMeasure {
   steps: number | null;
   /** When each tool call of the turn ran. */
   toolRuns: readonly TimeInterval[];
+  /** The tool time ZCode measured, which takes the place of the runs when known. */
+  toolMs?: number | null;
   fileChanges: { additions: number; deletions: number; files: number } | null;
 }
 
@@ -152,9 +154,12 @@ function durationMetric(label: string, ms: number | null): ProviderMetric[] {
   return value ? [{ label, value }] : [];
 }
 
-function toolTimeMetric(toolRuns: readonly TimeInterval[]): ProviderMetric[] {
-  const merged = mergeTimeIntervals(toolRuns);
-  const totalMs = merged.reduce((sum, [start, end]) => sum + (end - start), 0);
+function toolTimeMetric(
+  toolRuns: readonly TimeInterval[],
+  toolMs: number | null | undefined,
+): ProviderMetric[] {
+  const totalMs =
+    toolMs ?? mergeTimeIntervals(toolRuns).reduce((sum, [start, end]) => sum + (end - start), 0);
   return totalMs > 0 ? durationMetric("Tool time", totalMs) : [];
 }
 
@@ -183,7 +188,7 @@ export function turnMetrics(turn: TurnMeasure): ProviderMetric[] {
     ...(turn.steps !== null && turn.steps > 1
       ? [{ label: "Steps", value: String(turn.steps) }]
       : []),
-    ...toolTimeMetric(turn.toolRuns),
+    ...toolTimeMetric(turn.toolRuns, turn.toolMs),
     ...filesMetric(turn.fileChanges),
   ];
 }

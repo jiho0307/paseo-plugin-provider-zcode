@@ -28,6 +28,8 @@ const turnHeaderRowSchema = z.object({
   endedAt: z.number().optional(),
   outputTokens: z.number().int().nonnegative().optional(),
   activeMs: z.number().nonnegative().optional(),
+  // ZCode's union of the turn's tool runs, which outlives the tool rows leaving the window.
+  toolDurationMs: z.number().nonnegative().optional(),
   historyRoundCount: z.number().int().nonnegative().optional(),
   fileChanges: z
     .object({ additions: z.number(), deletions: z.number(), files: z.number() })
