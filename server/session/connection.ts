@@ -35,6 +35,8 @@ const frameTopicSchema = z.object({
   subscriptionId: z.string().min(1),
 });
 
+const sessionCloseResultSchema = z.object({ closed: z.boolean() });
+
 const acceptedCommandSchema = z
   .object({ status: z.string(), message: z.string().optional(), reasonCode: z.string().optional() })
   .superRefine(({ status, message, reasonCode }, context) => {
@@ -117,6 +119,7 @@ export async function createConnection(
   const sessionsByTopic = new Map<string, ActiveSession>();
   const openingFrames = new Map<string, SessionFrame[]>();
   const openingSubsessions = new Set<string>();
+  const discardedSessionIds = new Set<string>();
   let closed = false;
   // The transport of the current process, how the end of it was reported once it ended, and the
   // start that replaces it while one is in flight.
@@ -347,6 +350,31 @@ export async function createConnection(
     afterDescendantsClosed?.();
     await descendantsClosed;
     await unsubscribeV4(currentTransport, session.topic, connectionId, session.subscriptionId);
+    if (!session.hasUserInput && !session.parentSessionId) {
+      await discardUnstoredSession(currentTransport, session.zcodeSessionId);
+    }
+  }
+
+  /**
+   * ZCode ends an idle session only once it is stored, so one closed before its first input, as
+   * Paseo does with the sessions it opens to list commands, would keep its MCP servers running
+   * until the process ends. ZCode checks atomically that the session is still unstored.
+   */
+  async function discardUnstoredSession(
+    currentTransport: ZCodeTransport,
+    zcodeSessionId: string,
+  ): Promise<void> {
+    try {
+      const { closed } = await currentTransport.request(
+        "session/close",
+        { sessionId: zcodeSessionId, expectedPersistence: "deferred" },
+        { resultSchema: sessionCloseResultSchema, timeoutMs: 5_000 },
+      );
+      if (closed) discardedSessionIds.add(zcodeSessionId);
+    } catch (error) {
+      // Paseo has already let the session go; what is left is the process's to end.
+      console.warn("Failed to close unstored ZCode session", error);
+    }
   }
 
   function onTransportClose(error?: Error): void {
@@ -687,6 +715,7 @@ export async function createConnection(
             openingFrames,
             subsessionContext,
             queuedInputs,
+            discardedSessionIds,
             onRegistered: restartIdleTimer,
             onReady(agentId, session) {
               if (!backgroundWork || closed || sessions.get(session.paseoSessionId) !== session)

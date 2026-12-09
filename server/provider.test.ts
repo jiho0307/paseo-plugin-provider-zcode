@@ -1676,6 +1676,60 @@ describe("createZCodeProvider", () => {
     await connection.close();
   });
 
+  it("discards a session closed before its first input and opens a new one for its handle", async () => {
+    const { fake, connection, events } = await openConfiguredSession(DEFAULT_SESSION_CONFIG);
+    await connection.send({ type: "session.close", requestId: "close", sessionId: "paseo-1" });
+    await flushMicrotasks();
+
+    expect(fake.calls.slice(-2)).toEqual([
+      {
+        method: "v4/conversation/unsubscribe",
+        params: {
+          topic: "conversation/zcode-sess-1",
+          connectionId: expect.any(String),
+          subscriptionId: "sub-1",
+        },
+      },
+      {
+        method: "session/close",
+        params: { sessionId: "zcode-sess-1", expectedPersistence: "deferred" },
+      },
+    ]);
+    expect(events.slice(-2)).toEqual([
+      { type: "session.closed", sessionId: "paseo-1" },
+      { type: "request.completed", requestId: "close" },
+    ]);
+
+    const before = fake.calls.length;
+    await connection.send({
+      type: "session.open",
+      requestId: "reopen",
+      sessionId: "paseo-1",
+      config: DEFAULT_SESSION_CONFIG,
+      persistence: { version: 1, data: { zcodeSessionId: "zcode-sess-1" } },
+      history: "replay",
+    });
+    await flushMicrotasks();
+
+    expect(fake.calls[before]?.method).toBe("session/create");
+    await connection.close();
+  });
+
+  it("keeps a stored session in ZCode when Paseo closes it", async () => {
+    const { fake, connection } = await openConfiguredSession(DEFAULT_SESSION_CONFIG, true);
+    await connection.send({ type: "session.close", requestId: "close", sessionId: "paseo-1" });
+    await flushMicrotasks();
+
+    expect(fake.calls.map(({ method }) => method)).toEqual([
+      "session/resume",
+      "v4/conversation/subscribe",
+      "workspace/readPresentation",
+      "skills/referenceCatalog",
+      "v4/conversation/unsubscribe",
+    ]);
+    await connection.close();
+  });
+
   it("responds to catalog requests with ZCode modes and models", async () => {
     const fake = createFakeZCodeTransport();
     const provider = createZCodeProvider({

@@ -66,6 +66,8 @@ interface OpenSessionContext {
   openingFrames: Map<string, SessionFrame[]>;
   subsessionContext: SubsessionContext;
   queuedInputs?: QueuedInputsFactory;
+  /** ZCode sessions closed before their first input, which ZCode no longer has. */
+  discardedSessionIds: ReadonlySet<string>;
   /** Called once the session takes its frames, before Paseo is told that it opened. */
   onRegistered(session: ActiveSession): void;
   onReady(agentId: string, session: ActiveSession): void;
@@ -85,6 +87,7 @@ export async function openSession(
     openingFrames,
     subsessionContext,
     queuedInputs,
+    discardedSessionIds,
     onRegistered,
     onReady,
     emit,
@@ -119,7 +122,11 @@ export async function openSession(
     const planEnabled = parsePlanModeChange(input.config.providerOptions) ?? false;
 
     const modelSelection = buildZCodeModelSelection(providerId, requestedModelId, thinkingOption);
-    const persistedSessionId = parsePersistedZCodeSessionId(input.persistence);
+    const handleSessionId = parsePersistedZCodeSessionId(input.persistence);
+    // Paseo reopens a session it closed from the same handle. One discarded before its first
+    // input held nothing, so a new session is what it was.
+    const persistedSessionId =
+      handleSessionId && !discardedSessionIds.has(handleSessionId) ? handleSessionId : null;
     let zcodeSessionId = persistedSessionId;
     const replayHistory = zcodeSessionId !== null && input.history === "replay";
     const { servers: mcpServers, warnings: mcpWarnings } = mergeSessionMcpServers(

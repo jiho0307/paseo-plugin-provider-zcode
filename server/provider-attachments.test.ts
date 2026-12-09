@@ -344,6 +344,7 @@ describe("ZCode provider attachments", () => {
       "v4/attachment/begin",
       "v4/attachment/chunk",
       "v4/conversation/unsubscribe",
+      "session/close",
       "v4/attachment/abort",
     ]);
     await connection.close();

@@ -65,6 +65,8 @@ export function createFakeZCodeTransport(initialFrame?: ZCodeNotification) {
         result = { response: goalResponse, snapshot: {} };
       } else if (method === "session/compact") {
         result = { compact: { state: compactState } };
+      } else if (method === "session/close") {
+        result = { closed: true };
       } else if (method === "session/resume") {
         const { sessionId } = z.object({ sessionId: z.string() }).parse(params);
         result = { session: { sessionId } };
