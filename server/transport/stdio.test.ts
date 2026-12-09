@@ -444,9 +444,7 @@ describe("createStdioTransport", () => {
     await expect(pending).rejects.toEqual(failed);
     expect(closeErrors).toEqual([failed]);
     // Nothing more reaches a process that is not there, and no exit ends its input.
-    expect(() => transport.notify("v4/command", { type: "stop" })).toThrow(
-      ZCodeTransportClosedError,
-    );
+    expect(() => transport.respond(1, {})).toThrow(ZCodeTransportClosedError);
     await expect(transport.request("runtime/capabilities")).rejects.toEqual(
       new ZCodeTransportClosedError(),
     );

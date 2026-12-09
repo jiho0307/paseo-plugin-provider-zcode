@@ -33,7 +33,6 @@ export function createFakeTransport() {
     async request() {
       return {};
     },
-    notify() {},
     respond(id, result) {
       // The real transport throws once it closed, because nobody is left to read an answer.
       if (closed) throw new ZCodeTransportClosedError();

@@ -45,13 +45,6 @@ export class ZCodeRpcError extends Error {
   }
 }
 
-export class ZCodeRequestAbortedError extends Error {
-  constructor(method: string) {
-    super(`ZCode RPC request aborted: ${method}`);
-    this.name = "ZCodeRequestAbortedError";
-  }
-}
-
 export class ZCodeRequestTimeoutError extends Error {
   constructor(method: string, timeoutMs: number) {
     super(`ZCode RPC request timed out after ${timeoutMs}ms: ${method}`);
@@ -67,7 +60,6 @@ export class ZCodeProtocolFrameError extends Error {
 }
 
 export interface ZCodeRequestOptions<TResult = unknown> {
-  signal?: AbortSignal;
   timeoutMs?: number;
   resultSchema?: z.ZodType<TResult>;
 }
@@ -83,7 +75,6 @@ export interface ZCodeTransport {
     params?: unknown,
     options?: ZCodeRequestOptions<unknown>,
   ): Promise<unknown>;
-  notify(method: string, params?: unknown): void;
   respond(id: ZCodeRequestId, result: unknown): void;
   respondError(id: ZCodeRequestId, code: number, message: string, data?: unknown): void;
   onNotification(listener: (notification: ZCodeNotification) => void): () => void;
@@ -348,30 +339,16 @@ export function createStdioTransport(
     if (closed) {
       return Promise.reject(new ZCodeTransportClosedError());
     }
-    if (options.signal?.aborted) {
-      return Promise.reject(new ZCodeRequestAbortedError(method));
-    }
 
     const id = nextRequestId++;
     return new Promise<TResult | unknown>((resolve, reject) => {
       let timer: ReturnType<typeof setTimeout> | undefined;
-
-      function onAbort(): void {
-        pending.delete(id);
-        cleanup();
-        reject(new ZCodeRequestAbortedError(method));
-      }
 
       function cleanup(): void {
         if (timer !== undefined) {
           clearTimeout(timer);
           timer = undefined;
         }
-        options.signal?.removeEventListener("abort", onAbort);
-      }
-
-      if (options.signal) {
-        options.signal.addEventListener("abort", onAbort, { once: true });
       }
 
       if (options.timeoutMs !== undefined) {
@@ -418,12 +395,6 @@ export function createStdioTransport(
 
   return {
     request: sendRequest,
-
-    notify(method, params) {
-      const payload: Record<string, unknown> =
-        params === undefined ? { method } : { method, params };
-      writeFrame(payload);
-    },
 
     respond(id, result) {
       writeFrame({ id, result });

@@ -5,7 +5,7 @@ import type { V4FrameDeliveryKind } from "../v4/frame";
 import { createV4SessionProjection } from "../v4/projection";
 import type { ZCodeServerRequest } from "../transport/protocol";
 import {
-  ZCodeRequestAbortedError,
+  ZCodeTransportClosedError,
   type ZCodeRequestOptions,
   type ZCodeTransport,
 } from "../transport/stdio";
@@ -132,7 +132,6 @@ function createFakeTransport() {
       });
       return settle.promise;
     },
-    notify() {},
     respond() {},
     respondError() {},
     onNotification() {
@@ -385,15 +384,14 @@ describe("applySessionFrame", () => {
     const { requests, context, warnings } = createContext(session);
     applySessionFrame(session, frame("initial", greeting(1, "Hello")), context);
     applySessionFrame(session, frame("online", deltas(textAppend("!")), [2, 3]), context);
-    requests[0]?.settle.reject(new ZCodeRequestAbortedError("v4/conversation/resync"));
+    requests[0]?.settle.reject(new ZCodeTransportClosedError());
     await flush();
     expect(session.frameRecovery).toEqual({ attempts: 1, resyncing: false, failed: false });
     expect(warnings).toEqual([
       "ZCode conversation frame frame-2 (ordinal 2, online) does not follow the applied " +
         "conversation state: its deltas start at seq 2 but the applied state ends at seq 1; " +
         "resynchronizing conversation/z-sess-1 (attempt 1 of 3)",
-      "ZCode did not acknowledge the resync of conversation/z-sess-1: ZCode RPC request " +
-        "aborted: v4/conversation/resync",
+      "ZCode did not acknowledge the resync of conversation/z-sess-1: ZCode transport is closed",
     ]);
 
     // Deltas that continue the applied state apply again, and the next lost frame starts a new attempt.
@@ -413,7 +411,7 @@ describe("applySessionFrame", () => {
     applySessionFrame(session, frame("online", deltas(textAppend("!")), [2, 3]), context);
 
     live.delete(session.paseoSessionId);
-    requests[0]?.settle.reject(new ZCodeRequestAbortedError("v4/conversation/resync"));
+    requests[0]?.settle.reject(new ZCodeTransportClosedError());
     await flush();
     expect(events).toEqual([]);
     expect(warnings).toHaveLength(1);
@@ -579,22 +577,21 @@ describe("resyncForPrompt", () => {
     warnings.length = 0;
 
     const prompt = track(resyncForPrompt(session, context));
-    requests[3]?.settle.reject(new ZCodeRequestAbortedError("v4/conversation/resync"));
+    requests[3]?.settle.reject(new ZCodeTransportClosedError());
     await flush();
 
     expect(prompt.state()).toBe("rejected");
     expect(prompt.failure()).toEqual(
       new Error(
-        `${NOT_SENT}ZCode did not acknowledge the resync of conversation/z-sess-1: ZCode RPC ` +
-          "request aborted: v4/conversation/resync",
+        `${NOT_SENT}ZCode did not acknowledge the resync of conversation/z-sess-1: ZCode ` +
+          "transport is closed",
       ),
     );
     expect(session.frameRecovery).toEqual({ attempts: 3, resyncing: false, failed: true });
     expect(timers).toMatchObject([{ ms: 15_000, cancelled: true }]);
     expect(warnings).toEqual([
       "resynchronizing conversation/z-sess-1 again before sending a prompt",
-      "ZCode did not acknowledge the resync of conversation/z-sess-1: ZCode RPC request aborted: " +
-        "v4/conversation/resync",
+      "ZCode did not acknowledge the resync of conversation/z-sess-1: ZCode transport is closed",
     ]);
   });
 });

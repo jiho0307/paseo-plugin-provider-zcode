@@ -141,7 +141,6 @@ export function createFakeZCodeTransport(initialFrame?: ZCodeNotification) {
       }
       return options?.resultSchema ? options.resultSchema.parse(result) : result;
     },
-    notify() {},
     respond() {},
     respondError() {},
     onNotification(listener) {

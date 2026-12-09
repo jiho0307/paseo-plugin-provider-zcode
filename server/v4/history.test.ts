@@ -32,7 +32,6 @@ function createFakeTransport(
       }
       return options.resultSchema.parse(page);
     },
-    notify() {},
     respond() {},
     respondError() {},
     onNotification() {

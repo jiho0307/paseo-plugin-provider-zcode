@@ -119,7 +119,6 @@ export function createSubsessionFakeTransport(topics: Record<string, TopicFixtur
       }
       return options?.resultSchema ? options.resultSchema.parse(result) : result;
     },
-    notify() {},
     respond() {},
     respondError() {},
     onNotification(listener) {
