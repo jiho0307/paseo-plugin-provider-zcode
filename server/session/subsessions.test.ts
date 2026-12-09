@@ -1458,6 +1458,85 @@ describe("session.subsession support", () => {
 
     await connection.close();
   });
+
+  it("keeps a parked running background subagent subscribed during history replay", async () => {
+    const fake = createSubsessionFakeTransport({
+      "conversation/zcode-parent": {
+        subscriptionId: "sub-parent",
+        initialSnapshot: {
+          protocolVersion: 1,
+          sessionId: "zcode-parent",
+          logEpoch: "epoch-1",
+          seq: 1,
+          revision: 1,
+          control: { phase: "running" },
+          subagents: [
+            {
+              childSessionId: "z-child-parked",
+              toolCallId: "tc-parked",
+              title: "Explore",
+              description: "Waiting on shell",
+              status: "running",
+            },
+          ],
+          rows: { firstRowId: null, window: [] },
+        },
+      },
+      "conversation/z-child-parked": {
+        subscriptionId: "sub-child-parked",
+        initialSnapshot: {
+          protocolVersion: 1,
+          sessionId: "z-child-parked",
+          logEpoch: "epoch-1",
+          seq: 1,
+          revision: 1,
+          control: {
+            phase: "completedSuccess",
+            activeWorks: [{ id: "work-1", kind: "shell" }],
+          },
+          rows: { firstRowId: null, window: [] },
+        },
+      },
+    });
+    const provider = createZCodeProvider({
+      createTransport: () => fake.transport,
+      prepareTransport: async () => {},
+      pinBuiltinConfig: keepBuiltinConfigInPlace,
+      resolveCatalog: () => ({ models: [], modes: DEFAULT_ZCODE_MODES }),
+    });
+    const connection = await provider.connect({
+      versions: [1],
+      capabilities: ["prompt.message", "session.persistence", "session.subsession"],
+      launch: desktopLaunch(),
+    });
+    const events: ProviderEvent[] = [];
+    connection.onEvent((event) => events.push(event));
+
+    await connection.send({
+      type: "session.open",
+      requestId: "open-replay",
+      sessionId: "paseo-parent",
+      config: DEFAULT_SESSION_CONFIG,
+      persistence: { version: 1, data: { zcodeSessionId: "zcode-parent" } },
+      history: "replay",
+    });
+    await flushAsync();
+
+    expect(
+      events.some(
+        (event) => event.type === "session.closed" && event.sessionId === "z-child-parked",
+      ),
+    ).toBe(false);
+    expect(
+      fake.calls.filter(
+        (call) =>
+          call.method === "v4/conversation/unsubscribe" &&
+          JSON.stringify(call.params).includes("z-child-parked"),
+      ),
+    ).toEqual([]);
+
+    await connection.close();
+  });
 });
 
 describe("the title of a subagent", () => {

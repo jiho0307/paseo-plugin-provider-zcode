@@ -92,6 +92,8 @@ const backgroundWorkSchema = z.object({
   cancellable: z.boolean().optional(),
   childSessionId: z.string().optional(),
   status: z.enum(["running", "resultPending", "failed", "cancelled"]),
+  // A background subagent whose turn ended while its own background work runs: still running.
+  parked: z.boolean().optional(),
 });
 
 export type V4BackgroundWork = z.infer<typeof backgroundWorkSchema>;

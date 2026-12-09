@@ -15,12 +15,13 @@ export default function contribute(server: PluginServerContext) {
   server.handle(watchBackgroundWork, ({ agentId }, { push, signal }) => {
     const stop = backgroundWork.watch(agentId, (items) => {
       void push(
-        items.map(({ workId, title, kind, startedAt, cancellable }) => ({
+        items.map(({ workId, title, kind, startedAt, cancellable, parked }) => ({
           workId,
           title,
           kind,
           startedAt,
           cancellable,
+          parked,
         })),
       ).catch((error) => {
         if (!signal.aborted) console.warn("Could not publish ZCode background work", error);

@@ -23,6 +23,7 @@ const messages = defineTranslations({
       bash: "Shell",
       subagent: "Subagent",
       workflow: "Workflow",
+      parked: "Waiting for its background tasks",
       stop: "Stop",
       stopping: "Stopping…",
       loadError: "Could not load background tasks",
@@ -33,6 +34,7 @@ const messages = defineTranslations({
       bash: "셸",
       subagent: "서브에이전트",
       workflow: "워크플로",
+      parked: "백그라운드 작업 대기 중",
       stop: "중지",
       stopping: "중지 중…",
       loadError: "백그라운드 작업을 불러오지 못했습니다",
@@ -60,7 +62,7 @@ function BackgroundWorkRow({
   const label = work.title.trim() || work.workId;
   const seconds = Math.max(0, Math.floor((now - work.startedAt) / 1000));
   const elapsed = seconds < 60 ? `${seconds}s` : `${Math.floor(seconds / 60)}m ${seconds % 60}s`;
-  const hint = `${t(work.kind)} · ${elapsed}`;
+  const hint = [t(work.kind), ...(work.parked ? [t("parked")] : []), elapsed].join(" · ");
 
   async function stop() {
     setPending(true);

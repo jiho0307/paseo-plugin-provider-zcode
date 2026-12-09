@@ -89,7 +89,11 @@ function terminalTurnEvent(
   phase: V4SessionPhase | null,
   lastErrorMessage: string | null,
   descriptorStatus: V4SubagentStatus,
+  hasPendingWork: boolean,
 ): ProviderEvent | null {
+  if (hasPendingWork) {
+    return null;
+  }
   const turnId = `zcode-subsession-final-${sessionId}`;
   if (phase === "completedSuccess") {
     return { type: "session.turn", sessionId, turnId, state: "completed" };
@@ -275,12 +279,13 @@ async function openSubsession(
           childState.phase,
           childState.lastErrorMessage,
           descriptor.status,
+          childState.hasPendingWork,
         );
     if (terminalEvent) {
       context.emit(terminalEvent);
     }
 
-    const isTerminal = sawTerminalTurn || terminalEvent !== null;
+    const isTerminal = !childState.hasPendingWork && (sawTerminalTurn || terminalEvent !== null);
     if (options.closeTerminal && isTerminal) {
       context.sessions.delete(childId);
       context.sessionsByTopic.delete(topic);

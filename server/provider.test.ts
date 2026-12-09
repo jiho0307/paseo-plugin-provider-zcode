@@ -622,6 +622,32 @@ describe("createZCodeProvider", () => {
     stop();
   });
 
+  it("keeps a background subagent that waits for its own background work among the running work", async () => {
+    const { fake, connection, backgroundWork } = await openConfiguredSession({
+      ...DEFAULT_SESSION_CONFIG,
+      env: { PASEO_AGENT_ID: "agent-1" },
+    });
+    const snapshots: unknown[] = [];
+    const stop = backgroundWork.watch("agent-1", (items) => snapshots.push(items));
+    const parked = {
+      workId: "work-1",
+      kind: "subagent",
+      title: "Build the site",
+      startedAt: 1000,
+      cancellable: true,
+      status: "running",
+      parked: true,
+    };
+
+    fake.emitNotification(
+      settingsFrame(2, { op: "state.updated", patch: { backgroundWorks: [parked] } }),
+    );
+
+    expect(snapshots).toEqual([[], [parked]]);
+    await connection.close();
+    stop();
+  });
+
   it.each([
     { work: "nothing", patch: {}, canStop: true },
     {

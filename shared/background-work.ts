@@ -3,11 +3,12 @@ import { z } from "zod";
 
 const agentInput = z.object({ agentId: z.string().min(1) });
 const workItem = z.object({
-  workId: z.string(),
+  workId: z.string().min(1),
   title: z.string(),
   kind: z.enum(["bash", "subagent", "workflow"]),
   startedAt: z.number(),
   cancellable: z.boolean().optional(),
+  parked: z.boolean().optional(),
 });
 
 export const watchBackgroundWork = defineSubscription({
