@@ -1,8 +1,8 @@
 import { existsSync, readFileSync } from "node:fs";
-import { homedir } from "node:os";
 import path from "node:path";
 import type { ProviderMcpServerConfig } from "@getpaseo/plugin/server/provider";
 import { z } from "zod";
+import { zcodeHomeDir } from "./data-base-dir";
 
 interface ZCodeMcpEntry {
   name: string;
@@ -30,7 +30,7 @@ export interface ZCodeMcpHttpServer extends ZCodeMcpServerOptions {
   type: "http" | "sse";
   url: string;
   headers: ZCodeMcpEntry[];
-  oauth?: Record<string, string>;
+  oauth?: ZCodeMcpOAuth;
 }
 
 /** One entry of `session/create` and `session/resume` `mcpServers`, in ZCode's strict wire shape. */
@@ -46,7 +46,7 @@ export interface ZCodeMcpConfig {
 }
 
 export interface McpConfigFileSystem {
-  /** File contents, or undefined when the file does not exist. */
+  /** File contents, or undefined when the file does not exist. Throws when it cannot be read. */
   readText(filePath: string): string | undefined;
   exists(filePath: string): boolean;
 }
@@ -61,6 +61,31 @@ const serverOptionsShape = {
   isolation: z.enum(["session", "workspace"]).optional(),
   protocolVersion: z.enum(["legacy", "auto", "2026-07-28"]).optional(),
 };
+
+// A looser shape would reach session/create, whose strict wire schema refuses the whole call.
+const oauthSchema = z.discriminatedUnion("type", [
+  z
+    .object({
+      type: z.literal("client_credentials"),
+      clientId: z.string().min(1),
+      clientSecret: z.string().min(1),
+      clientName: z.string().min(1).optional(),
+      scope: z.string().optional(),
+    })
+    .strict(),
+  z
+    .object({
+      type: z.literal("authorization_code"),
+      clientId: z.string().min(1).optional(),
+      clientSecret: z.string().min(1).optional(),
+      clientName: z.string().min(1).optional(),
+      redirectPath: z.string().min(1).optional(),
+      scope: z.string().optional(),
+    })
+    .strict(),
+]);
+
+type ZCodeMcpOAuth = z.infer<typeof oauthSchema>;
 
 const configServerSchema = z.discriminatedUnion("type", [
   z
@@ -79,7 +104,7 @@ const configServerSchema = z.discriminatedUnion("type", [
       type: z.enum(["http", "sse"]),
       url: z.string().min(1),
       headers: stringMapSchema.default({}),
-      oauth: stringMapSchema.optional(),
+      oauth: oauthSchema.optional(),
     })
     .strict(),
 ]);
@@ -140,73 +165,91 @@ function describeIssues(error: z.ZodError): string {
     .join("; ");
 }
 
+// ZCode skips the invalid entries of a server map and keeps the rest.
 function parseServerMap(
-  servers: Record<string, unknown>,
-  onInvalid: (name: string, why: string) => void,
-) {
+  filePath: string,
+  key: string,
+  servers: unknown,
+  warnings: string[],
+): Map<string, ConfigServer> {
   const parsed = new Map<string, ConfigServer>();
+  if (servers === undefined) {
+    return parsed;
+  }
+  if (!isRecord(servers)) {
+    warnings.push(`Ignored MCP servers in ${filePath}: ${key} must be an object`);
+    return parsed;
+  }
   for (const [name, raw] of Object.entries(servers)) {
     const result = configServerSchema.safeParse(isRecord(raw) ? normalizeLegacyEntry(raw) : raw);
     if (result.success) {
       parsed.set(name, result.data);
     } else {
-      onInvalid(name, describeIssues(result.error));
+      warnings.push(`Ignored MCP server "${name}" in ${filePath}: ${describeIssues(result.error)}`);
     }
   }
   return parsed;
 }
 
-function readJson(fs: McpConfigFileSystem, filePath: string, warnings: string[]): unknown {
-  const text = fs.readText(filePath);
+// Only the fields read here. ZCode ignores a whole file that fails its top-level schema, and reads
+// `features` from the user config alone.
+const workspaceConfigSchema = z.object({
+  mcp: z.object({ servers: z.unknown().optional() }).optional(),
+});
+const userConfigSchema = workspaceConfigSchema.extend({
+  features: z.object({ mcp: z.boolean().optional() }).optional(),
+});
+const fallbackConfigSchema = z.object({ mcpServers: z.unknown().optional() });
+
+function readConfig<T extends z.ZodType>(
+  fs: McpConfigFileSystem,
+  filePath: string,
+  schema: T,
+  warnings: string[],
+): z.output<T> | undefined {
+  let text: string | undefined;
+  try {
+    text = fs.readText(filePath);
+  } catch (error) {
+    // ZCode skips a file it cannot read, such as a directory or one it has no permission for.
+    warnings.push(`Ignored ${filePath}: ${error instanceof Error ? error.message : String(error)}`);
+    return undefined;
+  }
   if (text === undefined) {
     return undefined;
   }
+  let json: unknown;
   try {
-    return JSON.parse(text);
+    json = JSON.parse(text);
   } catch {
     warnings.push(`Ignored ${filePath}: invalid JSON`);
     return undefined;
   }
+  const result = schema.safeParse(json);
+  if (!result.success) {
+    warnings.push(`Ignored ${filePath}: ${describeIssues(result.error)}`);
+    return undefined;
+  }
+  return result.data;
 }
 
 function readConfigServers(
   fs: McpConfigFileSystem,
   filePath: string,
+  schema: typeof workspaceConfigSchema | typeof userConfigSchema,
   warnings: string[],
 ): Map<string, ConfigServer> {
-  const config = readJson(fs, filePath, warnings);
-  const servers = isRecord(config) && isRecord(config.mcp) ? config.mcp.servers : undefined;
-  if (servers === undefined) {
-    return new Map();
-  }
-  if (!isRecord(servers)) {
-    warnings.push(`Ignored MCP servers in ${filePath}: mcp.servers must be an object`);
-    return new Map();
-  }
-  return parseServerMap(servers, (name, why) =>
-    warnings.push(`Ignored MCP server "${name}" in ${filePath}: ${why}`),
-  );
+  const config = readConfig(fs, filePath, schema, warnings);
+  return parseServerMap(filePath, "mcp.servers", config?.mcp?.servers, warnings);
 }
 
-// ZCode discards a legacy fallback file whole when any of its servers is invalid.
 function readFallbackServers(
   fs: McpConfigFileSystem,
   filePath: string,
   warnings: string[],
 ): Map<string, ConfigServer> {
-  const config = readJson(fs, filePath, warnings);
-  const servers = isRecord(config) ? (config.mcpServers ?? {}) : {};
-  if (!isRecord(servers)) {
-    warnings.push(`Ignored ${filePath}: mcpServers must be an object`);
-    return new Map();
-  }
-  const invalid: string[] = [];
-  const parsed = parseServerMap(servers, (name) => invalid.push(name));
-  if (invalid.length > 0) {
-    warnings.push(`Ignored ${filePath}: invalid MCP server "${invalid[0]}"`);
-    return new Map();
-  }
-  return parsed;
+  const config = readConfig(fs, filePath, fallbackConfigSchema, warnings);
+  return parseServerMap(filePath, "mcpServers", config?.mcpServers ?? {}, warnings);
 }
 
 /** Directories from the git worktree root down to `cwd`, or just `cwd` outside a worktree. */
@@ -260,12 +303,12 @@ interface ConfigSource {
 
 /**
  * Rebuilds the MCP server list ZCode loads on its own: workspace configs from the git root down,
- * then the user config, each falling back to its `.agents/mcp.json` when it declares no servers.
- * A later file wins a name clash, so the user config overrides workspace configs.
+ * then the user config under `homeDir`, each falling back to its `.agents/mcp.json` when it
+ * declares no servers. A later file wins a name clash, so the user config overrides workspace
+ * configs.
  */
 export function loadZCodeMcpConfig(input: {
   cwd: string;
-  userConfigPath: string;
   homeDir: string;
   fs: McpConfigFileSystem;
 }): ZCodeMcpConfig {
@@ -273,6 +316,7 @@ export function loadZCodeMcpConfig(input: {
   const cwd = path.resolve(input.cwd);
   const warnings: string[] = [];
   const cwdConfigPath = path.join(cwd, ".zcode", "config.json");
+  const userConfigPath = path.join(input.homeDir, ".zcode", "cli", "config.json");
   const sources: ConfigSource[] = projectConfigDirectories(fs, cwd).flatMap((dir) =>
     [path.join(dir, "zcode.json"), path.join(dir, ".zcode", "config.json")].map((filePath) => ({
       filePath,
@@ -282,15 +326,16 @@ export function loadZCodeMcpConfig(input: {
     })),
   );
   sources.push({
-    filePath: input.userConfigPath,
+    filePath: userConfigPath,
     scope: "user",
-    baseDir: path.dirname(input.userConfigPath),
+    baseDir: path.dirname(userConfigPath),
     fallback: path.join(input.homeDir, ".agents", "mcp.json"),
   });
 
   const servers = new Map<string, ZCodeMcpServer | null>();
   for (const source of sources) {
-    let declared = readConfigServers(fs, source.filePath, warnings);
+    const schema = source.scope === "user" ? userConfigSchema : workspaceConfigSchema;
+    let declared = readConfigServers(fs, source.filePath, schema, warnings);
     if (declared.size === 0 && source.fallback) {
       declared = readFallbackServers(fs, source.fallback, warnings);
     }
@@ -302,10 +347,9 @@ export function loadZCodeMcpConfig(input: {
     }
   }
 
-  const userConfig = readJson(fs, input.userConfigPath, []);
-  const features = isRecord(userConfig) ? userConfig.features : undefined;
+  const userConfig = readConfig(fs, userConfigPath, userConfigSchema, []);
   return {
-    enabled: !(isRecord(features) && features.mcp === false),
+    enabled: userConfig?.features?.mcp !== false,
     servers: [...servers.values()].filter((server) => server !== null),
     warnings,
   };
@@ -340,11 +384,9 @@ export function loadLocalZCodeMcpConfig(
   cwd: string,
   env: Readonly<Record<string, string | undefined>>,
 ): ZCodeMcpConfig {
-  const baseDir = env.ZCODE_DATA_BASE_DIR?.trim() || homedir();
   return loadZCodeMcpConfig({
     cwd,
-    userConfigPath: path.join(baseDir, ".zcode", "cli", "config.json"),
-    homeDir: homedir(),
+    homeDir: zcodeHomeDir(env),
     fs: {
       readText(filePath) {
         try {
