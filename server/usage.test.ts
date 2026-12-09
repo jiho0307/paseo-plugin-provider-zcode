@@ -1,3 +1,4 @@
+import { homedir } from "node:os";
 import { join, resolve } from "node:path";
 import type { ProviderLaunch } from "@getpaseo/plugin/server/provider";
 import { hashAccountKey, unavailable } from "@getpaseo/plugin/server/usage";
@@ -232,6 +233,65 @@ describe("the Z.ai usage source", () => {
     ]);
   });
 
+  it("finds and reports the account of the credentials file that the launch assigns", async () => {
+    const assigned = join(directory, "server", "credentials.json");
+    const quota = quotaServer(200, { code: 200, success: true, data: { limits: [] } });
+    const usage = createZaiUsageSource({
+      createCredentialStoreDependencies: () =>
+        storeIn({
+          [assigned]: JSON.stringify({ "oauth:zai:access_token": "Bearer zai-jwt" }),
+        }),
+      readPersonalProviderConfigFile: () => null,
+      fetchJson: tokenExchange(),
+      fetch: quota.fetch,
+    });
+
+    const account = sole(
+      await usage.discover({
+        kind: "global",
+        launch: { ...launch, env: { ...launch.env, ZCODE_CREDENTIALS_FILE: assigned } },
+      }),
+    );
+    await usage.fetch(account.input);
+
+    expect(account).toEqual({
+      key: hashAccountKey(assigned),
+      harness: "ZCode",
+      input: { baseDir: dataDirectory, personalConfigFile, source: "account", entry },
+    });
+    expect(quota.authorizations).toEqual(["project-token"]);
+  });
+
+  it("finds the logins of a data directory below the home directory for ~/", async () => {
+    const homeData = join(homedir(), "zc");
+    const homeCredentials = join(homeData, ".zcode", "v2", "credentials.json");
+    const usage = createZaiUsageSource({
+      createCredentialStoreDependencies: () =>
+        storeIn({
+          [homeCredentials]: JSON.stringify({ "oauth:zai:access_token": "Bearer zai-jwt" }),
+        }),
+      readPersonalProviderConfigFile: () => null,
+    });
+
+    expect(
+      await usage.discover({
+        kind: "global",
+        launch: { ...launch, env: { ZCODE_DATA_BASE_DIR: "~/zc" } },
+      }),
+    ).toEqual([
+      {
+        key: hashAccountKey(homeCredentials),
+        harness: "ZCode",
+        input: {
+          baseDir: homeData,
+          personalConfigFile: join(homeData, ".zcode", "v2", "provider_config.json"),
+          source: "account",
+          entry,
+        },
+      },
+    ]);
+  });
+
   it("asks for the token of a report in the name of the Desktop app that owns the installation", async () => {
     const tokenBodies: string[] = [];
     const exchange = tokenExchange();
@@ -272,6 +332,62 @@ describe("the Z.ai usage source", () => {
       JSON.stringify({ clientType: "zcode", clientVersion: "4.2.0" }),
       JSON.stringify({ clientType: "zcode", clientVersion: "4.3.0" }),
     ]);
+  });
+
+  it("asks for a project token once across reports, while the token lasts", async () => {
+    const requested: string[] = [];
+    const exchange = tokenExchange();
+    const quota = quotaServer(200, { code: 200, success: true, data: { limits: [] } });
+    const usage = createZaiUsageSource({
+      createCredentialStoreDependencies: () =>
+        storeIn({
+          [credentialsPath]: JSON.stringify({ "oauth:zai:access_token": "Bearer zai-jwt" }),
+        }),
+      readPersonalProviderConfigFile: () => null,
+      desktopVersion: () => "4.2.0",
+      fetchJson: async (url, init) => {
+        requested.push(new URL(url).pathname);
+        return exchange(url, init);
+      },
+      fetch: quota.fetch,
+    });
+    const account = sole(await usage.discover({ kind: "global", launch }));
+
+    await usage.fetch(account.input);
+    await usage.fetch(account.input);
+
+    expect(requested).toEqual([
+      "/api/biz/customer/getCustomerInfo",
+      "/api/biz/v1/organization/org-1/projects/project-1/api_keys",
+      "/api/biz/v1/organization/org-1/projects/project-1/api_keys/key-1/access_tokens",
+    ]);
+    expect(quota.authorizations).toEqual(["project-token", "project-token"]);
+  });
+
+  it("asks for a project token again once another account signed in between reports", async () => {
+    const files = {
+      [credentialsPath]: JSON.stringify({ "oauth:zai:access_token": "Bearer zai-jwt" }),
+    };
+    const exchanges: string[] = [];
+    const exchange = tokenExchange();
+    const usage = createZaiUsageSource({
+      createCredentialStoreDependencies: () => storeIn(files),
+      readPersonalProviderConfigFile: () => null,
+      fetchJson: async (url, init) => {
+        if (url.endsWith("/access_tokens")) {
+          exchanges.push(new Headers(init.headers).get("Authorization") ?? "");
+        }
+        return exchange(url, init);
+      },
+      fetch: quotaServer(200, { code: 200, success: true, data: { limits: [] } }).fetch,
+    });
+    const account = sole(await usage.discover({ kind: "global", launch }));
+
+    await usage.fetch(account.input);
+    files[credentialsPath] = JSON.stringify({ "oauth:zai:access_token": "Bearer other-jwt" });
+    await usage.fetch(account.input);
+
+    expect(exchanges).toEqual(["Bearer zai-jwt", "Bearer other-jwt"]);
   });
 
   it("reads a report through the environment that discovery found the account with", async () => {
