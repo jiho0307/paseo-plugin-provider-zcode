@@ -157,18 +157,22 @@ async function openSubsession(
   context: SubsessionContext,
   options: { closeTerminal: boolean },
 ): Promise<void> {
+  // Capture the transport that owns this subsession before any await, so a process restart cannot
+  // redirect an unsubscribe onto the replacement process.
+  const currentTransport = context.transport;
   const childId = descriptor.childSessionId;
   const topic = `conversation/${childId}`;
   context.openingSubsessions.add(childId);
   const pendingFrames: SessionFrame[] = [];
   context.openingFrames.set(topic, pendingFrames);
+  let ownsOpening = true;
   let subscriptionId: string | undefined;
   let registered: ActiveSession | undefined;
   let keepSubscription = false;
 
   try {
     const subscribed = await subscribeToSnapshot(
-      context.transport,
+      currentTransport,
       topic,
       context.connectionId,
       historySnapshotFrameSchema,
@@ -178,7 +182,7 @@ async function openSubsession(
       return;
     }
 
-    const olderHistory = await readOlderHistory(context.transport, childId, subscribed.snapshot, {
+    const olderHistory = await readOlderHistory(currentTransport, childId, subscribed.snapshot, {
       isSubsession: true,
     });
     if (context.isClosed() || context.sessions.get(parent.paseoSessionId) !== parent) {
@@ -248,8 +252,13 @@ async function openSubsession(
       }
     }
 
-    context.openingFrames.delete(topic);
-    context.openingSubsessions.delete(childId);
+    if (context.openingFrames.get(topic) === pendingFrames) {
+      context.openingFrames.delete(topic);
+    }
+    if (ownsOpening) {
+      context.openingSubsessions.delete(childId);
+      ownsOpening = false;
+    }
 
     const grandchildren = mergeSubagentDescriptors([
       olderHistory.subagents,
@@ -300,7 +309,9 @@ async function openSubsession(
     if (registered && context.sessions.get(childId) === registered) {
       // The subscription is released below; a session kept registered could never receive a frame.
       context.sessions.delete(childId);
-      context.sessionsByTopic.delete(topic);
+      if (context.sessionsByTopic.get(topic) === registered) {
+        context.sessionsByTopic.delete(topic);
+      }
       parent.childSessionIds.delete(childId);
     }
     if (!context.isClosed() && context.sessions.get(parent.paseoSessionId) === parent) {
@@ -317,10 +328,15 @@ async function openSubsession(
       });
     }
   } finally {
-    context.openingFrames.delete(topic);
-    context.openingSubsessions.delete(childId);
+    if (context.openingFrames.get(topic) === pendingFrames) {
+      context.openingFrames.delete(topic);
+    }
+    if (ownsOpening) {
+      context.openingSubsessions.delete(childId);
+      ownsOpening = false;
+    }
     if (!keepSubscription && subscriptionId) {
-      await unsubscribeV4(context.transport, topic, context.connectionId, subscriptionId);
+      await unsubscribeV4(currentTransport, topic, context.connectionId, subscriptionId);
     }
   }
 }
@@ -364,6 +380,7 @@ export async function closeDescendants(
   parent: ActiveSession,
   context: SubsessionContext,
 ): Promise<void> {
+  const currentTransport = context.transport;
   // Forgotten before anything is awaited, so that a session Paseo opened again meanwhile is not
   // taken for one of them.
   const descendants: ActiveSession[] = [];
@@ -387,6 +404,6 @@ export async function closeDescendants(
     context.emit({ type: "session.closed", sessionId: child.paseoSessionId });
   }
   for (const child of descendants) {
-    await unsubscribeV4(context.transport, child.topic, context.connectionId, child.subscriptionId);
+    await unsubscribeV4(currentTransport, child.topic, context.connectionId, child.subscriptionId);
   }
 }
