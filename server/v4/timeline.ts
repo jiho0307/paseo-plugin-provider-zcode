@@ -7,7 +7,7 @@ import type {
   V4TimelineMarker,
   V4UserInputRow,
 } from "./rows";
-import { mapSubagentRow, mapToolCallRow } from "./tool-calls";
+import { mapToolCallRow } from "./tool-calls";
 
 export function mapCompactMarker(
   marker: V4CompactMarker,
@@ -256,10 +256,6 @@ export function rowToTimelineItem(
         workId: row.originMeta.workId,
       },
     };
-  }
-
-  if (row.kind === "subagent" && "subagentType" in row) {
-    return mapSubagentRow(row, id);
   }
 
   if (row.kind === "artifact" && "displayName" in row) {

@@ -168,13 +168,11 @@ function mapToolDetail(row: V4ToolCallRow, pairedSubagent?: V4SubagentRow): Prov
   if (tool === "bash" || tool === "shell") {
     const command = extractStringField(inputRecord, "command") ?? row.inputText ?? "";
     const cwd = extractStringField(inputRecord, "cwd");
-    const exitCode = extractNumberField(outputRecord, "exitCode");
     return {
       type: "shell",
       command,
       ...(cwd !== undefined ? { cwd } : {}),
       ...(outputText !== undefined ? { output: outputText } : {}),
-      ...(exitCode !== undefined ? { exitCode } : {}),
     };
   }
 
@@ -358,14 +356,7 @@ function mapToolMetadata(
   return metadata;
 }
 
-export function mapSubagentRow(
-  row: V4SubagentRow,
-  id: string,
-  pairedToolCall?: V4ToolCallRow,
-): ProviderTimelineItem {
-  const description = pairedToolCall
-    ? extractSubagentDescription(toJsonRecord(pairedToolCall.input))
-    : undefined;
+export function mapSubagentRow(row: V4SubagentRow, id: string): ProviderTimelineItem {
   const metadata: Record<string, JsonValue> = {
     zcodeStatus: row.status,
     ...(row.backgrounded ? { backgrounded: true } : {}),
@@ -376,11 +367,10 @@ export function mapSubagentRow(
     id,
     type: "tool_call" as const,
     callId: row.parentToolCallId ?? row.entityId ?? `subagent-${row.rowId}`,
-    name: pairedToolCall?.toolName ?? row.subagentType,
+    name: row.subagentType,
     detail: {
       type: "sub_agent" as const,
       subAgentType: row.subagentType,
-      ...(description ? { description } : {}),
       ...(row.childSessionId ? { childSessionId: row.childSessionId } : {}),
       log: row.summaryText,
     },

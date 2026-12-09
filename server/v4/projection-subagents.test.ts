@@ -1,8 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { createV4SessionProjection } from "./projection";
 import { completeFrame } from "./projection-fixtures";
-import { conversationRowSchema } from "./rows";
-import { rowToTimelineItem } from "./timeline";
 
 describe("V4 projection subagent state", () => {
   it("tracks subagent descriptors from snapshots, deltas, and rows while preserving sticky metadata", () => {
@@ -569,27 +567,45 @@ describe("V4 projection subagent state", () => {
         .map((event) => (event.type === "timeline.item" ? event.item.id : event.type)),
     ).toEqual(["session.turn", "session.turn", "zcode-row-3"]);
 
-    const standaloneFailed = conversationRowSchema.parse({
+    const standaloneFailed = {
       rowId: 9,
       kind: "subagent",
       entityId: "sub-ent-9",
       subagentType: "Plan",
       status: "failed",
       summaryText: "Timed out",
-    });
-    expect(rowToTimelineItem(standaloneFailed)).toEqual({
-      id: "zcode-row-9",
-      type: "tool_call",
-      callId: "sub-ent-9",
-      name: "Plan",
-      status: "failed",
-      error: "Timed out",
-      detail: {
-        type: "sub_agent",
-        subAgentType: "Plan",
-        log: "Timed out",
+    };
+    const standalone = createV4SessionProjection("paseo-sess-12").applyWireFrame(
+      completeFrame("sub-1", 0, 1, {
+        kind: "snapshot",
+        snapshot: {
+          protocolVersion: 1,
+          sessionId: "z-sess-1",
+          logEpoch: "epoch-1",
+          seq: 1,
+          revision: 1,
+          control: { phase: "running" },
+          rows: { window: [standaloneFailed] },
+        },
+      }),
+    );
+    expect(
+      standalone.flatMap((event) => (event.type === "timeline.item" ? [event.item] : [])),
+    ).toEqual([
+      {
+        id: "zcode-row-9",
+        type: "tool_call",
+        callId: "sub-ent-9",
+        name: "Plan",
+        status: "failed",
+        error: "Timed out",
+        detail: {
+          type: "sub_agent",
+          subAgentType: "Plan",
+          log: "Timed out",
+        },
+        metadata: { zcodeStatus: "failed" },
       },
-      metadata: { zcodeStatus: "failed" },
-    });
+    ]);
   });
 });
