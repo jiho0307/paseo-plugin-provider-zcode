@@ -31,6 +31,7 @@ import { listSessions } from "./stored-sessions";
 import {
   closeDescendants,
   isSubsessionEvent,
+  settleEndedSubsessions,
   syncLiveSubsessions,
   type SubsessionContext,
 } from "./subsessions";
@@ -297,6 +298,7 @@ export async function createConnection(
       }
     }
     syncLiveSubsessions(session, subsessionContext);
+    settleEndedSubsessions(session, subsessionContext);
   }
 
   function sessionDepth(session: ActiveSession): number {

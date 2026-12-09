@@ -386,7 +386,7 @@ describe("session.subsession support", () => {
     await connection.close();
   });
 
-  it("emits terminal turn status when a live child finishes before its snapshot arrives", async () => {
+  it("emits terminal turn status, then ends the session, when a live child finishes before its snapshot arrives", async () => {
     const fake = createSubsessionFakeTransport({
       "conversation/zcode-parent": {
         subscriptionId: "sub-parent",
@@ -504,6 +504,7 @@ describe("session.subsession support", () => {
         state: "failed",
         error: { message: "Permission denied" },
       },
+      { type: "session.closed", sessionId: "z-child-fast" },
     ]);
 
     await connection.close();

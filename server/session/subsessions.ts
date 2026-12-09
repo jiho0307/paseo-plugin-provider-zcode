@@ -305,6 +305,9 @@ async function openSubsession(
     }
 
     keepSubscription = true;
+    if (!options.closeTerminal) {
+      settleEndedSubsessions(childSession, context);
+    }
   } catch (error) {
     if (registered && context.sessions.get(childId) === registered) {
       // The subscription is released below; a session kept registered could never receive a frame.
@@ -373,6 +376,42 @@ export function syncLiveSubsessions(parent: ActiveSession, context: SubsessionCo
       continue;
     }
     void openSubsession(parent, descriptor, context, { closeTerminal: false });
+  }
+}
+
+/**
+ * Ends the sessions of live subagents that ZCode reports ended and that have nothing left to run,
+ * as the history replay does, because ZCode keeps the publisher of a subagent while it is
+ * subscribed. A subagent that runs again is opened again.
+ */
+export function settleEndedSubsessions(session: ActiveSession, context: SubsessionContext): void {
+  const parent = session.parentSessionId && context.sessions.get(session.parentSessionId);
+  for (const owner of parent ? [session, parent] : [session]) {
+    for (const { childSessionId, status } of owner.projection.getSubagents()) {
+      const child = context.sessions.get(childSessionId);
+      if (
+        status === "running" ||
+        !child ||
+        !owner.childSessionIds.has(childSessionId) ||
+        context.openingSubsessions.has(childSessionId)
+      ) {
+        continue;
+      }
+      const { phase, hasPendingWork } = child.projection.getState();
+      if (hasPendingWork || phase === "running" || phase === "prewarming") {
+        continue;
+      }
+      const currentTransport = context.transport;
+      context.sessions.delete(childSessionId);
+      context.sessionsByTopic.delete(child.topic);
+      owner.childSessionIds.delete(childSessionId);
+      owner.settledSubagentIds.add(childSessionId);
+      const descendantsClosed = closeDescendants(child, context);
+      context.emit({ type: "session.closed", sessionId: childSessionId });
+      void descendantsClosed.then(() =>
+        unsubscribeV4(currentTransport, child.topic, context.connectionId, child.subscriptionId),
+      );
+    }
   }
 }
 

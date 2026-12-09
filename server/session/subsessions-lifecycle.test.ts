@@ -513,4 +513,168 @@ describe("session.subsession support", () => {
 
     await connection.close();
   });
+
+  it("ends the session of a live subagent once ZCode reports it ended, so ZCode can drop its publisher", async () => {
+    const { fake, connection, events } = await openParentWithRunningChild();
+
+    fake.emitNotification(childCompleted());
+    await flushAsync();
+    expect(events).toEqual([
+      { type: "session.turn", sessionId: "z-child", turnId: "child-turn-1", state: "completed" },
+    ]);
+    expect(unsubscribes(fake.calls)).toEqual([]);
+
+    events.length = 0;
+    fake.emitNotification(parentReportsChildEnded());
+    await flushAsync();
+    expect(events).toEqual([{ type: "session.closed", sessionId: "z-child" }]);
+    expect(unsubscribes(fake.calls)).toEqual([
+      {
+        topic: "conversation/z-child",
+        connectionId: expect.any(String),
+        subscriptionId: "sub-child",
+      },
+    ]);
+
+    await connection.close();
+  });
+
+  it("ends the session of a live subagent whose last frame arrives after its parent reported it ended", async () => {
+    const { fake, connection, events } = await openParentWithRunningChild();
+
+    fake.emitNotification(parentReportsChildEnded());
+    await flushAsync();
+    expect(events).toEqual([]);
+
+    fake.emitNotification(childCompleted());
+    await flushAsync();
+    expect(events).toEqual([
+      { type: "session.turn", sessionId: "z-child", turnId: "child-turn-1", state: "completed" },
+      { type: "session.closed", sessionId: "z-child" },
+    ]);
+    expect(unsubscribes(fake.calls)).toEqual([
+      {
+        topic: "conversation/z-child",
+        connectionId: expect.any(String),
+        subscriptionId: "sub-child",
+      },
+    ]);
+
+    await connection.close();
+  });
 });
+
+const runningChild = {
+  childSessionId: "z-child",
+  toolCallId: "tc-child",
+  subagentType: "Explore",
+  title: "Look around",
+};
+
+async function openParentWithRunningChild() {
+  const fake = createSubsessionFakeTransport({
+    "conversation/zcode-parent": {
+      subscriptionId: "sub-parent",
+      initialSnapshot: {
+        protocolVersion: 1,
+        sessionId: "zcode-parent",
+        logEpoch: "epoch-1",
+        seq: 1,
+        revision: 1,
+        control: { phase: "draft" },
+        rows: { firstRowId: null, window: [] },
+      },
+    },
+    "conversation/z-child": {
+      subscriptionId: "sub-child",
+      initialSnapshot: {
+        protocolVersion: 1,
+        sessionId: "z-child",
+        logEpoch: "epoch-1",
+        seq: 1,
+        revision: 1,
+        control: { phase: "running" },
+        rows: {
+          firstRowId: 1,
+          window: [
+            { rowId: 1, kind: "turnHeader", state: "running", sourceCommandId: "child-turn-1" },
+          ],
+        },
+      },
+    },
+  });
+  const provider = createZCodeProvider({
+    createTransport: () => fake.transport,
+    prepareTransport: async () => {},
+    pinBuiltinConfig: keepBuiltinConfigInPlace,
+    resolveCatalog: () => ({ models: [], modes: DEFAULT_ZCODE_MODES }),
+  });
+  const connection = await provider.connect({
+    versions: [1],
+    capabilities: ["prompt.message", "session.subsession"],
+    launch: desktopLaunch(),
+  });
+  const events: ProviderEvent[] = [];
+  connection.onEvent((event) => events.push(event));
+  await connection.send({
+    type: "session.open",
+    requestId: "open-1",
+    sessionId: "paseo-parent",
+    config: DEFAULT_SESSION_CONFIG,
+    history: "skip",
+  });
+  await flushAsync();
+  fake.emitNotification(
+    completeFrame("conversation/zcode-parent", "sub-parent", "online", 1, 2, {
+      kind: "deltas",
+      deltas: [
+        {
+          op: "state.updated",
+          patch: {
+            subagents: {
+              revision: 1,
+              childSessionIds: ["z-child"],
+              running: [{ ...runningChild, status: "running" }],
+              ended: [],
+            },
+          },
+        },
+      ],
+    }),
+  );
+  await flushAsync();
+  events.length = 0;
+  return { fake, connection, events };
+}
+
+function childCompleted() {
+  return completeFrame("conversation/z-child", "sub-child", "online", 1, 2, {
+    kind: "deltas",
+    deltas: [{ op: "state.updated", patch: { control: { phase: "completedSuccess" } } }],
+  });
+}
+
+function parentReportsChildEnded() {
+  return completeFrame("conversation/zcode-parent", "sub-parent", "online", 2, 3, {
+    kind: "deltas",
+    deltas: [
+      {
+        op: "state.updated",
+        patch: {
+          subagents: {
+            revision: 2,
+            childSessionIds: ["z-child"],
+            running: [],
+            ended: [{ ...runningChild, status: "completed" }],
+          },
+        },
+      },
+    ],
+  });
+}
+
+function unsubscribes(calls: ReadonlyArray<{ method: string; params: unknown }>): unknown[] {
+  return calls
+    .filter((call) => call.method === "v4/conversation/unsubscribe")
+    .map((call) => call.params);
+}
