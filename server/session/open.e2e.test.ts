@@ -12,6 +12,8 @@ import { describe, expect, it } from "vitest";
 import { z } from "zod";
 import { attachHostReverseRpcResponders } from "../auth/runtime-headers";
 import { DEFAULT_ZCODE_MODES } from "../catalog";
+import { loadLocalZCodeMcpConfig, type ZCodeMcpConfig } from "../mcp-servers";
+import type { ZCodeTransport } from "../transport/stdio";
 import { localDesktopLaunch } from "../provider-fixtures";
 import { createZCodeProvider } from "../provider";
 
@@ -23,6 +25,46 @@ const WAIT_TIMEOUT_MS = 60_000;
 // ZCode starts the background result turn with this notice once the command ends.
 const BACKGROUND_RESULT = "<task-notification>";
 const START_BACKGROUND = "Start the background command";
+
+/** A stdio MCP server with one tool, whatever protocol version ZCode asks for. */
+const MCP_SERVER = `
+import { createInterface } from "node:readline";
+createInterface({ input: process.stdin }).on("line", (line) => {
+  let message;
+  try {
+    message = JSON.parse(line);
+  } catch {
+    return;
+  }
+  const reply = (result) =>
+    process.stdout.write(JSON.stringify({ jsonrpc: "2.0", id: message.id, result }) + "\\n");
+  if (message.method === "initialize") {
+    reply({
+      protocolVersion: message.params.protocolVersion,
+      capabilities: { tools: {} },
+      serverInfo: { name: "scratch-tools", version: "1.0.0" },
+    });
+  } else if (message.method === "tools/list") {
+    reply({
+      tools: [
+        {
+          name: "scratch_echo",
+          description: "Echo a value",
+          inputSchema: {
+            type: "object",
+            properties: { value: { type: "string" } },
+            required: ["value"],
+          },
+        },
+      ],
+    });
+  } else if (message.method === "tools/call") {
+    reply({
+      content: [{ type: "text", text: String(message.params.arguments?.value ?? "") }],
+    });
+  }
+});
+`;
 
 const messagesRequestSchema = z.object({
   // Absent on ZCode's title requests, which are not turns of the session.
@@ -93,6 +135,7 @@ function lastUserText(messages: Array<{ role: string; content: unknown }>): stri
 async function startModelServer() {
   const requests: ModelRequest[] = [];
   const waiters: Array<{ matches: (request: ModelRequest) => boolean; resolve: () => void }> = [];
+  let heldReplies: Array<() => void> | undefined;
   let replies = 0;
   const server = createServer((request, response) => {
     const chunks: Buffer[] = [];
@@ -117,8 +160,16 @@ async function startModelServer() {
               },
             }
           : { text: "Done." };
-      response.writeHead(200, { "content-type": "text/event-stream" });
-      response.end(reply(`msg-${replies}`, content));
+      const stream = reply(`msg-${replies}`, content);
+      function respond(): void {
+        response.writeHead(200, { "content-type": "text/event-stream" });
+        response.end(stream);
+      }
+      if (heldReplies) {
+        heldReplies.push(respond);
+      } else {
+        respond();
+      }
       for (const waiter of waiters.splice(0)) {
         if (waiter.matches(recorded)) {
           waiter.resolve();
@@ -155,12 +206,21 @@ async function startModelServer() {
         });
       });
     },
+    /** Holds every reply from now on, until the returned function sends them. */
+    holdReplies(): () => void {
+      const held: Array<() => void> = [];
+      heldReplies = held;
+      return () => {
+        heldReplies = undefined;
+        for (const respond of held) respond();
+      };
+    },
     close: () => new Promise<void>((resolve) => server.close(() => resolve())),
   };
 }
 
 /** ZCode's provider files, naming the local endpoint as an API key provider. */
-function writeZCodeConfig(root: string, baseUrl: string): Record<string, string> {
+function writeZCodeConfig(root: string, baseUrl: string, mcp: boolean): Record<string, string> {
   const dataDir = join(root, "data");
   mkdirSync(join(dataDir, ".zcode", "cli"), { recursive: true });
   const builtin = join(root, "builtin.json");
@@ -235,7 +295,7 @@ function writeZCodeConfig(root: string, baseUrl: string): Record<string, string>
   writeFileSync(
     join(dataDir, ".zcode", "cli", "config.json"),
     JSON.stringify({
-      features: { memory: false, mcp: false, subagent: false, skill: false },
+      features: { memory: false, mcp, subagent: false, skill: false },
       plugins: { enabled: false },
       skills: { enabled: false },
     }),
@@ -257,6 +317,7 @@ function writeZCodeConfig(root: string, baseUrl: string): Record<string, string>
 
 interface Harness {
   connection: ProviderConnection;
+  transport: ZCodeTransport;
   events: ProviderEvent[];
   waitEvent(
     description: string,
@@ -264,10 +325,19 @@ interface Harness {
   ): Promise<ProviderEvent>;
 }
 
-async function connect(env: Record<string, string>): Promise<Harness> {
+async function connect(
+  env: Record<string, string>,
+  loadMcpConfig: (cwd: string) => ZCodeMcpConfig = () => ({
+    enabled: false,
+    servers: [],
+    warnings: [],
+  }),
+): Promise<Harness> {
+  let transport: ZCodeTransport | undefined;
   const provider = createZCodeProvider({
-    async prepareTransport(transport) {
-      attachHostReverseRpcResponders(transport, {
+    async prepareTransport(prepared) {
+      transport = prepared;
+      attachHostReverseRpcResponders(prepared, {
         resolveAccountAuth: async () => null,
         resolveProjectToken: async () => {
           throw new Error("Unexpected project token request for an API key provider");
@@ -290,11 +360,17 @@ async function connect(env: Record<string, string>): Promise<Harness> {
       defaultModel: MODEL,
       defaultMode: "yolo",
     }),
-    loadMcpConfig: () => ({ enabled: false, servers: [], warnings: [] }),
+    loadMcpConfig,
   });
   const connection = await provider.connect({
     versions: [1],
-    capabilities: ["prompt.message", "prompt.command", "session.persistence", "session.metrics"],
+    capabilities: [
+      "prompt.message",
+      "prompt.command",
+      "session.persistence",
+      "session.metrics",
+      "permission",
+    ],
     launch: { ...localDesktopLaunch(), env },
   });
   const events: ProviderEvent[] = [];
@@ -312,8 +388,12 @@ async function connect(env: Record<string, string>): Promise<Harness> {
       }
     }
   });
+  if (!transport) {
+    throw new Error("The transport was not prepared");
+  }
   return {
     connection,
+    transport,
     events,
     waitEvent(description, matches) {
       return new Promise((resolve, reject) => {
@@ -338,6 +418,7 @@ async function open(
   cwd: string,
   requestId: string,
   persistence?: ProviderPersistence,
+  mcpServers: Record<string, { type: "stdio"; command: string; args: string[] }> = {},
 ): Promise<ProviderPersistence> {
   const settled = harness.waitEvent(
     `${requestId} to settle`,
@@ -352,7 +433,7 @@ async function open(
     config: {
       cwd,
       env: {},
-      mcpServers: {},
+      mcpServers,
       settings: {},
       persist: true,
       model: MODEL,
@@ -404,7 +485,7 @@ describe("ZCode session E2E", () => {
       const workDir = join(root, "work");
       mkdirSync(workDir, { recursive: true });
       const model = await startModelServer();
-      const env = writeZCodeConfig(root, model.baseUrl);
+      const env = writeZCodeConfig(root, model.baseUrl, false);
       try {
         const first = await connect(env);
         let persistence: ProviderPersistence;
@@ -442,6 +523,221 @@ describe("ZCode session E2E", () => {
 
         expect(cronTools(model.requests)).toEqual([]);
         expect(new Set(model.requests.map(({ tools }) => tools.join(","))).size).toBe(1);
+      } finally {
+        await model.close();
+        rmSync(root, { recursive: true, force: true });
+      }
+    },
+    TEST_TIMEOUT_MS,
+  );
+
+  it.each([
+    {
+      session: "a session without input",
+      endedTurns: 0,
+      runningTurns: 0,
+      stored: false,
+      report: "The session was ended to attach it, and opens again with your next message",
+    },
+    {
+      session: "a session ZCode stored, once its turn ended",
+      endedTurns: 1,
+      runningTurns: 0,
+      stored: true,
+      report: "The session was ended to attach it, and opens again with your next message",
+    },
+    {
+      session: "a session ZCode stored, while its turn runs",
+      endedTurns: 0,
+      runningTurns: 1,
+      stored: true,
+      report:
+        "ZCode is still working in this session. It attaches the server once that work ends, and the session opens again with your next message",
+    },
+  ])(
+    "asks to trust a workspace MCP server of $session, and attaches it from the next open of the session",
+    async ({ endedTurns, runningTurns, stored, report }) => {
+      const root = mkdtempSync(join(tmpdir(), "zcode-open-mcp-"));
+      const workDir = join(root, "work");
+      mkdirSync(workDir, { recursive: true });
+      const serverScript = join(root, "mcp-server.mjs");
+      writeFileSync(serverScript, MCP_SERVER);
+      const configFile = join(workDir, "zcode.json");
+      writeFileSync(
+        configFile,
+        JSON.stringify({
+          mcp: {
+            servers: {
+              "scratch-tools": { type: "stdio", command: process.execPath, args: [serverScript] },
+            },
+          },
+        }),
+      );
+      const model = await startModelServer();
+      const env = writeZCodeConfig(root, model.baseUrl, true);
+      const loadMcpConfig = (cwd: string) => loadLocalZCodeMcpConfig(cwd, env);
+      const paseoServer: { type: "stdio"; command: string; args: string[] } = {
+        type: "stdio",
+        command: process.execPath,
+        args: [serverScript],
+      };
+      const scratchTools = (request: ModelRequest) =>
+        request.tools.filter((name) => name === "mcp__scratch-tools__scratch_echo");
+      try {
+        const first = await connect(env, loadMcpConfig);
+        try {
+          const notice = first.waitEvent("the notice", (event) => event.type === "session.notice");
+          const request = first.waitEvent(
+            "the trust request",
+            (event) => event.type === "session.permission",
+          );
+          const persistence = await open(first, workDir, "open-1", undefined, {
+            paseo: paseoServer,
+          });
+          expect(await notice).toEqual({
+            type: "session.notice",
+            sessionId: SESSION_ID,
+            notice: {
+              id: "zcode-mcp-config",
+              severity: "warning",
+              title: "Some ZCode MCP servers were not attached",
+              description:
+                'Workspace MCP server "scratch-tools" was not attached because ZCode does not trust it for this folder yet. Trust it in the trust request of this session',
+            },
+          });
+          // The declaration as ZCode shows it, with the command line it would run.
+          const declaration = JSON.stringify(
+            { command: `${process.execPath} ${serverScript}`, cwd: workDir, env: [] },
+            null,
+            2,
+          );
+          expect(await request).toEqual({
+            type: "session.permission",
+            sessionId: SESSION_ID,
+            request: {
+              id: "zcode-workspace-mcp-trust",
+              name: 'workspace MCP server "scratch-tools"',
+              kind: "other",
+              title: 'Trust workspace MCP server "scratch-tools" for this folder?',
+              description: `Declared in ${configFile}. ZCode connects it in this folder only, from your next message.`,
+              detail: {
+                type: "plain_text",
+                label: "Declaration",
+                text: `scratch-tools (declared in ${configFile})\n${declaration}`,
+                icon: "wrench",
+              },
+              actions: [
+                {
+                  id: "trust",
+                  label: "Trust for this folder",
+                  behavior: "allow",
+                  variant: "primary",
+                },
+                { id: "deny", label: "Deny", behavior: "deny", variant: "danger" },
+              ],
+            },
+          });
+
+          function sendTurn(id: string): Promise<ProviderEvent> {
+            const ended = first.waitEvent(
+              `turn ${id} to end`,
+              (event) => event.type === "session.turn" && event.state === "completed",
+            );
+            void prompt(first, id, {
+              type: "message",
+              content: [{ type: "text", text: "List your tools" }],
+            });
+            return ended;
+          }
+
+          await Promise.all(
+            Array.from({ length: endedTurns }, (_, turn) => sendTurn(`m-${turn + 1}`)),
+          );
+          // The model holds its replies until the trust is reported, so a turn that started
+          // before it still runs when the session reads whether it has work.
+          const releaseReplies = model.holdReplies();
+          const turnsStarted = Array.from({ length: runningTurns }, () =>
+            first.waitEvent(
+              "a turn to start",
+              (event) => event.type === "session.turn" && event.state === "started",
+            ),
+          );
+          const runningTurnsEnded = Array.from({ length: runningTurns }, (_, turn) =>
+            sendTurn(`m-${endedTurns + turn + 1}`),
+          );
+          await Promise.all(turnsStarted);
+
+          const before = first.events.length;
+          const trustReported = first.waitEvent(
+            "the trust report",
+            (event) => event.type === "session.notice" && event.notice.id === "zcode-mcp-trust",
+          );
+          const closed = first.waitEvent(
+            "the session to close",
+            (event) => event.type === "session.closed",
+          );
+          await first.connection.send({
+            type: "session.permission",
+            sessionId: SESSION_ID,
+            permissionId: "zcode-workspace-mcp-trust",
+            response: { behavior: "allow", selectedActionId: "trust" },
+          });
+          await trustReported;
+          releaseReplies();
+          // A turn that ran when its session was trusted runs to its end first.
+          await Promise.all(runningTurnsEnded);
+          expect(model.requests.flatMap(scratchTools)).toEqual([]);
+          await closed;
+          expect(
+            first.events
+              .slice(before)
+              .filter((event) =>
+                ["session.permission_resolved", "session.notice", "session.closed"].includes(
+                  event.type,
+                ),
+              ),
+          ).toEqual([
+            {
+              type: "session.permission_resolved",
+              sessionId: SESSION_ID,
+              permissionId: "zcode-workspace-mcp-trust",
+            },
+            {
+              type: "session.notice",
+              sessionId: SESSION_ID,
+              notice: {
+                id: "zcode-mcp-trust",
+                severity: "info",
+                title: 'Workspace MCP server "scratch-tools" is trusted for this folder',
+                description: report,
+              },
+            },
+            { type: "session.closed", sessionId: SESSION_ID },
+          ]);
+
+          // What Paseo does with a session it was told ended: open it again from the same handle.
+          const reopened = first.events.length;
+          const handle = await open(first, workDir, "open-2", persistence, { paseo: paseoServer });
+          expect(
+            first.events
+              .slice(reopened)
+              .filter((event) => ["session.notice", "session.permission"].includes(event.type)),
+          ).toEqual([]);
+          // ZCode closed a session it never stored, so the handle Paseo holds names another one.
+          const zcodeSessionId = (opened: ProviderPersistence) =>
+            z.object({ data: z.object({ zcodeSessionId: z.string() }) }).parse(opened).data
+              .zcodeSessionId;
+          expect(zcodeSessionId(handle) === zcodeSessionId(persistence)).toBe(stored);
+          await prompt(first, "m-2", {
+            type: "message",
+            content: [{ type: "text", text: "List your tools" }],
+          });
+          await model.waitFor("the tool of the trusted server", (request) =>
+            Boolean(scratchTools(request).length),
+          );
+        } finally {
+          await first.connection.close();
+        }
       } finally {
         await model.close();
         rmSync(root, { recursive: true, force: true });

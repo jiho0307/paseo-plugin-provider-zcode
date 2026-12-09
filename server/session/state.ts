@@ -1,5 +1,6 @@
 import type { ProviderToolPolicy } from "@getpaseo/plugin/server/provider";
 import type { V4SessionConfig, V4SessionProjection } from "../v4/projection";
+import type { UntrustedWorkspaceServer } from "../workspace-mcp-trust";
 import type { FrameRecovery } from "./recovery";
 import type { QueuedInputs } from "./queued-inputs";
 
@@ -51,6 +52,10 @@ export interface ActiveSession {
   hasUserInput?: boolean;
   /** True for a session Paseo asked not to persist, which has nothing to be opened again from. */
   notPersisted?: boolean;
+  /** The workspace MCP servers the trust request of the session is about, until it is answered. */
+  untrustedWorkspaceMcp?: UntrustedWorkspaceServer[];
+  /** True from a trust answered while ZCode worked in the session until it is ended for it. */
+  reopenForWorkspaceMcp?: boolean;
 }
 
 export interface SessionFrame {

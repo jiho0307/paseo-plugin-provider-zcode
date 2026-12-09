@@ -32,6 +32,7 @@ record is an event, not a step: most commits need none.
 - [20. Tell an official MCP server of the account on the strength of its destination](0020-tell-an-official-mcp-server-of-the-account-on-the-strength-of-its-destination.md)
 - [21. Clear goals through V3](0021-clear-goals-through-v3.md)
 - [22. List all directories through V3](0022-list-all-directories-through-v3.md)
+- [23. Trust a workspace MCP server from Paseo](0023-trust-a-workspace-mcp-server-from-paseo.md)
 
 ## Writing a record
 

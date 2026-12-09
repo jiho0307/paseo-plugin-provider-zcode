@@ -22,6 +22,7 @@
 ## MCP servers
 
 - [MCP disabled in ZCode also drops Paseo's servers](zcode-mcp-disabled-also-blocks-paseo-servers.md)
+- [Workspace MCP servers wait for trust in ZCode](workspace-mcp-servers-need-trust-in-zcode.md)
 - [MCP config edits during a session do not apply](mcp-config-edits-ignored-in-running-sessions.md)
 - [MCP elicitation prompts have limits](mcp-elicitation-prompts-have-limits.md)
 

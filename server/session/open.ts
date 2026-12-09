@@ -13,6 +13,11 @@ import { historySnapshotFrameSchema, readOlderHistory } from "../v4/history";
 import { createV4SessionProjection } from "../v4/projection";
 import { subscribeToSnapshot, unsubscribeV4 } from "../v4/subscription";
 import {
+  listUntrustedWorkspaceServers,
+  workspaceMcpTrustRequest,
+  type UntrustedWorkspaceServer,
+} from "../workspace-mcp-trust";
+import {
   buildProviderConfigState,
   buildZCodeModelSelection,
   extractZCodeProviderId,
@@ -73,6 +78,11 @@ interface OpenSessionContext {
   onRegistered(session: ActiveSession): void;
   onReady(agentId: string, session: ActiveSession): void;
   emit: (event: ProviderEvent) => void;
+}
+
+function enabledLocalMcpServers(loadMcpConfig: (cwd: string) => ZCodeMcpConfig, cwd: string) {
+  const local = loadMcpConfig(cwd);
+  return local.enabled ? local.servers : undefined;
 }
 
 export async function openSession(
@@ -203,6 +213,34 @@ export async function openSession(
       ? await readOlderHistory(transport, zcodeSessionId, history.snapshot)
       : null;
     const olderItems = olderHistory?.items ?? [];
+    const canAskTrust = capabilities.includes("permission");
+    const trustCheckServers =
+      mcpServers ??
+      (Object.keys(input.config.mcpServers).length === 0
+        ? enabledLocalMcpServers(loadMcpConfig, input.config.cwd)
+        : undefined);
+    let untrusted: UntrustedWorkspaceServer[] = [];
+    if (trustCheckServers?.some(({ scope }) => scope === "workspace")) {
+      // ZCode alone records that trust, which is why the session asks its user for it. A ZCode that
+      // cannot answer must not keep the session from opening.
+      untrusted = await listUntrustedWorkspaceServers(
+        transport,
+        input.config.cwd,
+        trustCheckServers,
+      ).catch((error: unknown) => {
+        console.warn("Failed to read which ZCode workspace MCP servers wait for trust", error);
+        return [];
+      });
+      for (const { name, workspaceTrust } of untrusted) {
+        mcpWarnings.push(
+          `Workspace MCP server "${name}" was not attached because ZCode does not trust it for this folder yet. ${
+            workspaceTrust && canAskTrust
+              ? "Trust it in the trust request of this session"
+              : "Approve it in ZCode, then reopen the session"
+          }`,
+        );
+      }
+    }
 
     const agentId = input.config.env.PASEO_AGENT_ID;
     const queue =
@@ -330,6 +368,14 @@ export async function openSession(
       type: "request.completed",
       requestId: input.requestId,
     });
+    const asked = canAskTrust
+      ? untrusted.filter((server) => server.workspaceTrust !== undefined)
+      : [];
+    if (asked.length > 0) {
+      // Last, so that the session is open and ready by the time its request can be answered.
+      session.untrustedWorkspaceMcp = asked;
+      emit(workspaceMcpTrustRequest(input.sessionId, asked));
+    }
     if (queue && persistedSessionId) {
       // Paseo registers the reloaded agent only after the provider completes session.open.
       void reconcileQueuedInputs(transport, zcodeSessionId, queue).catch((error) => {

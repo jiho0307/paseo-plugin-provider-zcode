@@ -33,8 +33,12 @@ export function createFakeZCodeTransport(initialFrame?: ZCodeNotification) {
   let compactState: "accepted" | "already_running" = "accepted";
   let goalResponse = "Goal cleared.";
   let commandQuery: unknown = { results: [] };
+  let mcpStatuses: Record<string, unknown> = {};
+  let mcpTrustResult: unknown = { accepted: true };
   let beforePromptAck: (() => Promise<void>) | undefined;
   let beforeAttachmentChunk: (() => Promise<void>) | undefined;
+  let beforeMcpList: (() => Promise<void>) | undefined;
+  let beforeMcpTrust: (() => Promise<void>) | undefined;
   const commandAcks = new Map<unknown, unknown[]>();
 
   const transport: ZCodeTransport = {
@@ -90,6 +94,14 @@ export function createFakeZCodeTransport(initialFrame?: ZCodeNotification) {
         result = { ref: "zcode-artifact://attachment/image-1" };
       } else if (method === "v4/commands/query") {
         result = commandQuery;
+      } else if (method === "mcp/list") {
+        await beforeMcpList?.();
+        result = { statuses: mcpStatuses };
+      } else if (method === "workspace/mcp/trust") {
+        await beforeMcpTrust?.();
+        result = mcpTrustResult;
+      } else if (method === "session/lifecycle/stop") {
+        result = { completed: true };
       } else if (method === "v4/conversation/rowsRange") {
         result = {
           rows: [{ kind: "userInput", rowId: 1, text: "Older message" }],
@@ -194,6 +206,12 @@ export function createFakeZCodeTransport(initialFrame?: ZCodeNotification) {
     setBeforeAttachmentChunk(hook: () => Promise<void>) {
       beforeAttachmentChunk = hook;
     },
+    setBeforeMcpList(hook: () => Promise<void>) {
+      beforeMcpList = hook;
+    },
+    setBeforeMcpTrust(hook: () => Promise<void>) {
+      beforeMcpTrust = hook;
+    },
     setPromptAck(ack: object) {
       promptAck = ackOf(ack);
     },
@@ -208,6 +226,12 @@ export function createFakeZCodeTransport(initialFrame?: ZCodeNotification) {
     },
     setCommandQuery(result: unknown) {
       commandQuery = result;
+    },
+    setMcpStatuses(statuses: Record<string, unknown>) {
+      mcpStatuses = statuses;
+    },
+    setMcpTrustResult(result: unknown) {
+      mcpTrustResult = result;
     },
     setStoredSessions(sessions: unknown[]) {
       storedSessions = sessions;
@@ -251,6 +275,21 @@ export const DEFAULT_SESSION_CONFIG: ProviderSessionConfig = {
 // setImmediate runs after every pending promise continuation, however deep the await chain is.
 export async function flushMicrotasks(): Promise<void> {
   await new Promise<void>((resolve) => setImmediate(resolve));
+}
+
+/** The timers a connection arms, which a test runs where a clock would. */
+export function createFakeTimers() {
+  const timers: Array<{ callback: () => void; ms: number; cancelled: boolean }> = [];
+  return {
+    timers,
+    setTimer(callback: () => void, ms: number) {
+      const timer = { callback, ms, cancelled: false };
+      timers.push(timer);
+      return () => {
+        timer.cancelled = true;
+      };
+    },
+  };
 }
 
 export function snapshotFrame(seq: number, phase: string, turnState: string, commandId = "img-1") {

@@ -4,6 +4,8 @@ export interface IdleSessionsOptions {
   idleSessionMs: number;
   /** Whether sessions are ended for their idle time at all. */
   enabled: boolean;
+  /** Keep sessions without stored user input. Defaults to true. */
+  requireUserInput?: boolean;
   setTimer(callback: () => void, ms: number): () => void;
   /** Whether the connection still keeps the session, which it may have let go meanwhile. */
   isLive(session: ActiveSession): boolean;
@@ -18,15 +20,21 @@ export interface IdleSessions {
   cancelAll(): void;
 }
 
-function hasNothingToDo(session: ActiveSession): boolean {
+export function hasNothingToDo(session: ActiveSession): boolean {
   const state = session.projection.getState();
+  const admission = session.promptAdmission;
+  const promptPendingProjection =
+    admission !== undefined &&
+    admission.logEpoch === state.logEpoch &&
+    state.revision <= admission.revision;
   return (
     state.phase !== null &&
     state.phase !== "running" &&
     state.phase !== "prewarming" &&
     !state.hasPendingWork &&
     !state.hasInterruptedQueue &&
-    !session.promptRequestsInFlight
+    !session.promptRequestsInFlight &&
+    !promptPendingProjection
   );
 }
 
@@ -52,7 +60,7 @@ export function createIdleSessions(options: IdleSessionsOptions): IdleSessions {
     }
     // ZCode stores a session from its first input on, and one it has not stored is gone once it
     // reclaims it.
-    if (!session.hasUserInput || !hasNothingToDo(session)) {
+    if ((options.requireUserInput !== false && !session.hasUserInput) || !hasNothingToDo(session)) {
       restart(session);
       return;
     }

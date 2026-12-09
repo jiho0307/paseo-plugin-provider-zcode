@@ -1,8 +1,13 @@
-import type { ProviderEvent } from "@getpaseo/plugin/server/provider";
+import type {
+  ProviderConnection,
+  ProviderEvent,
+  ProviderPermissionResponse,
+} from "@getpaseo/plugin/server/provider";
 import { describe, expect, it } from "vitest";
 import { DEFAULT_ZCODE_MODES } from "./catalog";
 import { createZCodeProvider } from "./provider";
 import {
+  createFakeTimers,
   createFakeZCodeTransport,
   DEFAULT_SESSION_CONFIG,
   desktopLaunch,
@@ -11,8 +16,9 @@ import {
   openConfiguredSession,
   PLAN_MODE_CONTROL,
   settingsFrame,
+  snapshotFrame,
 } from "./provider-fixtures";
-import { ProviderConnectionClosedError } from "./session/connection";
+import { ProviderConnectionClosedError, WORKSPACE_MCP_REOPEN_MS } from "./session/connection";
 
 describe("createZCodeProvider", () => {
   it.each([false, true])(
@@ -781,6 +787,703 @@ describe("createZCodeProvider", () => {
           description: "Ignored /x/zcode.json: invalid JSON",
         },
       },
+    ]);
+    await connection.close();
+  });
+
+  const SCRATCH_REVIEW = {
+    declarationDigest: "a".repeat(64),
+    sourcePaths: ["/tmp/workspace/zcode.json"],
+    display: '{\n  "command": "scratch",\n  "cwd": "/tmp/workspace",\n  "env": []\n}',
+  };
+  const TRUST_REQUEST = {
+    type: "session.permission",
+    sessionId: "paseo-1",
+    request: {
+      id: "zcode-workspace-mcp-trust",
+      name: 'workspace MCP server "scratch-tools"',
+      kind: "other",
+      title: 'Trust workspace MCP server "scratch-tools" for this folder?',
+      description:
+        "Declared in /tmp/workspace/zcode.json. ZCode connects it in this folder only, from your next message.",
+      detail: {
+        type: "plain_text",
+        label: "Declaration",
+        text: 'scratch-tools (declared in /tmp/workspace/zcode.json)\n{\n  "command": "scratch",\n  "cwd": "/tmp/workspace",\n  "env": []\n}',
+        icon: "wrench",
+      },
+      actions: [
+        { id: "trust", label: "Trust for this folder", behavior: "allow", variant: "primary" },
+        { id: "deny", label: "Deny", behavior: "deny", variant: "danger" },
+      ],
+    },
+  } as const;
+
+  async function openWithUntrustedServer(
+    statuses: Record<string, unknown>,
+    resume: boolean,
+    timers = createFakeTimers(),
+    options: {
+      capabilities?: readonly string[];
+      persist?: boolean;
+      mcpServers?: Record<string, { type: "http"; url: string }>;
+    } = {},
+  ): Promise<{
+    fake: ReturnType<typeof createFakeZCodeTransport>;
+    connection: ProviderConnection;
+    events: ProviderEvent[];
+  }> {
+    const fake = createFakeZCodeTransport(snapshotFrame(1, "draft", "running"));
+    fake.setMcpStatuses(statuses);
+    const provider = createZCodeProvider({
+      createTransport: () => fake.transport,
+      prepareTransport: async () => {},
+      pinBuiltinConfig: keepBuiltinConfigInPlace,
+      resolveCatalog: () => ({ models: [], modes: DEFAULT_ZCODE_MODES }),
+      setTimer: timers.setTimer,
+      loadMcpConfig: () => ({
+        enabled: true,
+        servers: [
+          { name: "scratch-tools", scope: "workspace", command: "scratch", args: [], env: [] },
+          { name: "other-tools", scope: "workspace", command: "other", args: [], env: [] },
+        ],
+        warnings: [],
+      }),
+    });
+    const connection = await provider.connect({
+      versions: [1],
+      capabilities: options.capabilities ?? ["permission", "session.persistence", "prompt.message"],
+      launch: desktopLaunch(),
+    });
+    const events: ProviderEvent[] = [];
+    connection.onEvent((event) => events.push(event));
+    await connection.send({
+      type: "session.open",
+      requestId: "open",
+      sessionId: "paseo-1",
+      config: {
+        ...DEFAULT_SESSION_CONFIG,
+        ...(options.persist !== undefined ? { persist: options.persist } : {}),
+        mcpServers: options.mcpServers ?? {
+          paseo: { type: "http", url: "http://127.0.0.1:6767/mcp" },
+        },
+      },
+      ...(resume ? { persistence: { version: 1, data: { zcodeSessionId: "zcode-sess-1" } } } : {}),
+      history: "replay",
+    });
+    await flushMicrotasks();
+    return { fake, connection, events };
+  }
+
+  function answerTrust(
+    connection: ProviderConnection,
+    response: ProviderPermissionResponse,
+  ): Promise<void> {
+    return connection.send({
+      type: "session.permission",
+      sessionId: "paseo-1",
+      permissionId: "zcode-workspace-mcp-trust",
+      response,
+    });
+  }
+
+  const TRUST_CALL = {
+    method: "workspace/mcp/trust",
+    params: {
+      workspace: { workspacePath: "/tmp/workspace", workspaceKey: "/tmp/workspace" },
+      serverName: "scratch-tools",
+      declarationDigest: SCRATCH_REVIEW.declarationDigest,
+      trusted: true,
+    },
+  };
+
+  it("asks to trust the workspace MCP servers that wait for trust in ZCode, and names them in the notice", async () => {
+    const { connection, events } = await openWithUntrustedServer(
+      {
+        "scratch-tools": { status: "untrusted", workspaceTrust: SCRATCH_REVIEW },
+        "other-tools": { status: "disconnected" },
+      },
+      false,
+    );
+
+    expect(
+      events.filter((event) => ["session.notice", "session.permission"].includes(event.type)),
+    ).toEqual([
+      {
+        type: "session.notice",
+        sessionId: "paseo-1",
+        notice: {
+          id: "zcode-mcp-config",
+          severity: "warning",
+          title: "Some ZCode MCP servers were not attached",
+          description:
+            'Workspace MCP server "scratch-tools" was not attached because ZCode does not trust it for this folder yet. Trust it in the trust request of this session',
+        },
+      },
+      TRUST_REQUEST,
+    ]);
+    await connection.close();
+  });
+
+  it("names a server ZCode reports without its declaration in the notice only", async () => {
+    const { connection, events } = await openWithUntrustedServer(
+      { "scratch-tools": { status: "untrusted" } },
+      false,
+    );
+
+    expect(
+      events.filter((event) => ["session.notice", "session.permission"].includes(event.type)),
+    ).toEqual([
+      {
+        type: "session.notice",
+        sessionId: "paseo-1",
+        notice: {
+          id: "zcode-mcp-config",
+          severity: "warning",
+          title: "Some ZCode MCP servers were not attached",
+          description:
+            'Workspace MCP server "scratch-tools" was not attached because ZCode does not trust it for this folder yet. Approve it in ZCode, then reopen the session',
+        },
+      },
+    ]);
+    await connection.close();
+  });
+
+  it.each([
+    [
+      "a session without input",
+      false,
+      {
+        method: "session/close",
+        params: { sessionId: "zcode-sess-1", expectedPersistence: "deferred" },
+      },
+    ],
+    [
+      "a session ZCode stored",
+      true,
+      { method: "session/lifecycle/stop", params: { sessionId: "zcode-sess-1" } },
+    ],
+  ])(
+    "trusts the workspace MCP servers from the request Paseo shows, then ends %s for ZCode to attach them",
+    async (_, resume, endCall) => {
+      const { fake, connection, events } = await openWithUntrustedServer(
+        { "scratch-tools": { status: "untrusted", workspaceTrust: SCRATCH_REVIEW } },
+        resume,
+      );
+      const before = events.length;
+
+      await answerTrust(connection, { behavior: "allow", selectedActionId: "trust" });
+      await flushMicrotasks();
+
+      expect(events.slice(before)).toEqual([
+        {
+          type: "session.permission_resolved",
+          sessionId: "paseo-1",
+          permissionId: "zcode-workspace-mcp-trust",
+        },
+        {
+          type: "session.notice",
+          sessionId: "paseo-1",
+          notice: {
+            id: "zcode-mcp-trust",
+            severity: "info",
+            title: 'Workspace MCP server "scratch-tools" is trusted for this folder',
+            description:
+              "The session was ended to attach it, and opens again with your next message",
+          },
+        },
+        { type: "session.closed", sessionId: "paseo-1" },
+      ]);
+      expect(
+        fake.calls.filter(({ method }) =>
+          ["workspace/mcp/trust", "session/lifecycle/stop", "session/close"].includes(method),
+        ),
+      ).toEqual([TRUST_CALL, endCall]);
+      await connection.close();
+    },
+  );
+
+  it("ends a session ZCode is working in for the servers it trusted once its work is over", async () => {
+    const timers = createFakeTimers();
+    const { fake, connection, events } = await openWithUntrustedServer(
+      { "scratch-tools": { status: "untrusted", workspaceTrust: SCRATCH_REVIEW } },
+      true,
+      timers,
+    );
+    let seq = 1;
+    const pendingCommands = (commandIds: string[]) =>
+      settingsFrame((seq += 1), {
+        op: "state.updated",
+        patch: {
+          pendingCommands: commandIds.map((commandId) => ({ commandId })),
+        },
+      });
+    fake.emitNotification(pendingCommands(["cmd-2"]));
+    const before = events.length;
+    const reopenTimers = () =>
+      timers.timers.filter(({ ms, cancelled }) => ms === WORKSPACE_MCP_REOPEN_MS && !cancelled);
+    const closed = () => events.slice(before).filter((event) => event.type === "session.closed");
+
+    await answerTrust(connection, { behavior: "allow", selectedActionId: "trust" });
+    await flushMicrotasks();
+
+    expect(events.slice(before)).toEqual([
+      {
+        type: "session.permission_resolved",
+        sessionId: "paseo-1",
+        permissionId: "zcode-workspace-mcp-trust",
+      },
+      {
+        type: "session.notice",
+        sessionId: "paseo-1",
+        notice: {
+          id: "zcode-mcp-trust",
+          severity: "info",
+          title: 'Workspace MCP server "scratch-tools" is trusted for this folder',
+          description:
+            "ZCode is still working in this session. It attaches the server once that work ends, and the session opens again with your next message",
+        },
+      },
+    ]);
+    expect(reopenTimers().length).toBe(1);
+
+    // Work that goes on, and a look while it does, both start the wait anew.
+    const first = reopenTimers()[0];
+    fake.emitNotification(pendingCommands(["cmd-3"]));
+    expect(reopenTimers().map((timer) => timer !== first)).toEqual([true]);
+    reopenTimers()[0].callback();
+    await flushMicrotasks();
+    expect(reopenTimers().map((timer) => timer !== first)).toEqual([true]);
+    expect(closed()).toEqual([]);
+
+    fake.emitNotification(pendingCommands([]));
+    reopenTimers()[0].callback();
+    await flushMicrotasks();
+
+    expect(closed()).toEqual([{ type: "session.closed", sessionId: "paseo-1" }]);
+    expect(fake.calls.filter(({ method }) => method === "session/lifecycle/stop")).toEqual([
+      { method: "session/lifecycle/stop", params: { sessionId: "zcode-sess-1" } },
+    ]);
+    expect(timers.timers.every(({ cancelled }) => cancelled)).toBe(true);
+    await connection.close();
+  });
+
+  it.each([
+    [
+      "workspace_mcp_declaration_changed",
+      "Its declaration changed since the session opened. Reopen the session to review it",
+    ],
+    ["workspace_mcp_trust_unavailable", "ZCode could not record the trust. Try again later"],
+    [undefined, "ZCode did not say why"],
+  ])(
+    "keeps the session open and reports a server ZCode refused to trust (%s)",
+    async (reasonCode, why) => {
+      const { fake, connection, events } = await openWithUntrustedServer(
+        { "scratch-tools": { status: "untrusted", workspaceTrust: SCRATCH_REVIEW } },
+        false,
+      );
+      fake.setMcpTrustResult({ accepted: false, reasonCode });
+      const before = events.length;
+
+      await answerTrust(connection, { behavior: "allow", selectedActionId: "trust" });
+      await flushMicrotasks();
+
+      expect(events.slice(before)).toEqual([
+        {
+          type: "session.permission_resolved",
+          sessionId: "paseo-1",
+          permissionId: "zcode-workspace-mcp-trust",
+        },
+        {
+          type: "session.notice",
+          sessionId: "paseo-1",
+          notice: {
+            id: "zcode-mcp-trust-error",
+            severity: "error",
+            title: "ZCode did not trust these workspace MCP servers",
+            description: `scratch-tools: ${why}`,
+          },
+        },
+      ]);
+      expect(fake.calls.filter(({ method }) => method === "session/lifecycle/stop")).toEqual([]);
+      await connection.close();
+    },
+  );
+
+  it("trusts nothing and resolves the request when the user denies", async () => {
+    const { fake, connection, events } = await openWithUntrustedServer(
+      { "scratch-tools": { status: "untrusted", workspaceTrust: SCRATCH_REVIEW } },
+      false,
+    );
+    const before = events.length;
+
+    await answerTrust(connection, { behavior: "deny", selectedActionId: "deny" });
+    await flushMicrotasks();
+
+    expect(events.slice(before)).toEqual([
+      {
+        type: "session.permission_resolved",
+        sessionId: "paseo-1",
+        permissionId: "zcode-workspace-mcp-trust",
+      },
+    ]);
+    expect(fake.calls.filter(({ method }) => method === "workspace/mcp/trust")).toEqual([]);
+    await connection.close();
+  });
+
+  it.each([
+    {
+      closed: "the connection",
+      async close({ connection }: Awaited<ReturnType<typeof openWithUntrustedServer>>) {
+        await connection.close();
+      },
+    },
+    {
+      closed: "its transport",
+      close({ fake }: Awaited<ReturnType<typeof openWithUntrustedServer>>) {
+        fake.emitClose(new Error("process exited"));
+      },
+    },
+  ])("cancels a pending workspace MCP reopen timer when $closed closes", async ({ close }) => {
+    const timers = createFakeTimers();
+    const opened = await openWithUntrustedServer(
+      { "scratch-tools": { status: "untrusted", workspaceTrust: SCRATCH_REVIEW } },
+      true,
+      timers,
+    );
+    const { fake, connection } = opened;
+    fake.emitNotification(
+      settingsFrame(2, {
+        op: "state.updated",
+        patch: { pendingCommands: [{ commandId: "cmd-2" }] },
+      }),
+    );
+    await answerTrust(connection, { behavior: "allow", selectedActionId: "trust" });
+    await flushMicrotasks();
+    expect(
+      timers.timers.some(({ ms, cancelled }) => ms === WORKSPACE_MCP_REOPEN_MS && !cancelled),
+    ).toBe(true);
+
+    await close(opened);
+
+    expect(timers.timers.every(({ cancelled }) => cancelled)).toBe(true);
+    await connection.close();
+  });
+
+  it("still ends an unstored session via reopen timer after an in-flight prompt fails without storing input", async () => {
+    const timers = createFakeTimers();
+    const { fake, connection, events } = await openWithUntrustedServer(
+      { "scratch-tools": { status: "untrusted", workspaceTrust: SCRATCH_REVIEW } },
+      false,
+      timers,
+    );
+    let releasePrompt!: () => void;
+    fake.setBeforePromptAck(
+      () =>
+        new Promise<void>((resolve) => {
+          releasePrompt = resolve;
+        }),
+    );
+    fake.setPromptAck({ status: "rejected", message: "busy" });
+    await connection.send({
+      type: "session.prompt",
+      sessionId: "paseo-1",
+      prompt: {
+        clientMessageId: "m-1",
+        delivery: "auto",
+        input: { type: "message", content: [{ type: "text", text: "Hello" }] },
+      },
+    });
+    await flushMicrotasks();
+
+    await answerTrust(connection, { behavior: "allow", selectedActionId: "trust" });
+    await flushMicrotasks();
+
+    const reopenTimers = () =>
+      timers.timers.filter(({ ms, cancelled }) => ms === WORKSPACE_MCP_REOPEN_MS && !cancelled);
+    expect(reopenTimers()).toHaveLength(1);
+    expect(events.filter((event) => event.type === "session.closed")).toEqual([]);
+
+    releasePrompt();
+    await flushMicrotasks();
+    reopenTimers()[0]?.callback();
+    await flushMicrotasks();
+
+    expect(events.filter((event) => event.type === "session.closed")).toEqual([
+      { type: "session.closed", sessionId: "paseo-1" },
+    ]);
+    expect(fake.calls.filter(({ method }) => method === "session/close")).toEqual([
+      {
+        method: "session/close",
+        params: { sessionId: "zcode-sess-1", expectedPersistence: "deferred" },
+      },
+    ]);
+    expect(timers.timers.every(({ cancelled }) => cancelled)).toBe(true);
+    await connection.close();
+  });
+
+  it("defers ending the session when phase is running or an accepted prompt is not yet projected", async () => {
+    // Running phase without pendingCommands or activeWorks.
+    const runningTimers = createFakeTimers();
+    const running = await openWithUntrustedServer(
+      { "scratch-tools": { status: "untrusted", workspaceTrust: SCRATCH_REVIEW } },
+      true,
+      runningTimers,
+    );
+    running.fake.emitNotification(
+      settingsFrame(2, {
+        op: "state.updated",
+        patch: { control: { phase: "running", activeWorks: [] } },
+      }),
+    );
+    await answerTrust(running.connection, { behavior: "allow", selectedActionId: "trust" });
+    await flushMicrotasks();
+    expect(running.events.filter((event) => event.type === "session.closed")).toEqual([]);
+    expect(
+      runningTimers.timers.filter(
+        ({ ms, cancelled }) => ms === WORKSPACE_MCP_REOPEN_MS && !cancelled,
+      ),
+    ).toHaveLength(1);
+    await running.connection.close();
+
+    // Prompt accepted at revision 1, before ZCode sends revision 2.
+    const admittedTimers = createFakeTimers();
+    const admitted = await openWithUntrustedServer(
+      { "scratch-tools": { status: "untrusted", workspaceTrust: SCRATCH_REVIEW } },
+      true,
+      admittedTimers,
+    );
+    admitted.fake.setPromptAck({ status: "accepted", revisionAtDecision: 1 });
+    await admitted.connection.send({
+      type: "session.prompt",
+      sessionId: "paseo-1",
+      prompt: {
+        clientMessageId: "m-admitted",
+        delivery: "auto",
+        input: { type: "message", content: [{ type: "text", text: "Hello" }] },
+      },
+    });
+    await flushMicrotasks();
+
+    await answerTrust(admitted.connection, { behavior: "allow", selectedActionId: "trust" });
+    await flushMicrotasks();
+    expect(admitted.events.filter((event) => event.type === "session.closed")).toEqual([]);
+    const reopenTimers = () =>
+      admittedTimers.timers.filter(
+        ({ ms, cancelled }) => ms === WORKSPACE_MCP_REOPEN_MS && !cancelled,
+      );
+    expect(reopenTimers()).toHaveLength(1);
+    // Firing before revision advances keeps the session open.
+    reopenTimers()[0]?.callback();
+    await flushMicrotasks();
+    expect(admitted.events.filter((event) => event.type === "session.closed")).toEqual([]);
+
+    // Once ZCode advances revision and finishes work, firing the timer ends the session.
+    admitted.fake.emitNotification(
+      settingsFrame(2, {
+        op: "state.updated",
+        patch: { revision: 2, control: { phase: "completedSuccess", activeWorks: [] } },
+      }),
+    );
+    reopenTimers()[0]?.callback();
+    await flushMicrotasks();
+    expect(admitted.events.filter((event) => event.type === "session.closed")).toEqual([
+      { type: "session.closed", sessionId: "paseo-1" },
+    ]);
+    await admitted.connection.close();
+  });
+
+  it("ignores workspace MCP trust completion if the session closed while trust was in flight", async () => {
+    const { fake, connection, events } = await openWithUntrustedServer(
+      { "scratch-tools": { status: "untrusted", workspaceTrust: SCRATCH_REVIEW } },
+      true,
+    );
+    let releaseTrust!: () => void;
+    fake.setBeforeMcpTrust(
+      () =>
+        new Promise<void>((resolve) => {
+          releaseTrust = resolve;
+        }),
+    );
+
+    await answerTrust(connection, { behavior: "allow", selectedActionId: "trust" });
+    await flushMicrotasks();
+
+    await connection.send({
+      type: "session.close",
+      requestId: "close-1",
+      sessionId: "paseo-1",
+    });
+    await flushMicrotasks();
+    const afterClose = events.length;
+
+    releaseTrust();
+    await flushMicrotasks();
+
+    expect(events.slice(afterClose)).toEqual([]);
+    expect(fake.calls.filter(({ method }) => method === "session/lifecycle/stop")).toEqual([]);
+    await connection.close();
+  });
+
+  it.each([
+    ["persist is false", { persist: false }],
+    ["session.persistence is not negotiated", { capabilities: ["permission", "prompt.message"] }],
+  ])("trusts workspace MCP servers without ending the session when %s", async (_, options) => {
+    const timers = createFakeTimers();
+    const { fake, connection, events } = await openWithUntrustedServer(
+      { "scratch-tools": { status: "untrusted", workspaceTrust: SCRATCH_REVIEW } },
+      false,
+      timers,
+      options,
+    );
+    const before = events.length;
+
+    await answerTrust(connection, { behavior: "allow", selectedActionId: "trust" });
+    await flushMicrotasks();
+
+    expect(events.slice(before)).toEqual([
+      {
+        type: "session.permission_resolved",
+        sessionId: "paseo-1",
+        permissionId: "zcode-workspace-mcp-trust",
+      },
+      {
+        type: "session.notice",
+        sessionId: "paseo-1",
+        notice: {
+          id: "zcode-mcp-trust",
+          severity: "info",
+          title: 'Workspace MCP server "scratch-tools" is trusted for this folder',
+          description: "ZCode attaches it in the next session opened in this folder",
+        },
+      },
+    ]);
+    expect(
+      fake.calls.filter(({ method }) =>
+        ["workspace/mcp/trust", "session/lifecycle/stop", "session/close"].includes(method),
+      ),
+    ).toEqual([TRUST_CALL]);
+    expect(timers.timers).toEqual([]);
+    await connection.close();
+  });
+
+  it("checks untrusted workspace MCP servers even when Paseo attaches no MCP servers", async () => {
+    const { fake, connection, events } = await openWithUntrustedServer(
+      { "scratch-tools": { status: "untrusted", workspaceTrust: SCRATCH_REVIEW } },
+      false,
+      createFakeTimers(),
+      { mcpServers: {} },
+    );
+
+    expect(fake.calls[0]).toEqual({
+      method: "session/create",
+      params: {
+        workspace: { workspacePath: "/tmp/workspace", workspaceKey: "/tmp/workspace" },
+        mode: "build",
+        persistence: "deferred",
+        toolDenylist: ["CronCreate", "CronUpdate", "CronDelete", "CronList"],
+      },
+    });
+    expect(
+      events.filter((event) => ["session.notice", "session.permission"].includes(event.type)),
+    ).toEqual([
+      {
+        type: "session.notice",
+        sessionId: "paseo-1",
+        notice: {
+          id: "zcode-mcp-config",
+          severity: "warning",
+          title: "Some ZCode MCP servers were not attached",
+          description:
+            'Workspace MCP server "scratch-tools" was not attached because ZCode does not trust it for this folder yet. Trust it in the trust request of this session',
+        },
+      },
+      TRUST_REQUEST,
+    ]);
+    await connection.close();
+  });
+
+  it("reports untrusted workspace MCP servers in the notice only when permission capability is not negotiated", async () => {
+    const { connection, events } = await openWithUntrustedServer(
+      { "scratch-tools": { status: "untrusted", workspaceTrust: SCRATCH_REVIEW } },
+      false,
+      createFakeTimers(),
+      { capabilities: ["session.persistence", "prompt.message"] },
+    );
+
+    expect(
+      events.filter((event) => ["session.notice", "session.permission"].includes(event.type)),
+    ).toEqual([
+      {
+        type: "session.notice",
+        sessionId: "paseo-1",
+        notice: {
+          id: "zcode-mcp-config",
+          severity: "warning",
+          title: "Some ZCode MCP servers were not attached",
+          description:
+            'Workspace MCP server "scratch-tools" was not attached because ZCode does not trust it for this folder yet. Approve it in ZCode, then reopen the session',
+        },
+      },
+    ]);
+    await connection.close();
+  });
+
+  it("finishes checking workspace MCP trust before emitting session.opened", async () => {
+    const fake = createFakeZCodeTransport(snapshotFrame(1, "draft", "running"));
+    fake.setMcpStatuses({
+      "scratch-tools": { status: "untrusted", workspaceTrust: SCRATCH_REVIEW },
+    });
+    let releaseMcpList!: () => void;
+    fake.setBeforeMcpList(
+      () =>
+        new Promise<void>((resolve) => {
+          releaseMcpList = resolve;
+        }),
+    );
+    const provider = createZCodeProvider({
+      createTransport: () => fake.transport,
+      prepareTransport: async () => {},
+      pinBuiltinConfig: keepBuiltinConfigInPlace,
+      resolveCatalog: () => ({ models: [], modes: DEFAULT_ZCODE_MODES }),
+      loadMcpConfig: () => ({
+        enabled: true,
+        servers: [
+          { name: "scratch-tools", scope: "workspace", command: "scratch", args: [], env: [] },
+        ],
+        warnings: [],
+      }),
+    });
+    const connection = await provider.connect({
+      versions: [1],
+      capabilities: ["permission", "session.persistence", "prompt.message"],
+      launch: desktopLaunch(),
+    });
+    const events: ProviderEvent[] = [];
+    connection.onEvent((event) => events.push(event));
+    await connection.send({
+      type: "session.open",
+      requestId: "open",
+      sessionId: "paseo-1",
+      config: {
+        ...DEFAULT_SESSION_CONFIG,
+        mcpServers: { paseo: { type: "http", url: "http://127.0.0.1:6767/mcp" } },
+      },
+      history: "replay",
+    });
+    await flushMicrotasks();
+
+    expect(events).toEqual([]);
+
+    releaseMcpList();
+    await flushMicrotasks();
+    expect(events.map((event) => event.type)).toEqual([
+      "session.opened",
+      "session.notice",
+      "session.config",
+      "session.ready",
+      "request.completed",
+      "session.permission",
     ]);
     await connection.close();
   });

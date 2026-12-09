@@ -13,10 +13,17 @@ import type { ZCodeNotification } from "../transport/protocol";
 import { ZCodeTransportClosedError, type ZCodeTransport } from "../transport/stdio";
 import { mapPermissionResponseToV4Answer } from "../v4/permissions";
 import { unsubscribeV4 } from "../v4/subscription";
+import {
+  trustRefusal,
+  trustWorkspaceServer,
+  trustedServersNotice,
+  untrustedServersNotice,
+  WORKSPACE_MCP_TRUST_REQUEST_ID,
+} from "../workspace-mcp-trust";
 import type { createBackgroundWork } from "./background-work";
 import { commandAckSchema, requireCommandSucceeded, sendCasCommand } from "./command";
 import { configureSession, syncZCodeConfig } from "./configuration";
-import { createIdleSessions } from "./idle-sessions";
+import { createIdleSessions, hasNothingToDo } from "./idle-sessions";
 import { openSession } from "./open";
 import { sendPrompt } from "./prompt";
 import type { QueuedInputsFactory } from "./queued-inputs";
@@ -59,6 +66,12 @@ export class SessionNotFoundError extends Error {
 
 /** How long a session with nothing to do keeps its subscription before Paseo is told it ended. */
 export const IDLE_SESSION_MS = 15 * 60_000;
+
+/**
+ * How long a session that trusted its workspace MCP servers while ZCode worked in it is left once
+ * its work is over and nothing more arrives, before it is ended for them.
+ */
+export const WORKSPACE_MCP_REOPEN_MS = 5_000;
 
 function startTimer(callback: () => void, ms: number): () => void {
   const timer = setTimeout(callback, ms);
@@ -168,6 +181,26 @@ export async function createConnection(
       });
     },
   });
+  // Its timer is armed for a session alone, once the user trusts its workspace MCP servers while
+  // ZCode works in it (docs/decisions/0023-trust-a-workspace-mcp-server-from-paseo.md).
+  const reopenSessions = createIdleSessions({
+    idleSessionMs: WORKSPACE_MCP_REOPEN_MS,
+    enabled: capabilities.includes("session.persistence"),
+    requireUserInput: false,
+    setTimer: options.setTimer ?? startTimer,
+    isLive: (session) => !closed && sessions.get(session.paseoSessionId) === session,
+    end(session) {
+      delete session.reopenForWorkspaceMcp;
+      endSessionForTrustedServers(session);
+    },
+  });
+
+  function restartIdleTimers(session: ActiveSession): void {
+    idleSessions.restart(session);
+    if (session.reopenForWorkspaceMcp) {
+      reopenSessions.restart(session);
+    }
+  }
 
   async function applyPendingTitle(session: ActiveSession, title: string): Promise<void> {
     try {
@@ -270,7 +303,7 @@ export async function createConnection(
     if (!session || session.subscriptionId !== subscriptionId) {
       return;
     }
-    idleSessions.restart(session);
+    restartIdleTimers(session);
     const previous = session.projection.getState();
     const previousWork = session.projection.getRunningBackgroundWork();
     const events = applySessionFrame(session, notification.params, frameRecovery);
@@ -324,6 +357,7 @@ export async function createConnection(
   ): Promise<void> {
     const currentTransport = transport;
     idleSessions.cancel(session);
+    reopenSessions.cancel(session);
     trackedWork.get(session)?.close();
     trackedWork.delete(session);
     sessions.delete(session.paseoSessionId);
@@ -382,6 +416,7 @@ export async function createConnection(
     openingFrames.clear();
     openingSubsessions.clear();
     idleSessions.cancelAll();
+    reopenSessions.cancelAll();
   }
 
   function attach(next: ZCodeTransport): void {
@@ -590,9 +625,110 @@ export async function createConnection(
     input: Extract<ProviderInput, { type: "session.permission" }>,
   ): Promise<void> {
     const session = sessions.get(input.sessionId);
-    if (session) {
-      await answerPermission(session, input.permissionId, input.response);
+    if (!session) {
+      return;
     }
+    if (input.permissionId === WORKSPACE_MCP_TRUST_REQUEST_ID) {
+      await trustWorkspaceMcpServers(session, input.response);
+      return;
+    }
+    await answerPermission(session, input.permissionId, input.response);
+  }
+
+  /**
+   * ZCode connects a server it was started without only in a session started after that server was
+   * trusted, so the session is ended for Paseo to open again
+   * (docs/decisions/0023-trust-a-workspace-mcp-server-from-paseo.md).
+   */
+  async function trustWorkspaceMcpServers(
+    session: ActiveSession,
+    response: ProviderPermissionResponse,
+  ): Promise<void> {
+    const servers = session.untrustedWorkspaceMcp ?? [];
+    delete session.untrustedWorkspaceMcp;
+    const sessionId = session.paseoSessionId;
+    emit({
+      type: "session.permission_resolved",
+      sessionId,
+      permissionId: WORKSPACE_MCP_TRUST_REQUEST_ID,
+    });
+    if (response.behavior !== "allow") {
+      return;
+    }
+    const trusted: string[] = [];
+    const refused: string[] = [];
+    for (const { name, workspaceTrust } of servers) {
+      if (!workspaceTrust) {
+        continue;
+      }
+      try {
+        const { accepted, reasonCode } = await trustWorkspaceServer(
+          transport,
+          session.workspacePath,
+          name,
+          workspaceTrust,
+        );
+        if (accepted) {
+          trusted.push(name);
+        } else {
+          refused.push(`${name}: ${trustRefusal(reasonCode)}`);
+        }
+      } catch (error) {
+        refused.push(`${name}: ${error instanceof Error ? error.message : String(error)}`);
+      }
+    }
+    if (closed || sessions.get(sessionId) !== session) {
+      return;
+    }
+    if (refused.length > 0) {
+      emit(untrustedServersNotice(sessionId, refused));
+    }
+    if (trusted.length === 0) {
+      return;
+    }
+    if (!capabilities.includes("session.persistence") || session.notPersisted) {
+      emit(trustedServersNotice(sessionId, trusted, "none"));
+      return;
+    }
+    // ZCode releases a session without asking what it is running, so one at work, or with a prompt
+    // on its way, is ended once that is over.
+    const idle = hasNothingToDo(session);
+    emit(trustedServersNotice(sessionId, trusted, idle ? "now" : "after-work"));
+    if (idle) {
+      endSessionForTrustedServers(session);
+      return;
+    }
+    session.reopenForWorkspaceMcp = true;
+    restartIdleTimers(session);
+  }
+
+  /** Ends a session with nothing to do, for Paseo to open it again with the servers ZCode trusts. */
+  function endSessionForTrustedServers(session: ActiveSession): void {
+    const sessionId = session.paseoSessionId;
+    if (session.hasUserInput) {
+      // Not waited for: Paseo is told at once that the session ended, and ZCode holds a resume of
+      // the session until a stop it is still making ends.
+      void transport
+        .request(
+          "session/lifecycle/stop",
+          { sessionId: session.zcodeSessionId },
+          { resultSchema: z.object({ completed: z.literal(true) }), timeoutMs: 15_000 },
+        )
+        .catch((error: unknown) => {
+          console.warn("Failed to stop the ZCode session for its trusted MCP servers", error);
+        });
+      // Forgotten and reported closed before any await, as an idle end is, so that a message sent
+      // at once opens the session again cleanly.
+      void releaseSession(session, () => {
+        emit({ type: "session.closed", sessionId });
+      });
+      return;
+    }
+    // A session ZCode never stored is discarded before Paseo is told it ended, because the handle
+    // Paseo opens a session from must name nothing by then.
+    void releaseSession(session).then(() => {
+      emit({ type: "session.closed", sessionId });
+    });
   }
 
   /** Paseo asks a steer to deny what blocks it, as the user answered with a message instead. */
@@ -645,7 +781,7 @@ export async function createConnection(
     // does not count the idle time of the session again, or no idle session would ever be ended.
     if ("sessionId" in input && input.type !== "session.can_stop_runtime") {
       const session = sessions.get(input.sessionId);
-      if (session) idleSessions.restart(session);
+      if (session) restartIdleTimers(session);
     }
     switch (input.type) {
       case "catalog":
@@ -821,6 +957,7 @@ export async function createConnection(
       openingSubsessions.clear();
       listeners.clear();
       idleSessions.cancelAll();
+      reopenSessions.cancelAll();
       // `closed` is set first, so `startTransport` starts no process from here on, and a start that
       // began earlier attached its transport as it began. This is the last transport of the
       // connection. Its close fails the RPCs a start in flight waits on, and that start ends when
