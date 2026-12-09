@@ -221,6 +221,15 @@ export function createFakeZCodeTransport(initialFrame?: ZCodeNotification) {
   };
 }
 
+export const PLAN_MODE_CONTROL = {
+  type: "toggle",
+  key: "plan_mode",
+  label: "Plan mode",
+  description: "Plan before editing.",
+  icon: "ListTodo",
+  defaultValue: false,
+};
+
 export const DEFAULT_SESSION_CONFIG: ProviderSessionConfig = {
   cwd: "/tmp/workspace",
   env: {},
