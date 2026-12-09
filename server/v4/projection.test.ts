@@ -685,4 +685,217 @@ describe("createV4SessionProjection", () => {
       },
     ]);
   });
+
+  describe("a recovery snapshot that ends the active turn", () => {
+    function summarize(
+      events: ReturnType<ReturnType<typeof createV4SessionProjection>["applyWireFrame"]>,
+    ): unknown[] {
+      return events.flatMap((event): unknown[] => {
+        if (event.type === "session.turn") {
+          return [{ turn: event.state, turnId: event.turnId, metrics: event.metrics ?? [] }];
+        }
+        if (event.type === "timeline.item") {
+          const { item } = event;
+          return [
+            item.type === "tool_call"
+              ? { item: item.callId, status: item.status }
+              : { item: item.type },
+          ];
+        }
+        return [];
+      });
+    }
+
+    it("sends the rows the gap hid within the turn before ending it", () => {
+      const projection = createV4SessionProjection("paseo-1", false, true);
+      projection.applyWireFrame(
+        completeFrame("sub-1", 0, 1, {
+          kind: "snapshot",
+          snapshot: snapshot(1, [], { phase: "draft" }),
+        }),
+      );
+      const header = { rowId: 1, kind: "turnHeader", startedAt: 1000, sourceCommandId: "cmd-1" };
+      const tool = {
+        rowId: 2,
+        kind: "toolCall",
+        toolCallId: "tc-1",
+        toolName: "Bash",
+        input: { command: "echo hi" },
+      };
+      const agent = {
+        rowId: 3,
+        kind: "toolCall",
+        toolCallId: "sub-call-1",
+        toolName: "Agent",
+        input: { description: "Find it", subagent_type: "Explore" },
+      };
+      const subagent = {
+        rowId: 4,
+        kind: "subagent",
+        parentToolCallId: "sub-call-1",
+        subagentType: "Explore",
+        childSessionId: "child-1",
+      };
+      projection.applyWireFrame(
+        completeFrame("sub-1", 1, 2, {
+          kind: "deltas",
+          deltas: [
+            { op: "row.appended", row: { ...header, state: "running" } },
+            { op: "state.updated", patch: { revision: 2, control: { phase: "running" } } },
+            { op: "row.appended", row: { ...tool, status: "running" } },
+            { op: "row.appended", row: { ...agent, status: "running" } },
+            { op: "row.appended", row: { ...subagent, status: "running", summaryText: "" } },
+          ],
+        }),
+      );
+
+      const events = projection.applyWireFrame(
+        completeFrame(
+          "sub-1",
+          0,
+          10,
+          {
+            kind: "snapshot",
+            snapshot: snapshot(10, [
+              { ...header, state: "completedSuccess", endedAt: 2500, activeMs: 1200 },
+              { ...tool, status: "success", output: { text: "hi" } },
+              { ...agent, status: "success" },
+              { ...subagent, status: "success", summaryText: "Found answer" },
+              { rowId: 5, kind: "assistantText", text: "All done!", state: "complete" },
+            ]),
+          },
+          "recovery",
+        ),
+      );
+
+      expect(summarize(events)).toEqual([
+        { item: "tc-1", status: "completed" },
+        { item: "sub-call-1", status: "completed" },
+        { item: "assistant_message" },
+        {
+          turn: "completed",
+          turnId: "cmd-1",
+          metrics: [
+            { label: "Elapsed", value: "1.5s" },
+            { label: "Active", value: "1.2s" },
+          ],
+        },
+      ]);
+    });
+
+    it("ends the turn the gap finished and starts the one it began, each with its own measures", () => {
+      const projection = createV4SessionProjection("paseo-1", false, true);
+      projection.applyWireFrame(
+        completeFrame("sub-1", 0, 1, {
+          kind: "snapshot",
+          snapshot: snapshot(1, [], { phase: "draft" }),
+        }),
+      );
+      const turnA = { rowId: 1, kind: "turnHeader", startedAt: 1000, sourceCommandId: "cmd-A" };
+      const turnB = { rowId: 5, kind: "turnHeader", startedAt: 5000, sourceCommandId: "cmd-B" };
+      const toolA = {
+        rowId: 2,
+        kind: "toolCall",
+        toolCallId: "tc-A",
+        toolName: "Bash",
+        startedAt: 1100,
+        endedAt: 1900,
+      };
+      const toolB = {
+        rowId: 6,
+        kind: "toolCall",
+        toolCallId: "tc-B",
+        toolName: "Bash",
+        startedAt: 5100,
+        endedAt: 5300,
+      };
+      projection.applyWireFrame(
+        completeFrame("sub-1", 1, 2, {
+          kind: "deltas",
+          deltas: [
+            { op: "row.appended", row: { ...turnA, state: "running" } },
+            { op: "state.updated", patch: { revision: 2, control: { phase: "running" } } },
+          ],
+        }),
+      );
+
+      const crossing = projection.applyWireFrame(
+        completeFrame(
+          "sub-1",
+          0,
+          10,
+          {
+            kind: "snapshot",
+            snapshot: snapshot(
+              10,
+              [
+                {
+                  ...turnA,
+                  state: "completedSuccess",
+                  endedAt: 3000,
+                  activeMs: 1500,
+                  historyRoundCount: 3,
+                },
+                { ...toolA, status: "success" },
+                { rowId: 3, kind: "assistantText", text: "A done", state: "complete" },
+                { ...turnB, state: "running" },
+                { ...toolB, status: "success" },
+              ],
+              { phase: "running" },
+            ),
+          },
+          "recovery",
+        ),
+      );
+      const finishing = projection.applyWireFrame(
+        completeFrame("sub-1", 10, 11, {
+          kind: "deltas",
+          deltas: [
+            {
+              op: "row.upserted",
+              row: {
+                ...turnB,
+                state: "completedSuccess",
+                endedAt: 5500,
+                activeMs: 400,
+                historyRoundCount: 1,
+              },
+            },
+            {
+              op: "state.updated",
+              patch: { revision: 11, control: { phase: "completedSuccess" } },
+            },
+          ],
+        }),
+      );
+
+      expect(summarize(crossing)).toEqual([
+        { item: "tc-A", status: "completed" },
+        { item: "assistant_message" },
+        {
+          turn: "completed",
+          turnId: "cmd-A",
+          metrics: [
+            { label: "Elapsed", value: "2.0s" },
+            { label: "Active", value: "1.5s" },
+            { label: "Steps", value: "3" },
+            { label: "Tool time", value: "0.8s" },
+          ],
+        },
+        { turn: "started", turnId: "cmd-B", metrics: [] },
+        { item: "tc-B", status: "completed" },
+      ]);
+      expect(summarize(finishing)).toEqual([
+        {
+          turn: "completed",
+          turnId: "cmd-B",
+          metrics: [
+            { label: "Elapsed", value: "0.5s" },
+            { label: "Active", value: "0.4s" },
+            { label: "Tool time", value: "0.2s" },
+          ],
+        },
+      ]);
+    });
+  });
 });

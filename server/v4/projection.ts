@@ -272,13 +272,24 @@ export function createV4SessionProjection(
   }
 
   /**
-   * When the turn's tool calls ran. ZCode numbers rows in arrival order, so the
-   * calls after the header belong to this turn; a call records its end only once it finished.
+   * When the turn's tool calls ran. ZCode numbers rows in arrival order, so the calls between
+   * the header and the next one belong to this turn; a call records its end only once it finished.
    */
   function turnToolRuns(headerRowId: number): TimeInterval[] {
     const runs: TimeInterval[] = [];
+    let nextHeaderRowId = Infinity;
     for (const row of rows.values()) {
-      if (row.kind !== "toolCall" || !("toolCallId" in row) || row.rowId <= headerRowId) {
+      if (isTurnHeader(row) && row.rowId > headerRowId) {
+        nextHeaderRowId = Math.min(nextHeaderRowId, row.rowId);
+      }
+    }
+    for (const row of rows.values()) {
+      if (
+        row.kind !== "toolCall" ||
+        !("toolCallId" in row) ||
+        row.rowId <= headerRowId ||
+        row.rowId > nextHeaderRowId
+      ) {
         continue;
       }
       if (row.startedAt !== undefined && row.endedAt !== undefined) {
@@ -481,6 +492,23 @@ export function createV4SessionProjection(
       const hadActiveTurn = activeTurnId !== null;
       const prevErrorMessage = lastEmittedErrorMessage;
       const shouldReplay = replayInitialSnapshot || !isInitialSnapshot;
+      const { window } = snapshot.rows;
+      // A gap can end the active turn, or end it and start the next; the running header then
+      // differs from the one the turn opened with.
+      const nextHeader = isRunningPhase(snapshot.control.phase)
+        ? window.findLast((row) => isTurnHeader(row) && row.state === "running")
+        : undefined;
+      const turnSwitched =
+        activeTurnHeaderId !== undefined &&
+        nextHeader !== undefined &&
+        nextHeader.rowId !== activeTurnHeaderId;
+      const turnEnds = hadActiveTurn && (!isRunningPhase(snapshot.control.phase) || turnSwitched);
+      // The rows of an ending turn go out before it ends, as Paseo keeps a turn's items in it.
+      const endedTurnRows = !turnEnds
+        ? 0
+        : turnSwitched
+          ? window.findIndex((row) => row === nextHeader)
+          : window.length;
       const skipEndedSubagents = !shouldReplay;
       for (const row of snapshot.rows.window) {
         recordSubagentRow(row, skipEndedSubagents);
@@ -491,10 +519,8 @@ export function createV4SessionProjection(
       if (snapshot.subagents) {
         recordSubagentState(snapshot.subagents, skipEndedSubagents);
       }
-      emitPhaseTransition(snapshot.control, events, false);
-
-      if (shouldReplay) {
-        for (const row of snapshot.rows.window) {
+      function replay(replayed: readonly V4Row[]): void {
+        for (const row of replayed) {
           // Paseo merges timeline items only within a turn, so a row it already has as it
           // is must not be sent again.
           if (!isTurnHeader(row) && isDeepStrictEqual(previousRows.get(row.rowId), row)) {
@@ -507,6 +533,22 @@ export function createV4SessionProjection(
             events.push({ type: "timeline.item", sessionId: paseoSessionId, item });
           }
         }
+      }
+      if (shouldReplay) {
+        replay(window.slice(0, endedTurnRows));
+      }
+      if (turnSwitched) {
+        const ended = activeTurnHeaderId === undefined ? undefined : rows.get(activeTurnHeaderId);
+        emitPhaseTransition(
+          { activeWorks: [], phase: endedPhase(isTurnHeader(ended) ? ended.state : null) },
+          events,
+          false,
+        );
+      }
+      emitPhaseTransition(snapshot.control, events, false);
+
+      if (shouldReplay) {
+        replay(window.slice(endedTurnRows));
         if (!hadActiveTurn && snapshot.control.phase === "error") {
           lastEmittedErrorMessage = prevErrorMessage;
           emitStandaloneError(snapshot.control, events);
@@ -752,6 +794,15 @@ export function createV4SessionProjection(
       return Array.from(pendingPermissions.values());
     },
   };
+}
+
+/** The phase a turn ended in, from the state of its header; an unknown one counts as success. */
+function endedPhase(headerState: string | null): V4SessionPhase {
+  return headerState === "completedInterrupted"
+    ? "completedInterrupted"
+    : headerState === "failed"
+      ? "error"
+      : "completedSuccess";
 }
 
 // Results stay "resultPending" after ZCode delivers them, so only running work counts.
