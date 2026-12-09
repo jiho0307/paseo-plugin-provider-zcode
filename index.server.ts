@@ -8,8 +8,8 @@ import { cancelBackgroundWork, watchBackgroundWork } from "./shared/background-w
 
 export default function contribute(server: PluginServerContext) {
   let paseo: PluginHookContext["paseo"] | undefined;
-  const removeHook = server.addHook("agent.open.before", async ({ request }, context) => {
-    if (request.provider === "zcode") paseo = context.paseo;
+  const removeHook = server.addHook("agent.open.before", async (_event, context) => {
+    paseo ??= context.paseo;
   });
   const backgroundWork = createBackgroundWork();
   server.handle(watchBackgroundWork, ({ agentId }, { push, signal }) => {
