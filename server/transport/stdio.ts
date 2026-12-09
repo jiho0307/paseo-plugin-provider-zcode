@@ -109,7 +109,7 @@ export interface StdioTransportOptions {
    * Receives what is wrong with lines ZCode wrote that are not protocol messages: the first three
    * of each kind and then one per power of ten, with the number seen so far. The line itself is
    * never part of it, because it may hold conversation content or a credential. Also receives the
-   * error of a close listener, which is reported instead of thrown.
+   * error of a listener, which is reported instead of thrown.
    */
   warn?(message: string): void;
   /** How long output is waited for once the process ended. */
@@ -144,6 +144,21 @@ export function createStdioTransport(
     channel.writeStdin(`${JSON.stringify(payload)}\n`);
   }
 
+  // A listener that throws must keep neither the other listeners nor the rest of a chunk from
+  // being handled. The process calls these from its own events, where a throw would take down the
+  // process the daemon runs.
+  function dispatch<T>(kind: string, listeners: Set<(value: T) => void>, value: T): void {
+    for (const listener of Array.from(listeners)) {
+      try {
+        listener(value);
+      } catch (listenerError) {
+        options.warn?.(
+          `A ${kind} listener of the ZCode transport failed: ${listenerError instanceof Error ? listenerError.message : String(listenerError)}`,
+        );
+      }
+    }
+  }
+
   function failAllPending(error: Error): void {
     for (const entry of pending.values()) {
       entry.cleanup();
@@ -168,29 +183,11 @@ export function createStdioTransport(
     // Passed on before the close listeners, so that a line still being written is ended by it.
     const unfinished = stderrDecoder.end();
     if (unfinished.length > 0) {
-      for (const listener of Array.from(stderrListeners)) {
-        try {
-          listener(unfinished);
-        } catch (listenerError) {
-          options.warn?.(
-            `A stderr listener of the ZCode transport failed: ${listenerError instanceof Error ? listenerError.message : String(listenerError)}`,
-          );
-        }
-      }
+      dispatch("stderr", stderrListeners, unfinished);
     }
     failAllPending(error ?? new ZCodeTransportClosedError());
-    for (const listener of Array.from(closeListeners)) {
-      try {
-        listener(error);
-      } catch (listenerError) {
-        // A listener that throws must neither keep the others from the close, nor keep close()
-        // from stopping the process. The exit of the process calls this from its own event, where
-        // a throw would take down the process the daemon runs.
-        options.warn?.(
-          `A close listener of the ZCode transport failed: ${listenerError instanceof Error ? listenerError.message : String(listenerError)}`,
-        );
-      }
-    }
+    // A listener that throws must not keep close() from stopping the process either.
+    dispatch("close", closeListeners, error);
   }
 
   function reportIgnoredLine(kind: keyof typeof ignored, what: string): void {
@@ -273,16 +270,12 @@ export function createStdioTransport(
     }
 
     if (isServerRequest(message)) {
-      for (const listener of Array.from(serverRequestListeners)) {
-        listener(message);
-      }
+      dispatch("server request", serverRequestListeners, message);
       return;
     }
 
     if (isNotification(message)) {
-      for (const listener of Array.from(notificationListeners)) {
-        listener(message);
-      }
+      dispatch("notification", notificationListeners, message);
     }
   }
 
@@ -309,9 +302,7 @@ export function createStdioTransport(
     if (text.length === 0) {
       return;
     }
-    for (const listener of Array.from(stderrListeners)) {
-      listener(text);
-    }
+    dispatch("stderr", stderrListeners, text);
   });
 
   const offExit = channel.onExit((code, signal) => {

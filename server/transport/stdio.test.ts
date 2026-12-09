@@ -178,6 +178,67 @@ describe("the exit of the ZCode process", () => {
   });
 });
 
+describe("a listener that throws", () => {
+  it.each([
+    {
+      kind: "notification",
+      listen: (transport: ZCodeTransport, listener: () => void) =>
+        transport.onNotification(listener),
+      line: { method: "startup/storageState", params: { phase: "ready" } },
+    },
+    {
+      kind: "server request",
+      listen: (transport: ZCodeTransport, listener: () => void) =>
+        transport.onServerRequest(listener),
+      line: { id: "srv-1", method: "interaction/requestProviderRuntimeHeaders", params: {} },
+    },
+  ])(
+    "keeps the other $kind listeners and the rest of the chunk",
+    async ({ kind, listen, line }) => {
+      const channel = new FakeProcessChannel();
+      const warnings: string[] = [];
+      const transport = createStdioTransport(channel, {
+        warn: (message) => warnings.push(message),
+      });
+      const heard: string[] = [];
+      listen(transport, () => {
+        heard.push("first");
+        throw new Error("boom");
+      });
+      listen(transport, () => heard.push("second"));
+      const pending = transport.request("runtime/capabilities");
+
+      channel.pushStdout(
+        `${JSON.stringify(line)}\n${JSON.stringify({ id: 1, result: { ok: true } })}\n`,
+      );
+
+      await expect(pending).resolves.toEqual({ ok: true });
+      expect(heard).toEqual(["first", "second"]);
+      expect(warnings).toEqual([`A ${kind} listener of the ZCode transport failed: boom`]);
+      await transport.close();
+    },
+  );
+
+  it("keeps the other stderr listeners", async () => {
+    const channel = new FakeProcessChannel();
+    const warnings: string[] = [];
+    const transport = createStdioTransport(channel, {
+      warn: (message) => warnings.push(message),
+    });
+    const texts: string[] = [];
+    transport.onStderr(() => {
+      throw new Error("boom");
+    });
+    transport.onStderr((text) => texts.push(text));
+
+    channel.pushStderr(Buffer.from("warn: slow disk\n"));
+
+    expect(texts).toEqual(["warn: slow disk\n"]);
+    expect(warnings).toEqual(["A stderr listener of the ZCode transport failed: boom"]);
+    await transport.close();
+  });
+});
+
 describe("the stderr of the ZCode process", () => {
   it("passes a character on whole that arrived in two pieces", async () => {
     const channel = new FakeProcessChannel();
