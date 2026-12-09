@@ -10,10 +10,16 @@ import {
 } from "./subagents";
 import { createProjectionRows } from "./projection-rows";
 import { isSubagentToolName } from "./tool-calls";
-import { rowToTimelineItem } from "./timeline";
+import { rowTime, rowToTimelineItem } from "./timeline";
+
+/** An item of the stored history, with the time ZCode created its row at when it stored one. */
+export interface ReplayedItem {
+  item: ProviderTimelineItem;
+  timestamp?: string;
+}
 
 export interface OlderHistoryResult {
-  items: ProviderTimelineItem[];
+  items: ReplayedItem[];
   rowProjection: ReturnType<typeof createProjectionRows>;
   subagents: V4SubagentDescriptor[];
 }
@@ -89,7 +95,7 @@ export async function readOlderHistory(
 
   const projection = createProjectionRows(options?.isSubsession ?? false);
   projection.replace(orderedRows, false);
-  const items: ProviderTimelineItem[] = [];
+  const items: ReplayedItem[] = [];
   const subagents = new Map<string, V4SubagentDescriptor>();
   for (const row of orderedRows) {
     const item =
@@ -98,7 +104,8 @@ export async function readOlderHistory(
         ? projection.projectSubagentCall(row, null)
         : rowToTimelineItem(row, options);
     if (item) {
-      items.push(item);
+      const timestamp = rowTime(row);
+      items.push({ item, ...(timestamp ? { timestamp } : {}) });
     }
     if (row.kind === "subagent" && "subagentType" in row) {
       const pairedToolCall = row.parentToolCallId

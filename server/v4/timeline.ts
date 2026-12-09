@@ -23,6 +23,15 @@ export function mapCompactMarker(
   };
 }
 
+/** When ZCode created a row, for the timestamp of the item it is replayed as. */
+export function rowTime(row: V4Row): string | undefined {
+  if (!("createdAt" in row) || row.createdAt === undefined) {
+    return undefined;
+  }
+  const date = new Date(row.createdAt);
+  return Number.isNaN(date.getTime()) ? undefined : date.toISOString();
+}
+
 export function extractCompactMarker(row: V4Row): V4CompactMarker | null {
   if (
     row.kind === "timelineMarker" &&

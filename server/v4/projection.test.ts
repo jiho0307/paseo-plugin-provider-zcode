@@ -641,6 +641,71 @@ describe("createV4SessionProjection", () => {
     ).toEqual([]);
   });
 
+  /** The timeline items of events with their time, null for none, so that both read the same. */
+  function timelineItems(
+    events: ReturnType<ReturnType<typeof createV4SessionProjection>["applyWireFrame"]>,
+  ) {
+    return events.flatMap((event) =>
+      event.type === "timeline.item"
+        ? [{ timestamp: event.timestamp ?? null, item: event.item }]
+        : [],
+    );
+  }
+
+  it("gives the items of a first replay snapshot the time ZCode created their rows at", () => {
+    const projection = createV4SessionProjection("paseo-1", true, false);
+
+    const events = projection.applyWireFrame(
+      completeFrame("sub-1", 0, 2, {
+        kind: "snapshot",
+        snapshot: snapshot(2, [
+          {
+            rowId: 1,
+            kind: "userInput",
+            text: "Inspect the directory",
+            createdAt: 1_700_000_000_000,
+          },
+          { rowId: 2, kind: "assistantText", text: "Looking.", createdAt: 1_700_000_000_500 },
+          { rowId: 3, kind: "reasoning", text: "Where to start" },
+        ]),
+      }),
+    );
+
+    expect(timelineItems(events)).toEqual([
+      {
+        timestamp: "2023-11-14T22:13:20.000Z",
+        item: { id: "zcode-row-1", type: "user_message", text: "Inspect the directory" },
+      },
+      {
+        timestamp: "2023-11-14T22:13:20.500Z",
+        item: { id: "zcode-row-2", type: "assistant_message", text: "Looking." },
+      },
+      { timestamp: null, item: { id: "zcode-row-3", type: "reasoning", text: "Where to start" } },
+    ]);
+  });
+
+  it("gives the rows a later snapshot resends no time", () => {
+    const projection = createV4SessionProjection("paseo-1", true, false);
+    const row = { rowId: 1, kind: "userInput", text: "Inspect the directory" };
+    projection.applyWireFrame(
+      completeFrame("sub-1", 0, 1, { kind: "snapshot", snapshot: snapshot(1, [row]) }),
+    );
+
+    const events = projection.applyWireFrame(
+      completeFrame(
+        "sub-1",
+        1,
+        2,
+        { kind: "snapshot", snapshot: snapshot(2, [{ ...row, text: "Look again" }]) },
+        "recovery",
+      ),
+    );
+
+    expect(timelineItems(events)).toEqual([
+      { timestamp: null, item: { id: "zcode-row-1", type: "user_message", text: "Look again" } },
+    ]);
+  });
+
   it("projects mailbox userInput rows as user_message in subsession projections", () => {
     const childProjection = createV4SessionProjection("child-1", true, false, true);
     expect(

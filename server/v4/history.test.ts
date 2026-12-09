@@ -51,7 +51,7 @@ function createFakeTransport(
 }
 
 describe("readOlderHistory", () => {
-  it("returns older timeline items and extracts paired subagent descriptors in chronological order", async () => {
+  it("gives each replayed item the time ZCode created its row at", async () => {
     const transport = createFakeTransport({
       10: {
         rows: [
@@ -63,8 +63,14 @@ describe("readOlderHistory", () => {
             status: "success",
             summaryText: "Explore",
             childSessionId: "z-old-child-1",
+            createdAt: 1_700_000_000_400,
           },
-          { rowId: 6, kind: "assistantText", text: "Summary from older turn" },
+          {
+            rowId: 6,
+            kind: "assistantText",
+            text: "Summary from older turn",
+            createdAt: 1_700_000_000_500,
+          },
         ],
         atRevision: 4,
         atLogEpoch: "epoch-1",
@@ -72,7 +78,12 @@ describe("readOlderHistory", () => {
       },
       5: {
         rows: [
-          { rowId: 1, kind: "userInput", text: "Earlier prompt" },
+          {
+            rowId: 1,
+            kind: "userInput",
+            text: "Earlier prompt",
+            createdAt: 1_700_000_000_000,
+          },
           {
             rowId: 2,
             kind: "toolCall",
@@ -80,6 +91,7 @@ describe("readOlderHistory", () => {
             toolName: "Agent",
             status: "success",
             input: { subagent_type: "Explore", description: "Check older directory" },
+            createdAt: 1_700_000_000_100,
           },
         ],
         atRevision: 4,
@@ -101,24 +113,33 @@ describe("readOlderHistory", () => {
 
     const result = await readOlderHistory(transport, "z-sess-1", snapshot);
     expect(result.items).toEqual([
-      { id: "zcode-row-1", type: "user_message", text: "Earlier prompt" },
       {
-        id: "zcode-row-2",
-        type: "tool_call",
-        callId: "tc-old-agent",
-        name: "Agent",
-        status: "completed",
-        error: null,
-        detail: {
-          type: "sub_agent",
-          subAgentType: "Explore",
-          description: "Check older directory",
-          childSessionId: "z-old-child-1",
-          log: "Explore",
-        },
-        metadata: { zcodeStatus: "success", zcodeChildSessionId: "z-old-child-1" },
+        timestamp: "2023-11-14T22:13:20.000Z",
+        item: { id: "zcode-row-1", type: "user_message", text: "Earlier prompt" },
       },
-      { id: "zcode-row-6", type: "assistant_message", text: "Summary from older turn" },
+      {
+        timestamp: "2023-11-14T22:13:20.100Z",
+        item: {
+          id: "zcode-row-2",
+          type: "tool_call",
+          callId: "tc-old-agent",
+          name: "Agent",
+          status: "completed",
+          error: null,
+          detail: {
+            type: "sub_agent",
+            subAgentType: "Explore",
+            description: "Check older directory",
+            childSessionId: "z-old-child-1",
+            log: "Explore",
+          },
+          metadata: { zcodeStatus: "success", zcodeChildSessionId: "z-old-child-1" },
+        },
+      },
+      {
+        timestamp: "2023-11-14T22:13:20.500Z",
+        item: { id: "zcode-row-6", type: "assistant_message", text: "Summary from older turn" },
+      },
     ]);
     expect(result.subagents).toEqual([
       {
@@ -128,6 +149,33 @@ describe("readOlderHistory", () => {
         description: "Check older directory",
         status: "completed",
       },
+    ]);
+  });
+
+  it("gives a replayed item no time when ZCode stored none for its row", async () => {
+    const transport = createFakeTransport({
+      2: {
+        rows: [{ rowId: 1, kind: "userInput", text: "Earlier prompt" }],
+        atRevision: 4,
+        atLogEpoch: "epoch-1",
+        hasMore: false,
+      },
+    });
+    const snapshot = historySnapshotFrameSchema.parse({
+      payload: {
+        kind: "snapshot",
+        snapshot: {
+          logEpoch: "epoch-1",
+          revision: 4,
+          rows: { firstRowId: 1, window: [{ rowId: 2 }] },
+        },
+      },
+    });
+
+    const result = await readOlderHistory(transport, "z-sess-1", snapshot);
+
+    expect(result.items).toEqual([
+      { item: { id: "zcode-row-1", type: "user_message", text: "Earlier prompt" } },
     ]);
   });
 });

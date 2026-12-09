@@ -233,8 +233,13 @@ async function openSubsession(
       cwd: parent.workspacePath,
     });
 
-    for (const item of olderHistory.items) {
-      context.emit({ type: "timeline.item", sessionId: childId, item });
+    for (const { item, timestamp } of olderHistory.items) {
+      context.emit({
+        type: "timeline.item",
+        sessionId: childId,
+        item,
+        ...(timestamp ? { timestamp } : {}),
+      });
     }
 
     let sawTerminalTurn = false;

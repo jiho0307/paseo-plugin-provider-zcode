@@ -38,6 +38,7 @@ import {
 import { mapPermissionInteraction } from "./permissions";
 import { createProjectionRows, isTurnHeader } from "./projection-rows";
 import type { V4Row, V4TurnHeaderRow } from "./rows";
+import { rowTime } from "./timeline";
 import {
   descriptorFromSubagentRow,
   descriptorFromSubagentSummary,
@@ -538,7 +539,15 @@ export function createV4SessionProjection(
             ? rowProjection.projectBackgroundResult(row)
             : rowProjection.projectRow(row, activeTurnId);
           if (item) {
-            events.push({ type: "timeline.item", sessionId: paseoSessionId, item });
+            // Without a time Paseo shows a replayed message at the time it was replayed. Only the
+            // first snapshot is history Paseo may not have; a later one resends rows it has.
+            const timestamp = isInitialSnapshot ? rowTime(row) : undefined;
+            events.push({
+              type: "timeline.item",
+              sessionId: paseoSessionId,
+              item,
+              ...(timestamp ? { timestamp } : {}),
+            });
           }
         }
       }

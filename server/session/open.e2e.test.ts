@@ -419,6 +419,7 @@ async function open(
   requestId: string,
   persistence?: ProviderPersistence,
   mcpServers: Record<string, { type: "stdio"; command: string; args: string[] }> = {},
+  history: "skip" | "replay" = "skip",
 ): Promise<ProviderPersistence> {
   const settled = harness.waitEvent(
     `${requestId} to settle`,
@@ -440,7 +441,7 @@ async function open(
       mode: "yolo",
     },
     ...(persistence ? { persistence } : {}),
-    history: "skip",
+    history,
   });
   const event = await settled;
   if (event.type === "request.failed") {
@@ -737,6 +738,56 @@ describe("ZCode session E2E", () => {
           );
         } finally {
           await first.connection.close();
+        }
+      } finally {
+        await model.close();
+        rmSync(root, { recursive: true, force: true });
+      }
+    },
+    TEST_TIMEOUT_MS,
+  );
+
+  it(
+    "replays a stored message at the time ZCode created it",
+    async () => {
+      const root = mkdtempSync(join(tmpdir(), "zcode-open-time-"));
+      const workDir = join(root, "work");
+      mkdirSync(workDir, { recursive: true });
+      const model = await startModelServer();
+      const env = writeZCodeConfig(root, model.baseUrl, false);
+      try {
+        const sentAt = Date.now();
+        const first = await connect(env);
+        let persistence: ProviderPersistence;
+        try {
+          persistence = await open(first, workDir, "open-1");
+          const completed = first.waitEvent(
+            "the completed turn",
+            (event) => event.type === "session.turn" && event.state === "completed",
+          );
+          await prompt(first, "m-1", {
+            type: "message",
+            content: [{ type: "text", text: "Remember the time" }],
+          });
+          await completed;
+        } finally {
+          await first.connection.close();
+        }
+
+        const reopenedAt = Date.now();
+        const second = await connect(env);
+        try {
+          await open(second, workDir, "open-2", persistence, undefined, "replay");
+          const [replayed] = second.events.flatMap((event) =>
+            event.type === "timeline.item" && event.item.type === "user_message"
+              ? [{ text: event.item.text, at: Date.parse(event.timestamp ?? "") }]
+              : [],
+          );
+          expect(replayed?.text).toBe("Remember the time");
+          expect(replayed?.at).toBeGreaterThanOrEqual(sentAt);
+          expect(replayed?.at).toBeLessThanOrEqual(reopenedAt);
+        } finally {
+          await second.connection.close();
         }
       } finally {
         await model.close();

@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { conversationRowSchema } from "./rows";
-import { rowToTimelineItem } from "./timeline";
+import { rowTime, rowToTimelineItem } from "./timeline";
 
 describe("rowToTimelineItem", () => {
   it("maps historical rows directly via rowToTimelineItem for older history pages", () => {
@@ -280,5 +280,31 @@ describe("rowToTimelineItem", () => {
       },
       metadata: { zcodeStatus: "success" },
     });
+  });
+});
+
+describe("rowTime", () => {
+  it("formats a valid createdAt timestamp and ignores out-of-range values", () => {
+    const valid = conversationRowSchema.parse({
+      rowId: 1,
+      kind: "userInput",
+      text: "Hello",
+      createdAt: 1_700_000_000_000,
+    });
+    const outOfRange = conversationRowSchema.parse({
+      rowId: 2,
+      kind: "userInput",
+      text: "Hello",
+      createdAt: 1e20,
+    });
+    const missing = conversationRowSchema.parse({
+      rowId: 3,
+      kind: "userInput",
+      text: "Hello",
+    });
+
+    expect(rowTime(valid)).toBe("2023-11-14T22:13:20.000Z");
+    expect(rowTime(outOfRange)).toBeUndefined();
+    expect(rowTime(missing)).toBeUndefined();
   });
 });

@@ -317,8 +317,13 @@ export async function openSession(
       sessionId: input.sessionId,
       config: buildProviderConfigState(catalog, session),
     });
-    for (const item of olderItems) {
-      emit({ type: "timeline.item", sessionId: input.sessionId, item });
+    for (const { item, timestamp } of olderItems) {
+      emit({
+        type: "timeline.item",
+        sessionId: input.sessionId,
+        item,
+        ...(timestamp ? { timestamp } : {}),
+      });
     }
     for (const frame of pendingFrames) {
       if (frame.subscriptionId === session.subscriptionId) {

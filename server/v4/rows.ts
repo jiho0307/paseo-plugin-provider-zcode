@@ -9,6 +9,7 @@ const userInputSourceSchema = z.union([
 const userInputRowSchema = z.object({
   rowId: z.number(),
   kind: z.literal("userInput"),
+  createdAt: z.number().optional(),
   text: z.string(),
   origin: z.string().optional(),
   source: userInputSourceSchema.optional(),
@@ -18,6 +19,7 @@ const userInputRowSchema = z.object({
 const turnHeaderRowSchema = z.object({
   rowId: z.number(),
   kind: z.literal("turnHeader"),
+  createdAt: z.number().optional(),
   origin: z.string().optional(),
   originMeta: z
     .object({ backgroundSource: z.string(), workId: z.string(), title: z.string() })
@@ -39,6 +41,7 @@ const turnHeaderRowSchema = z.object({
 const assistantTextRowSchema = z.object({
   rowId: z.number(),
   kind: z.literal("assistantText"),
+  createdAt: z.number().optional(),
   text: z.string(),
   state: z.enum(["streaming", "complete", "interrupted", "failed"]).optional(),
 });
@@ -46,6 +49,7 @@ const assistantTextRowSchema = z.object({
 const reasoningRowSchema = z.object({
   rowId: z.number(),
   kind: z.literal("reasoning"),
+  createdAt: z.number().optional(),
   text: z.string(),
   state: z.enum(["streaming", "complete", "interrupted"]).optional(),
 });
@@ -53,6 +57,7 @@ const reasoningRowSchema = z.object({
 const toolCallRowSchema = z.object({
   rowId: z.number(),
   kind: z.literal("toolCall"),
+  createdAt: z.number().optional(),
   toolCallId: z.string(),
   toolName: z.string(),
   status: z.enum(["inputStreaming", "pendingApproval", "running", "success", "error", "cancelled"]),
@@ -78,6 +83,7 @@ const toolCallRowSchema = z.object({
 const subagentRowSchema = z.object({
   rowId: z.number(),
   kind: z.literal("subagent"),
+  createdAt: z.number().optional(),
   entityId: z.string().optional(),
   parentToolCallId: z.string().optional(),
   subagentType: z.string(),
@@ -91,6 +97,7 @@ const subagentRowSchema = z.object({
 const artifactRowSchema = z.object({
   rowId: z.number(),
   kind: z.literal("artifact"),
+  createdAt: z.number().optional(),
   displayName: z.string(),
   artifactType: z.string(),
   sizeBytes: z.number(),
@@ -107,6 +114,7 @@ const hookExecutionSchema = z.object({
 const hookInvocationRowSchema = z.object({
   rowId: z.number(),
   kind: z.literal("hookInvocation"),
+  createdAt: z.number().optional(),
   hookEventName: z.string(),
   state: z.enum(["running", "completed", "failed"]),
   executions: z.array(hookExecutionSchema),
@@ -196,6 +204,7 @@ export type V4TimelineMarker = z.infer<typeof timelineMarkerPayloadSchema>;
 const timelineMarkerRowSchema = z.object({
   rowId: z.number(),
   kind: z.literal("timelineMarker"),
+  createdAt: z.number().optional(),
   sourceCommandId: z.string().optional(),
   marker: timelineMarkerPayloadSchema,
 });
