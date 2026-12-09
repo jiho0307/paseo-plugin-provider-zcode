@@ -31,6 +31,7 @@ record is an event, not a step: most commits need none.
 - [19. Stand in for ZCode Desktop in the token exchange, and create no API key](0019-stand-in-for-zcode-desktop-in-the-token-exchange-and-create-no-api-key.md)
 - [20. Tell an official MCP server of the account on the strength of its destination](0020-tell-an-official-mcp-server-of-the-account-on-the-strength-of-its-destination.md)
 - [21. Clear goals through V3](0021-clear-goals-through-v3.md)
+- [22. List all directories through V3](0022-list-all-directories-through-v3.md)
 
 ## Writing a record
 

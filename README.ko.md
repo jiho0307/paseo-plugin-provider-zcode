@@ -125,7 +125,7 @@ paseo plugin logs paseo-plugin-provider-zcode
 
 ## 주요 기능
 
-- 새 ZCode 세션을 시작하거나 기존 세션을 이어서 작업할 수 있습니다. [같은 디렉터리의 기존 세션을 가져올 수도 있습니다](docs/known-limitations/session-import-limited-to-one-directory.md).
+- 새 ZCode 세션을 시작하거나 기존 세션을 이어서 작업할 수 있습니다. [기존 세션을 가져올 수도 있습니다](docs/known-limitations/session-import-across-directories-is-limited.md).
 - 모델, 사고 수준, 권한 모드, 플랜 모드를 선택할 수 있습니다.
 - 이미지 첨부, 할 일 목록, 서브에이전트, 컨텍스트 압축을 지원합니다. [세션이 유휴 상태이면 `/compact <지시>`로 압축 지시를 전달할 수 있습니다](docs/known-limitations/compact-with-instructions-requires-idle.md). 첨부한 이미지는 모델에 전달되지만 [타임라인에는 표시되지 않습니다](docs/known-limitations/attached-image-not-in-timeline.md).
 - 메시지 입력창에서 [백그라운드 작업을 확인하고 중지할 수 있습니다](docs/decisions/0008-background-work-pill.md).
@@ -135,9 +135,9 @@ paseo plugin logs paseo-plugin-provider-zcode
 
 ### 기존 ZCode 세션 가져오기
 
-세션을 시작했던 디렉터리의 Paseo 워크스페이스에서 **세션 가져오기**를 열고,
-가져오기 목록의 범위를 해당 디렉터리로 유지하세요. 전체 디렉터리 보기에서는 ZCode 세션이 표시되지
-않습니다. [세션 가져오기 범위](docs/known-limitations/session-import-limited-to-one-directory.md)
+세션을 시작했던 디렉터리의 Paseo 워크스페이스에서 **세션 가져오기**를 여세요.
+전체 디렉터리 보기에는 최근에 수정된 세션 200개만 표시되며, 마지막 응답의 미리보기도 표시되지
+않습니다. [세션 가져오기 범위](docs/known-limitations/session-import-across-directories-is-limited.md)
 
 가져온 세션은 ZCode에서 쓰던 설정이 아니라 작성란에 보이는 모델, 사고 수준, 모드로 시작합니다.
 이전과 같게 쓰려면 첫 메시지 전에 작성란에서 골라야 합니다.
@@ -154,29 +154,29 @@ Paseo 0.20.0이 정의한 provider capability와 이 플러그인의 지원 현�
 일반 메시지를 보내려면 `prompt.message`가 필요합니다. 나머지는 선택 항목이며,
 Paseo와 지원 여부를 협의한 뒤 해당 기능을 사용할 수 있습니다.
 
-| Capability                    | 필수 여부 | 지원 | 비고                                                                                                                                                                                                                                      |
-| ----------------------------- | --------- | ---- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `prompt.message`              | 필수      | ✅   |                                                                                                                                                                                                                                           |
-| `prompt.command`              | 선택      | ✅   |                                                                                                                                                                                                                                           |
-| `prompt.image`                | 선택      | ✅   | 인라인 이미지를 ZCode V4로 업로드합니다. 이미지당 최대 20 MiB를 지원합니다.                                                                                                                                                               |
-| `prompt.output_schema`        | 선택      | ❌   | [ZCode V4에 출력 스키마 필드가 없음](docs/known-limitations/prompt-output-schemas-unsupported.md)                                                                                                                                         |
-| `prompt.steer`                | 선택      | ✅   | ZCode는 이미지나 파일이 첨부된 메시지를 큐에 넣어 별도 턴에서 처리합니다.                                                                                                                                                                 |
-| `session.archive`             | 선택      | ❌   | [CLI에서 ZCode 보관 상태를 변경할 수 없음](docs/known-limitations/zcode-session-archive-unsupported.md)                                                                                                                                   |
-| `session.can_stop_runtime`    | 선택      | ✅   | ZCode에 실행 중인 백그라운드 작업, 대기 중인 입력, 활성 목표(goal)가 있으면 런타임을 유지합니다. 오류 이후 활성 상태로 남은 목표는 일시 중지할 때까지 런타임을 유지합니다.                                                                |
-| `session.configure`           | 선택      | ✅   |                                                                                                                                                                                                                                           |
-| `session.launch_wrap`         | 선택      | ❌   | Paseo는 세션별 프로세스를 시작할 때 래퍼를 적용합니다. 같은 연결의 모든 세션은 ZCode app-server 프로세스 하나를 공유하므로 세션별로 래퍼를 적용할 수 없습니다. 플러그인이 세션별 프로세스 구조로 바뀌지 않는 한 다시 검토하지 않습니다.   |
-| `session.list`                | 선택      | ✅   | [한 디렉터리에서만 가져올 수 있음](docs/known-limitations/session-import-limited-to-one-directory.md), [초기 인덱스에는 디렉터리당 최대 200개 세션이 포함됨](docs/known-limitations/session-import-cold-index-limited-to-200-sessions.md) |
-| `session.metrics`             | 선택      | ✅   | 현재 런타임의 누적 토큰 사용량과 마지막 모델 응답의 캐시 적중률을 보고하고, 성공한 실시간 턴에 메트릭을 표시합니다.                                                                                                                       |
-| `session.persistence`         | 선택      | ✅   | [세션 재개 시 MCP 복원](docs/decisions/0010-restore-mcp-before-v4-subscription.md)                                                                                                                                                        |
-| `session.revert.both`         | 선택      | ❌   | [ZCode는 파일과 기록을 되돌린 뒤 편집한 최신 사용자 입력을 다시 실행함](docs/known-limitations/session-revert-unsupported.md)                                                                                                             |
-| `session.revert.conversation` | 선택      | ❌   | [ZCode는 최신 사용자 입력을 편집해 다시 실행할 때 기록을 잘라냄](docs/known-limitations/session-revert-unsupported.md)                                                                                                                    |
-| `session.revert.files`        | 선택      | ❌   | [ZCode는 한 턴의 파일 변경만 복원함](docs/known-limitations/session-revert-unsupported.md)                                                                                                                                                |
-| `session.subsession`          | 선택      | ✅   |                                                                                                                                                                                                                                           |
-| `session.unarchive`           | 선택      | ❌   | [CLI에서 ZCode 보관 상태를 변경할 수 없음](docs/known-limitations/zcode-session-archive-unsupported.md)                                                                                                                                   |
-| `permission`                  | 선택      | ✅   |                                                                                                                                                                                                                                           |
-| `permission.tool_policy`      | 선택      | ✅   |                                                                                                                                                                                                                                           |
-| `request.cancel`              | 선택      | ❌   | 카탈로그 조회와 런타임 종료 가능 여부 확인은 동기적으로 처리하므로 실행 중에 취소할 수 없습니다. 두 작업이 취소 가능해지면 다시 검토합니다.                                                                                               |
-| `timeline.plugin`             | 선택      | ❌   | Paseo 기본 도구 UI에서 셸 명령과 출력을 볼 수 있으며, 별도 렌더링이 필요한 ZCode V4 `artifact` 행은 확인되지 않았습니다. 기본 도구 UI로 표시하기 어려운 요구와 그에 대한 ZCode V4 행 데이터가 함께 확인되면 다시 검토합니다.              |
+| Capability                    | 필수 여부 | 지원 | 비고                                                                                                                                                                                                                                                          |
+| ----------------------------- | --------- | ---- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `prompt.message`              | 필수      | ✅   |                                                                                                                                                                                                                                                               |
+| `prompt.command`              | 선택      | ✅   |                                                                                                                                                                                                                                                               |
+| `prompt.image`                | 선택      | ✅   | 인라인 이미지를 ZCode V4로 업로드합니다. 이미지당 최대 20 MiB를 지원합니다.                                                                                                                                                                                   |
+| `prompt.output_schema`        | 선택      | ❌   | [ZCode V4에 출력 스키마 필드가 없음](docs/known-limitations/prompt-output-schemas-unsupported.md)                                                                                                                                                             |
+| `prompt.steer`                | 선택      | ✅   | ZCode는 이미지나 파일이 첨부된 메시지를 큐에 넣어 별도 턴에서 처리합니다.                                                                                                                                                                                     |
+| `session.archive`             | 선택      | ❌   | [CLI에서 ZCode 보관 상태를 변경할 수 없음](docs/known-limitations/zcode-session-archive-unsupported.md)                                                                                                                                                       |
+| `session.can_stop_runtime`    | 선택      | ✅   | ZCode에 실행 중인 백그라운드 작업, 대기 중인 입력, 활성 목표(goal)가 있으면 런타임을 유지합니다. 오류 이후 활성 상태로 남은 목표는 일시 중지할 때까지 런타임을 유지합니다.                                                                                    |
+| `session.configure`           | 선택      | ✅   |                                                                                                                                                                                                                                                               |
+| `session.launch_wrap`         | 선택      | ❌   | Paseo는 세션별 프로세스를 시작할 때 래퍼를 적용합니다. 같은 연결의 모든 세션은 ZCode app-server 프로세스 하나를 공유하므로 세션별로 래퍼를 적용할 수 없습니다. 플러그인이 세션별 프로세스 구조로 바뀌지 않는 한 다시 검토하지 않습니다.                       |
+| `session.list`                | 선택      | ✅   | [전체 디렉터리 보기에는 최대 200개 세션이 표시됨](docs/known-limitations/session-import-across-directories-is-limited.md), [초기 인덱스에는 디렉터리당 최대 200개 세션이 포함됨](docs/known-limitations/session-import-cold-index-limited-to-200-sessions.md) |
+| `session.metrics`             | 선택      | ✅   | 현재 런타임의 누적 토큰 사용량과 마지막 모델 응답의 캐시 적중률을 보고하고, 성공한 실시간 턴에 메트릭을 표시합니다.                                                                                                                                           |
+| `session.persistence`         | 선택      | ✅   | [세션 재개 시 MCP 복원](docs/decisions/0010-restore-mcp-before-v4-subscription.md)                                                                                                                                                                            |
+| `session.revert.both`         | 선택      | ❌   | [ZCode는 파일과 기록을 되돌린 뒤 편집한 최신 사용자 입력을 다시 실행함](docs/known-limitations/session-revert-unsupported.md)                                                                                                                                 |
+| `session.revert.conversation` | 선택      | ❌   | [ZCode는 최신 사용자 입력을 편집해 다시 실행할 때 기록을 잘라냄](docs/known-limitations/session-revert-unsupported.md)                                                                                                                                        |
+| `session.revert.files`        | 선택      | ❌   | [ZCode는 한 턴의 파일 변경만 복원함](docs/known-limitations/session-revert-unsupported.md)                                                                                                                                                                    |
+| `session.subsession`          | 선택      | ✅   |                                                                                                                                                                                                                                                               |
+| `session.unarchive`           | 선택      | ❌   | [CLI에서 ZCode 보관 상태를 변경할 수 없음](docs/known-limitations/zcode-session-archive-unsupported.md)                                                                                                                                                       |
+| `permission`                  | 선택      | ✅   |                                                                                                                                                                                                                                                               |
+| `permission.tool_policy`      | 선택      | ✅   |                                                                                                                                                                                                                                                               |
+| `request.cancel`              | 선택      | ❌   | 카탈로그 조회와 런타임 종료 가능 여부 확인은 동기적으로 처리하므로 실행 중에 취소할 수 없습니다. 두 작업이 취소 가능해지면 다시 검토합니다.                                                                                                                   |
+| `timeline.plugin`             | 선택      | ❌   | Paseo 기본 도구 UI에서 셸 명령과 출력을 볼 수 있으며, 별도 렌더링이 필요한 ZCode V4 `artifact` 행은 확인되지 않았습니다. 기본 도구 UI로 표시하기 어려운 요구와 그에 대한 ZCode V4 행 데이터가 함께 확인되면 다시 검토합니다.                                  |
 
 ZCode 도구 호출은 Paseo 타임라인에서 다음과 같이 표시됩니다.
 
@@ -203,7 +203,8 @@ stdio를 통해 주로 ZCode Protocol V4로 통신합니다. [세션 전체에�
 [세션 재개 시 MCP를 복원하기 위해](docs/decisions/0010-restore-mcp-before-v4-subscription.md) V3의 `session/create`와
 `session/resume`을 사용하고, [압축 지시를 전달할 때](docs/decisions/0011-forward-custom-compaction-instructions.md)는
 V3의 `session/compact`를 사용합니다. [목표를 지울 때](docs/decisions/0021-clear-goals-through-v3.md)는 V3의
-`session/goal`을 사용합니다.
+`session/goal`을, [모든 디렉터리의 세션을 나열할 때](docs/decisions/0022-list-all-directories-through-v3.md)는 V3의
+`session/list`를 사용합니다.
 Paseo는 설치 시 데몬 호스트에서 `npm ci`로 런타임 의존성을 설치합니다.
 
 플러그인은 샌드박스 없이 데몬 사용자 권한으로 실행됩니다. `app-server` 인증에 사용하는 ZCode 로컬

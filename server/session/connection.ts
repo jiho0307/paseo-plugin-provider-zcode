@@ -22,6 +22,7 @@ import { sendPrompt } from "./prompt";
 import type { QueuedInputsFactory } from "./queued-inputs";
 import { applySessionFrame, resyncForPrompt, type FrameRecoveryContext } from "./recovery";
 import type { ActiveSession, SessionFrame } from "./state";
+import { readStoredSessions, type ListedSession } from "./stored-sessions";
 import {
   closeDescendants,
   isSubsessionEvent,
@@ -452,28 +453,29 @@ export async function createConnection(
     input: Extract<ProviderInput, { type: "sessions" }>,
   ): Promise<void> {
     try {
-      const cwd = input.cwd;
-      const entries = cwd ? await readSessionsIndex(await liveTransport(), cwd) : [];
+      const { cwd } = input;
+      const live = await liveTransport();
+      const entries: ListedSession[] = cwd
+        ? (await readSessionsIndex(live, cwd)).map((entry) => ({ ...entry, cwd }))
+        : await readStoredSessions(live);
       const query = input.query?.trim().toLowerCase();
-      const sessions = cwd
-        ? entries
-            .filter(
-              ({ title, lastAssistantPreview }) =>
-                !query ||
-                [title, lastAssistantPreview, basename(cwd)].some((value) =>
-                  value?.toLowerCase().includes(query),
-                ),
-            )
-            .sort((a, b) => b.lastActivityAt - a.lastActivityAt)
-            .slice(0, input.limit)
-            .map(({ sessionId, title, lastAssistantPreview, lastActivityAt }) => ({
-              persistence: { version: 1, data: { zcodeSessionId: sessionId, workspacePath: cwd } },
-              cwd,
-              title,
-              ...(lastAssistantPreview ? { description: lastAssistantPreview } : {}),
-              updatedAt: new Date(lastActivityAt).toISOString(),
-            }))
-        : [];
+      const sessions = entries
+        .filter(
+          (entry) =>
+            !query ||
+            [entry.title, entry.lastAssistantPreview, basename(entry.cwd)].some((value) =>
+              value?.toLowerCase().includes(query),
+            ),
+        )
+        .sort((a, b) => b.lastActivityAt - a.lastActivityAt)
+        .slice(0, input.limit)
+        .map(({ sessionId, title, lastAssistantPreview, lastActivityAt, cwd: workspacePath }) => ({
+          persistence: { version: 1, data: { zcodeSessionId: sessionId, workspacePath } },
+          cwd: workspacePath,
+          title,
+          ...(lastAssistantPreview ? { description: lastAssistantPreview } : {}),
+          updatedAt: new Date(lastActivityAt).toISOString(),
+        }));
       emit({ type: "sessions", requestId: input.requestId, sessions });
       emit({ type: "request.completed", requestId: input.requestId });
     } catch (error) {

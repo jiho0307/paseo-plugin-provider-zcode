@@ -143,7 +143,7 @@ paseo plugin logs paseo-plugin-provider-zcode
 
 ## Features
 
-- Start or resume ZCode sessions in Paseo and [import saved sessions from the same directory](docs/known-limitations/session-import-limited-to-one-directory.md).
+- Start or resume ZCode sessions in Paseo and [import saved sessions](docs/known-limitations/session-import-across-directories-is-limited.md).
 - Choose a model, thinking level, permission mode, and plan mode.
 - Attach images and use todos, subagents, and context compaction. [Use `/compact <instructions>` when the session is idle](docs/known-limitations/compact-with-instructions-requires-idle.md). An attached image reaches the model but [does not appear in the timeline](docs/known-limitations/attached-image-not-in-timeline.md).
 - [View and stop background work](docs/decisions/0008-background-work-pill.md) from the composer.
@@ -154,8 +154,8 @@ paseo plugin logs paseo-plugin-provider-zcode
 ### Import an existing ZCode session
 
 Open **Import session** from the Paseo workspace for the directory where the session started.
-Keep the picker scoped to that directory. The **All directories** view does not list ZCode
-sessions. [Session import scope](docs/known-limitations/session-import-limited-to-one-directory.md)
+The **All directories** view lists only the 200 most recently updated sessions, without reply
+previews. [Session import scope](docs/known-limitations/session-import-across-directories-is-limited.md)
 
 The session starts with the model, thinking level and mode that the composer shows, not with the
 ones it was used with in ZCode. Choose them before the first message to continue as before.
@@ -183,7 +183,7 @@ and enable specific features when negotiated with Paseo.
 | `session.can_stop_runtime`    | Optional    | ✅     | Keeps the runtime while ZCode has running background work, queued input, or an active goal. A goal left active after an error holds the runtime until it is paused.                                                                                                   |
 | `session.configure`           | Optional    | ✅     |                                                                                                                                                                                                                                                                       |
 | `session.launch_wrap`         | Optional    | ❌     | Paseo applies the wrapper when starting a process for an individual session. All sessions on a provider connection share one ZCode app-server process, so a wrapper cannot be applied per session. Not revisited unless the plugin moves to one process per session.  |
-| `session.list`                | Optional    | ✅     | [Import is limited to one directory](docs/known-limitations/session-import-limited-to-one-directory.md), [the cold index includes up to 200 sessions per directory](docs/known-limitations/session-import-cold-index-limited-to-200-sessions.md)                      |
+| `session.list`                | Optional    | ✅     | [All directories lists up to 200 sessions](docs/known-limitations/session-import-across-directories-is-limited.md), [the cold index includes up to 200 sessions per directory](docs/known-limitations/session-import-cold-index-limited-to-200-sessions.md)           |
 | `session.metrics`             | Optional    | ✅     | Reports cumulative token usage for the current runtime and the cache hit of the last model reply, and adds metrics to successful live turns.                                                                                                                          |
 | `session.persistence`         | Optional    | ✅     | [MCP restoration on resume](docs/decisions/0010-restore-mcp-before-v4-subscription.md).                                                                                                                                                                               |
 | `session.revert.both`         | Optional    | ❌     | [ZCode couples file restoration and history trimming with rerunning the latest user input](docs/known-limitations/session-revert-unsupported.md)                                                                                                                      |
@@ -222,7 +222,8 @@ uses V3 `session/create` and `session/resume` to
 [hide the ZCode Cron tools](docs/decisions/0007-hide-the-zcode-cron-tools.md) for the whole session
 and to [restore MCP servers before subscribing](docs/decisions/0010-restore-mcp-before-v4-subscription.md),
 V3 `session/compact` to [pass custom compaction instructions](docs/decisions/0011-forward-custom-compaction-instructions.md),
-and V3 `session/goal` to [clear goals](docs/decisions/0021-clear-goals-through-v3.md).
+V3 `session/goal` to [clear goals](docs/decisions/0021-clear-goals-through-v3.md), and V3
+`session/list` to [list the sessions of all directories](docs/decisions/0022-list-all-directories-through-v3.md).
 On installation, Paseo runs `npm ci` on the daemon host to install runtime dependencies.
 
 The plugin runs unsandboxed with the daemon user's permissions. It uses read-only access to

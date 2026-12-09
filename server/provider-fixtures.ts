@@ -26,6 +26,7 @@ export function createFakeZCodeTransport(initialFrame?: ZCodeNotification) {
   let recoveryFrame: ZCodeNotification | undefined;
   let permissionAck: unknown = { status: "accepted" };
   let cancelAck: unknown = { status: "accepted" };
+  let storedSessions: unknown[] = [];
   let promptAck: unknown = { status: "accepted", commandId: "cmd-next" };
   let compactState: "accepted" | "already_running" = "accepted";
   let goalResponse = "Goal cleared.";
@@ -58,6 +59,8 @@ export function createFakeZCodeTransport(initialFrame?: ZCodeNotification) {
         }
       } else if (method === "session/create") {
         result = { session: { sessionId: "zcode-sess-1" } };
+      } else if (method === "session/list") {
+        result = { sessions: storedSessions };
       } else if (method === "session/goal") {
         result = { response: goalResponse, snapshot: {} };
       } else if (method === "session/compact") {
@@ -197,6 +200,9 @@ export function createFakeZCodeTransport(initialFrame?: ZCodeNotification) {
     },
     setCommandQuery(result: unknown) {
       commandQuery = result;
+    },
+    setStoredSessions(sessions: unknown[]) {
+      storedSessions = sessions;
     },
     setCancelAck(ack: unknown) {
       cancelAck = ack;

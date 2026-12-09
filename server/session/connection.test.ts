@@ -267,14 +267,11 @@ describe("a connection whose ZCode process ended", () => {
     const closed = events.length;
 
     await connection.send({ type: "catalog", requestId: "catalog-1" });
-    await connection.send({ type: "sessions", requestId: "list-1" });
     await flushMicrotasks();
 
     expect(events.slice(closed)).toEqual([
       { type: "catalog", requestId: "catalog-1", catalog: { models: [], modes: [] } },
       { type: "request.completed", requestId: "catalog-1" },
-      { type: "sessions", requestId: "list-1", sessions: [] },
-      { type: "request.completed", requestId: "list-1" },
     ]);
     expect(first.calls).toHaveLength(4);
     expect(started).toEqual([first]);
