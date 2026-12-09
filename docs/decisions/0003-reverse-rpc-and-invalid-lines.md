@@ -29,7 +29,7 @@ process.
 - Ignoring unsupported requests: ZCode kept the turn running until a 30 second timeout.
 - Closing the transport on a bad line: that ends every session that shares the process, while all
   that was lost is the line itself. A later frame exposes the loss, and
-  [record 2](0002-resynchronize-on-frame-gaps.md) resynchronizes the conversation.
+  [Record 2](0002-resynchronize-on-frame-gaps.md) resynchronizes the conversation.
 - Validating the four envelope kinds as one union: the reason then said no more than `Invalid
   input`. The transport now tells the kind from the line's keys and validates against that schema.
 

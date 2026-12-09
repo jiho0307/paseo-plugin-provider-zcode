@@ -39,7 +39,8 @@ record is an event, not a step: most commits need none.
 - English only. The first line is `# N. Title`. Refer to a record by its number and title, and
   link to its file path from other documents and code comments.
 - Edit a record in place. When a later record replaces it, do not delete it; change its status line
-  to `Superseded by [NNNN](...)`, linking the newer record's file.
+  to `Superseded by [NNNN](...)`, linking the newer record's file. When it stops applying with no
+  newer record, change its status line to `No longer in force since <date>.` and say why.
 - Keep measurement tables, test counts, and the line numbers of other repositories out. Name the
   versions and the date a record was verified against instead.
 - Keep a record within 40 lines.

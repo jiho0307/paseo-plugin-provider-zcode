@@ -32,7 +32,7 @@
 | 구성 요소                        | 최소 버전 |
 | -------------------------------- | --------- |
 | Paseo                            | 0.20.0    |
-| ZCode CLI (ZCode Desktop에 포함) | 0.18.3    |
+| ZCode CLI (ZCode Desktop에 포함) | 0.18.4    |
 
 > [!NOTE]
 > 전체 로그인과 모델 세션 동작은 Linux(Paseo 0.20.2, ZCode Desktop 4.2.0 / CLI 0.18.4)에서 검증했습니다. macOS와 Windows는 [CI](https://github.com/jiho0307/paseo-plugin-provider-zcode/actions/workflows/install-check.yml)에서 공식 패키지 설치와 키링 접근을 확인했으며, 플랫폼 관련 문제가 있으면 이슈로 제보해 주세요.
@@ -42,9 +42,9 @@
 ZCode가 프로바이더 목록에 보이지 않으면 `paseo plugin ls`로 대상 데몬에서 플러그인이
 실행 중인지 확인하세요. 같은 호스트에서 ZCode Desktop에 로그인했는지도 확인하세요.
 
-로그인했는데도 계정 모델이 목록에 보이지 않으면, 플러그인이 ZCode Desktop이 로그인을 봉인할 때 쓴 키를 읽지 못한 것입니다. 이 키는 OS 키링에 있고, ZCode Desktop이 첫 로그인 때 쓸 수 있는 키링을 찾지 못했으면 `credentials.json` 옆의 비공개 파일 `credential-secret`에 있습니다. `paseo plugin logs paseo-plugin-provider-zcode` 명령으로 불러오지 못한 키링 바인딩과 읽지 못한 키링, ZCode가 거부하는 비밀 파일이나 실행 설정을 확인할 수 있습니다.
+로그인했는데도 계정 모델이 목록에 보이지 않으면, ZCode Desktop이 로그인 정보를 봉인할 때 쓴 키를 플러그인이 읽지 못한 것입니다. 이 키는 OS 키링에 있고, ZCode Desktop이 첫 로그인 때 쓸 수 있는 키링을 찾지 못했으면 `credentials.json` 옆의 비공개 파일 `credential-secret`에 있습니다. `paseo plugin logs paseo-plugin-provider-zcode` 명령으로 불러오지 못한 키링 바인딩과 읽지 못한 키링, ZCode가 거부하는 비밀 파일이나 실행 설정을 확인할 수 있습니다.
 
-턴이 `No zcode-api-key found`로 끝나면 로그인한 뒤 ZCode Desktop에서 프롬프트를 아직 한 번도 보내지 않았기 때문입니다. ZCode Desktop은 첫 프롬프트로 토큰을 요청할 때 그 키를 만들며, 플러그인은 그 키로 토큰만 요청할 뿐 키를 새로 만들지 않습니다. ZCode Desktop에서 프롬프트를 한 번 보낸 뒤 다시 시도하세요. 자세한 내용은 [알려진 제약사항](docs/known-limitations/account-models-need-a-prompt-in-zcode-desktop.md)을 참고하세요.
+턴이 `No zcode-api-key found`로 끝나면 로그인한 뒤 ZCode Desktop에서 프롬프트를 아직 한 번도 보내지 않았기 때문입니다. `zcode-api-key`는 ZCode Desktop이 첫 프롬프트를 보내면서 토큰을 요청할 때 만들어집니다. 플러그인은 이 키로 토큰을 요청하기만 하고, 키를 새로 만들지는 않습니다. ZCode Desktop에서 프롬프트를 한 번 보낸 뒤 다시 시도하세요. 자세한 내용은 [알려진 제한 사항](docs/known-limitations/account-models-need-a-prompt-in-zcode-desktop.md)을 참고하세요.
 
 ### 플러그인이 ZCode를 찾는 위치
 
@@ -56,7 +56,7 @@ ZCode가 프로바이더 목록에 보이지 않으면 `paseo plugin ls`로 대�
 | Windows | `%LOCALAPPDATA%\Programs\ZCode`, `%ProgramFiles%\ZCode`, 그다음은 설치 프로그램이 레지스트리에 적은 설치 디렉터리 |
 | Linux   | `/opt/ZCode`(공식 .deb, .rpm, pacman 패키지), `/usr/share/zcode`, `/usr/lib/zcode`(AUR `zcode-bin`)               |
 
-찾는 시점은 플러그인이 로드될 때 한 번입니다. ZCode를 나중에 설치했다면 `paseo plugin reload paseo-plugin-provider-zcode`를 실행하세요. 열려 있는 연결은 시작할 때의 ZCode 릴리스로 계속 도니, ZCode를 업데이트한 뒤에도 같은 명령을 실행하세요. 플러그인을 다시 로드하면 이 플러그인으로 실행 중인 모든 에이전트의 ZCode 프로세스와 백그라운드 작업·서브에이전트가 함께 종료되므로 진행 중인 작업이 끝난 뒤 실행하세요. 자세한 내용은 [알려진 제약사항](docs/known-limitations/plugin-reload-ends-running-work.md)을 참고하세요.
+찾는 시점은 플러그인이 로드될 때 한 번입니다. ZCode를 나중에 설치했다면 `paseo plugin reload paseo-plugin-provider-zcode`를 실행하세요. 열려 있는 연결은 시작할 때의 ZCode 릴리스로 계속 실행되므로 ZCode를 업데이트한 뒤에도 같은 명령을 실행하세요. 플러그인을 다시 로드하면 이 플러그인으로 실행 중인 모든 에이전트의 ZCode 프로세스와 백그라운드 작업·서브에이전트가 함께 종료되므로 진행 중인 작업이 끝난 뒤 실행하세요. 자세한 내용은 [알려진 제한 사항](docs/known-limitations/plugin-reload-ends-running-work.md)을 참고하세요.
 
 ### 다른 설치본 사용하기
 
@@ -100,10 +100,10 @@ paseo daemon config set agents.providers '{"zcode":{"command":["node","/path/to/
 
 | 변수                                  | 역할                                                                                                                                                                                                                          |
 | ------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `ZCODE_DATA_BASE_DIR`                 | 홈 디렉터리 대신 `.zcode`가 들어 있는 디렉터리                                                                                                                                                                                |
-| `ZCODE_BUILTIN_PROVIDER_CONFIG_FILE`  | ZCode 설치에 들어 있는 `config/provider/zcode-builtin.json` 대신 읽을 내장 provider 설정                                                                                                                                      |
-| `ZCODE_PERSONAL_PROVIDER_CONFIG_FILE` | `.zcode/v2/provider_config.json` 대신 읽을 personal provider 설정                                                                                                                                                             |
-| `ZCODE_APP_VERSION`                   | ZCode Desktop 설치본의 버전 대신 모델 요청에 붙일 버전                                                                                                                                                                        |
+| `ZCODE_DATA_BASE_DIR`                 | 홈 디렉터리 대신 `.zcode`가 들어 있는 디렉터리입니다.                                                                                                                                                                         |
+| `ZCODE_BUILTIN_PROVIDER_CONFIG_FILE`  | ZCode 설치에 들어 있는 `config/provider/zcode-builtin.json` 대신 읽을 내장 provider 설정입니다.                                                                                                                               |
+| `ZCODE_PERSONAL_PROVIDER_CONFIG_FILE` | `.zcode/v2/provider_config.json` 대신 읽을 personal provider 설정입니다.                                                                                                                                                      |
+| `ZCODE_APP_VERSION`                   | ZCode Desktop 설치본의 버전 대신 모델 요청에 붙일 버전입니다.                                                                                                                                                                 |
 | `ZCODE_CREDENTIAL_SECRET`             | `enc:v2:env:` 항목을 봉인하는 ZCode의 관리 비밀입니다. `enc:v1:` 항목도 이 비밀로 먼저 열고, 이어서 플랫폼과 홈 디렉터리, 사용자에서 만든 값으로 엽니다.                                                                      |
 | `ZCODE_CREDENTIAL_SECRET_FILE`        | 관리 비밀이 든 파일입니다. 자격 증명 파일 옆의 `credential-secret` 대신 이 파일을 읽습니다. 두 변수를 모두 설정했거나 이 파일에 32바이트에서 4096바이트 사이의 비밀이 들어 있지 않으면 ZCode는 자격 증명 저장소를 거부합니다. |
 
@@ -129,7 +129,7 @@ paseo plugin logs paseo-plugin-provider-zcode
 - 모델, 사고 수준, 권한 모드, 플랜 모드를 선택할 수 있습니다.
 - 이미지 첨부, 할 일 목록, 서브에이전트, 컨텍스트 압축을 지원합니다. [세션이 유휴 상태이면 `/compact <지시>`로 압축 지시를 전달할 수 있습니다](docs/known-limitations/compact-with-instructions-requires-idle.md). 첨부한 이미지는 모델에 전달되지만 [타임라인에는 표시되지 않습니다](docs/known-limitations/attached-image-not-in-timeline.md).
 - 메시지 입력창에서 [백그라운드 작업을 확인하고 중지할 수 있습니다](docs/decisions/0008-background-work-pill.md).
-- 새 세션과 재개한 세션에서 Paseo와 ZCode의 MCP 서버를 사용할 수 있습니다. [V4 구독 전 MCP를 복원하는 방식](docs/decisions/0010-restore-mcp-before-v4-subscription.md)입니다.
+- 새 세션과 재개한 세션에서 Paseo와 ZCode의 MCP 서버를 사용할 수 있습니다. 복원 방식은 [V4 구독 전 MCP 복원](docs/decisions/0010-restore-mcp-before-v4-subscription.md)을 참고하세요.
 - ZCode Desktop에서 로그인한 Z.ai 또는 BigModel Coding Plan 계정을 사용할 수 있습니다.
 - Paseo에서 Z.ai 사용량을 확인할 수 있습니다.
 
@@ -198,9 +198,9 @@ ZCode 도구 호출은 Paseo 타임라인에서 다음과 같이 표시됩니다
 
 ## 개발
 
-플러그인은 설치된 ZCode Desktop의 `zcode.cjs`를 데몬 프로세스의 런타임으로 `app-server --stdio`로 실행하고,
+플러그인은 설치된 ZCode Desktop의 `zcode.cjs`를 데몬 프로세스의 런타임으로 실행해 `app-server --stdio`를 띄우고,
 stdio를 통해 주로 ZCode Protocol V4로 통신합니다. [세션 전체에서 ZCode Cron 도구를 숨기고](docs/decisions/0007-hide-the-zcode-cron-tools.md)
-[세션 재개 시 MCP를 복원하기 위해](docs/decisions/0010-restore-mcp-before-v4-subscription.md) V3의 `session/create`와
+[세션을 재개할 때 MCP를 복원하기 위해](docs/decisions/0010-restore-mcp-before-v4-subscription.md) V3의 `session/create`와
 `session/resume`을 사용하고, [압축 지시를 전달할 때](docs/decisions/0011-forward-custom-compaction-instructions.md)는
 V3의 `session/compact`를 사용합니다. [목표를 지울 때](docs/decisions/0021-clear-goals-through-v3.md)는 V3의
 `session/goal`을, [모든 디렉터리의 세션을 나열할 때](docs/decisions/0022-list-all-directories-through-v3.md)는 V3의

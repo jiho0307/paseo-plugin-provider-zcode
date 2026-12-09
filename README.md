@@ -32,7 +32,7 @@ The plugin uses the ZCode Desktop runtime and sign-in on the host that runs the 
 | Component                              | Minimum version |
 | -------------------------------------- | --------------- |
 | Paseo                                  | 0.20.0          |
-| ZCode CLI (bundled with ZCode Desktop) | 0.18.3          |
+| ZCode CLI (bundled with ZCode Desktop) | 0.18.4          |
 
 > [!NOTE]
 > End-to-end sign-in and model sessions are verified on Linux (Paseo 0.20.2, ZCode Desktop 4.2.0 / CLI 0.18.4). Official package detection and keyring access on macOS and Windows are verified in [CI](https://github.com/jiho0307/paseo-plugin-provider-zcode/actions/workflows/install-check.yml); please open an issue if you hit platform-specific problems.
@@ -51,7 +51,7 @@ not be loaded, a keyring that could not be read, and a secret file or a launch t
 If a turn ends with `No zcode-api-key found`, no prompt was sent in ZCode Desktop since the
 sign-in. ZCode Desktop creates that key when it first asks ZCode for a token, which its first
 prompt makes it do; the plugin asks for a token for that key and creates none. Send a prompt in
-ZCode Desktop, then the turn again; see the
+ZCode Desktop, then retry the turn; see the
 [known limitation](docs/known-limitations/account-models-need-a-prompt-in-zcode-desktop.md).
 
 ### Where the plugin looks for ZCode
@@ -233,9 +233,8 @@ that subprocess's credential values with the key ZCode Desktop would use, which 
 OS keyring or the secret of the private file `credential-secret`
 ([Record 16](docs/decisions/0016-take-the-key-of-enc-v2-env-values-from-the-managed-secret-of-zcode.md)).
 A store that ZCode refuses is refused as well, and the plugin log names the reason. It writes
-neither the keyring, nor that file, nor the credential files. Tokens stay on the daemon
-host. The OS keyring is
-asked asynchronously, and what it answered is remembered for the process
+neither the keyring, nor that file, nor the credential files. Tokens stay on the daemon host.
+The OS keyring is asked asynchronously, and what it answered is remembered for the process
 ([Record 14](docs/decisions/0014-ask-the-os-keyring-asynchronously-and-remember-its-key.md)).
 
 Clone and install the plugin from the local checkout.

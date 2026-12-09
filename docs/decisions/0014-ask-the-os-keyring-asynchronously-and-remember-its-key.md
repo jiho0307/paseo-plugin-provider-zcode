@@ -6,8 +6,8 @@ In force since 2026-12-07. Verified against ZCode Desktop 4.1.2 (ZCode CLI 0.18.
 ## Context
 
 ZCode Desktop keeps the key of `credentials.json` in the OS keyring. Reading it may block on a
-macOS prompt or fail when the store is locked. The decrypted file is needed for the synchronous
-model catalog and for the cipher of
+macOS prompt or fail when the store is locked. The decrypted file is needed for the model catalog
+and for the cipher of
 [Record 13](0013-serve-the-credential-cipher-that-app-server-delegates-to-its-host.md).
 
 ## Decision

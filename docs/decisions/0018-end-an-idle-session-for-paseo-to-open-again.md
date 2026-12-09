@@ -4,10 +4,9 @@ In force since 2026-12-08. Verified against ZCode 4.1.2-1 (CLI 0.18.3) and Paseo
 
 ## Context
 
-ZCode keeps a session in memory while anything subscribes to it, and runs the MCP servers of that
-session for as long. It reclaims a session only when nobody subscribes to it and nothing runs in
-it, ten minutes later. Paseo keeps a provider session until its idle cleanup closes it after an
-hour, so an agent that was merely open held the MCP servers of its session for over an hour.
+ZCode keeps a session and its MCP servers running while anything subscribes to it, and reclaims it
+ten minutes after nobody subscribes and nothing runs in it. Paseo closes an idle provider session
+after an hour, so an agent that was merely open held its MCP servers for over an hour.
 
 A session that ZCode has stored opens again on demand
 ([Record 10](0010-restore-mcp-before-v4-subscription.md)). One without input is not stored yet, and
@@ -15,16 +14,15 @@ is gone once reclaimed.
 
 ## Decision
 
-- Fifteen minutes after a session with a user message and nothing to do, which is what
-  `session.can_stop_runtime` asks about, has seen its last frame or input from Paseo, it is ended
-  with `session.closed` without an error and its subscription ends. The question Paseo asks every
-  minute about stopping counts for none, or no idle session would ever be ended.
-- Paseo opens the session again from its persistence on the next message, as after a plugin reload
+- A session is ended and unsubscribed, with `session.closed` and no error, once it has a user
+  message, has nothing to do (what `session.can_stop_runtime` asks about), and has seen no frame
+  from ZCode and no input from Paseo for fifteen minutes. The `session.can_stop_runtime` request
+  that Paseo sends every minute does not count as input, or no idle session would ever be ended.
+- On the next message Paseo opens it again from its persistence, as after its ZCode process ended
   ([Record 17](0017-start-a-new-zcode-process-for-a-connection-whose-process-ended.md)).
-- No session is ended where Paseo could not open it again: on a connection without
-  `session.persistence`, or one Paseo asked not to persist. A subagent session is not ended on its
-  own either: Paseo restores it through its parent alone, and the next frame of the parent would
-  open a second session for the same subagent. It ends with its parent.
+- No session is ended that Paseo could not open again: one Paseo asked not to persist, or one on
+  a connection without `session.persistence`. A subagent ends only with its parent: Paseo restores
+  it through the parent alone, and the next frame of the parent would open a second one for it.
 
 Known cost: the idle cleanup of Paseo does not collect a session that its provider closed, so such
 an agent stays listed as idle until it is closed by hand, and the next message replays its history.

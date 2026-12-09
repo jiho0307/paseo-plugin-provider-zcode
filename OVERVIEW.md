@@ -4,7 +4,7 @@ Run ZCode agents in Paseo using your existing ZCode Desktop sign-in. The plugin 
 
 Install ZCode Desktop and sign in on the same host that runs the Paseo daemon. Enable plugins for that daemon, then select ZCode as the provider when creating an agent.
 
-The plugin requires Paseo 0.20.0 or later and ZCode CLI 0.18.3 or later bundled with ZCode Desktop. It runs ZCode with the Node that runs the Paseo daemon, so ZCode needs no Node.js of its own, while installing the plugin still needs npm on the daemon host. End-to-end sign-in is verified on Linux (Paseo 0.20.2, ZCode Desktop 4.2.0); macOS and Windows package detection and keyring access are verified in CI. The plugin finds ZCode Desktop in the standard location of each platform, and the README lists those locations and explains how to name another installation.
+The plugin requires Paseo 0.20.0 or later and ZCode CLI 0.18.4 or later bundled with ZCode Desktop. It runs ZCode with the Node that runs the Paseo daemon, so ZCode needs no Node.js of its own, while installing the plugin still needs npm on the daemon host. End-to-end sign-in is verified on Linux (Paseo 0.20.2, ZCode Desktop 4.2.0); macOS and Windows package detection and keyring access are verified in CI. The plugin finds ZCode Desktop in the standard location of each platform, and the README lists those locations and explains how to name another installation.
 
 ## Features
 

@@ -7,10 +7,9 @@ against ZCode Desktop 4.1.2 (`zcode-bin 4.1.2-1`, CLI 0.18.3).
 
 ZCode ships a built-in provider config as a file and keeps newer releases of it in Desktop's cache.
 The release decides the context limit of each model. ZCode ignores an account overlay whose
-`basedOnZCodeBuiltinRevision` differs from the revision it is running, yet
-`provider/updateAccountConfig` still reports success, so the turn does not start and the user is
-not told. ZCode also creates a lock file next to the config it is given, so Desktop's cache must
-not be passed as it is.
+`basedOnZCodeBuiltinRevision` differs from the revision it is running, while
+`provider/updateAccountConfig` reports success, so the turn does not start and no one is told.
+ZCode also creates a lock file beside the config it is given, so Desktop's cache must not be passed.
 
 ## Decision
 
@@ -24,10 +23,10 @@ not be passed as it is.
   catalog thus lists what the process runs, and a newer release shows on the next connection.
 - The launch names both the built-in and the personal config path. ZCode uses a given built-in
   path as it is only when both are explicit.
-- The catalog cache key is derived from `command`, `args`, the whole `env`, the path and revision
-  of the release, and the keyring key. The release is the one an open connection of the launch
-  runs, which answers the catalog, and the selected one otherwise; a catalog of the old release
-  filed under the key of the new one would outlive the connection. `catalogRefresh` is left undeclared, the default `background`.
+- The catalog cache key is derived from `command`, `args`, the whole `env`, the keyring key, and
+  the path and revision of the release that an open connection of the launch runs, or else of the
+  selected one: a catalog of an old release filed under the key of a new one would outlive the
+  connection. `catalogRefresh` is left undeclared, the default `background`.
 
 ## Alternatives considered
 
@@ -38,5 +37,4 @@ not be passed as it is.
 
 ## Revisit when
 
-Nothing scheduled. On every ZCode upgrade, check the premise again: ZCode scopes compatible cache
-releases by platform, app version, and endpoint.
+On a ZCode upgrade, check that cache releases are still scoped by platform, version, and endpoint.

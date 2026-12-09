@@ -14,7 +14,7 @@ directory, and Windows does not let a loaded library be replaced. If the ZCode
 update reports a file in use, run `paseo plugin disable paseo-plugin-provider-zcode`,
 update ZCode, and then run `paseo plugin enable paseo-plugin-provider-zcode`.
 
-The tested ZCode CLI (0.18.3) has no standalone update command. The plugin
+The tested ZCode CLI (0.18.4) has no standalone update command. The plugin
 does not advertise `installation.checkForUpdates` or `installation.update`.
 
 Revisit when the update mechanisms for supported ZCode installation methods
