@@ -37,17 +37,6 @@ const frameTopicSchema = z.object({
 
 const sessionCloseResultSchema = z.object({ closed: z.boolean() });
 
-const acceptedCommandSchema = z
-  .object({ status: z.string(), message: z.string().optional(), reasonCode: z.string().optional() })
-  .superRefine(({ status, message, reasonCode }, context) => {
-    if (status !== "accepted") {
-      context.addIssue({
-        code: "custom",
-        message: message ?? reasonCode ?? `ZCode command returned ${status}`,
-      });
-    }
-  });
-
 export class ProviderConnectionClosedError extends Error {
   constructor() {
     super("Provider connection is closed");
@@ -175,7 +164,7 @@ export async function createConnection(
 
   async function applyPendingTitle(session: ActiveSession, title: string): Promise<void> {
     try {
-      await transport.request(
+      const ack = await transport.request(
         "v4/command",
         {
           commandId: randomUUID(),
@@ -185,8 +174,9 @@ export async function createConnection(
           payload: { title },
           issuedAt: Date.now(),
         },
-        { resultSchema: acceptedCommandSchema, timeoutMs: 10_000 },
+        { resultSchema: commandAckSchema, timeoutMs: 10_000 },
       );
+      requireCommandSucceeded(ack);
     } catch (error) {
       emit({
         type: "session.notice",
@@ -529,7 +519,7 @@ export async function createConnection(
   ): Promise<void> {
     const request = session.projection.getPermissionRequest(permissionId);
     const payload = mapPermissionResponseToV4Answer(permissionId, request, response);
-    await transport.request(
+    const ack = await transport.request(
       "v4/command",
       {
         commandId: randomUUID(),
@@ -539,8 +529,9 @@ export async function createConnection(
         payload,
         issuedAt: Date.now(),
       },
-      { resultSchema: acceptedCommandSchema, timeoutMs: 10_000 },
+      { resultSchema: commandAckSchema, timeoutMs: 10_000 },
     );
+    requireCommandSucceeded(ack);
   }
 
   function autoApprove(event: Extract<ProviderEvent, { type: "session.permission" }>): boolean {
@@ -661,7 +652,7 @@ export async function createConnection(
                   agentId,
                   session.projection.getRunningBackgroundWork(),
                   async (workId) => {
-                    await transport.request(
+                    const ack = await transport.request(
                       "v4/command",
                       {
                         commandId: randomUUID(),
@@ -671,8 +662,9 @@ export async function createConnection(
                         payload: { workId },
                         issuedAt: Date.now(),
                       },
-                      { resultSchema: acceptedCommandSchema, timeoutMs: 10_000 },
+                      { resultSchema: commandAckSchema, timeoutMs: 10_000 },
                     );
+                    requireCommandSucceeded(ack);
                   },
                 ),
               );

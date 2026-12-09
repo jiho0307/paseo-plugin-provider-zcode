@@ -24,10 +24,12 @@ export function createFakeZCodeTransport(initialFrame?: ZCodeNotification) {
   let closed = false;
   let nextInitialFrame = initialFrame;
   let recoveryFrame: ZCodeNotification | undefined;
-  let permissionAck: unknown = { status: "accepted" };
-  let cancelAck: unknown = { status: "accepted" };
+  // ZCode decides every command at a revision and reports it on the ack.
+  const ackOf = (ack: object) => ({ commandId: "cmd-next", revisionAtDecision: 0, ...ack });
+  let permissionAck = ackOf({ status: "accepted" });
+  let cancelAck = ackOf({ status: "accepted" });
   let storedSessions: unknown[] = [];
-  let promptAck: unknown = { status: "accepted", commandId: "cmd-next" };
+  let promptAck = ackOf({ status: "accepted" });
   let compactState: "accepted" | "already_running" = "accepted";
   let goalResponse = "Goal cleared.";
   let commandQuery: unknown = { results: [] };
@@ -192,8 +194,8 @@ export function createFakeZCodeTransport(initialFrame?: ZCodeNotification) {
     setBeforeAttachmentChunk(hook: () => Promise<void>) {
       beforeAttachmentChunk = hook;
     },
-    setPromptAck(ack: unknown) {
-      promptAck = ack;
+    setPromptAck(ack: object) {
+      promptAck = ackOf(ack);
     },
     setBeforePromptAck(hook: () => Promise<void>) {
       beforePromptAck = hook;
@@ -210,11 +212,11 @@ export function createFakeZCodeTransport(initialFrame?: ZCodeNotification) {
     setStoredSessions(sessions: unknown[]) {
       storedSessions = sessions;
     },
-    setCancelAck(ack: unknown) {
-      cancelAck = ack;
+    setCancelAck(ack: object) {
+      cancelAck = ackOf(ack);
     },
-    setPermissionAck(ack: unknown) {
-      permissionAck = ack;
+    setPermissionAck(ack: object) {
+      permissionAck = ackOf(ack);
     },
     /** Acks to answer the next commands of a type with, in order, before the default accept. */
     setCommandAcks(type: string, acks: unknown[]) {

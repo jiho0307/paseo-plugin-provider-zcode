@@ -10,6 +10,7 @@ export const commandAckSchema = z.object({
   reasonCode: z.string().optional(),
   message: z.string().optional(),
   revisionAtDecision: z.number(),
+  result: z.object({ type: z.string(), delivery: z.string().optional() }).optional(),
 });
 
 type CommandAck = z.infer<typeof commandAckSchema>;

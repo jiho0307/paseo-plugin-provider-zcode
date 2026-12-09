@@ -186,6 +186,34 @@ describe("createZCodeProvider", () => {
     },
   );
 
+  it("reports why ZCode rejected a permission answer", async () => {
+    const { fake, connection, events } = await openConfiguredSession(DEFAULT_SESSION_CONFIG);
+    fake.setPermissionAck({ status: "rejected", reasonCode: "interaction.notPending" });
+    events.length = 0;
+
+    await connection.send({
+      type: "session.permission",
+      sessionId: "paseo-1",
+      permissionId: "perm-1",
+      response: { behavior: "deny" },
+    });
+    await flushMicrotasks();
+
+    expect(events).toEqual([
+      {
+        type: "session.notice",
+        sessionId: "paseo-1",
+        notice: {
+          id: "perm-err-perm-1",
+          severity: "error",
+          title: "Failed to resolve ZCode permission",
+          description: "interaction.notPending",
+        },
+      },
+    ]);
+    await connection.close();
+  });
+
   it("opens a fresh V4 session, streams deltas, handles interrupt, and closes cleanly", async () => {
     const fake = createFakeZCodeTransport();
     const provider = createZCodeProvider({

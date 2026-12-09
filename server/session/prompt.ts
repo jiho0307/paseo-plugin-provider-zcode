@@ -8,17 +8,9 @@ import { VALID_ZCODE_MODES } from "../catalog";
 import { renderPromptAttachmentAsText } from "../prompt-attachments";
 import type { ZCodeTransport } from "../transport/stdio";
 import { uploadImage, type ZCodeAttachmentRef } from "../v4/attachment-upload";
-import { retryStale } from "./command";
+import { commandAckSchema, retryStale } from "./command";
 import { buildZCodeModelSelection } from "./configuration";
 import { ZCODE_CRON_TOOL_DENYLIST, type ActiveSession } from "./state";
-
-const promptAckSchema = z.object({
-  status: z.enum(["accepted", "rejected", "stale", "duplicate", "noop", "failed"]),
-  reasonCode: z.string().optional(),
-  message: z.string().optional(),
-  revisionAtDecision: z.number().optional(),
-  result: z.object({ type: z.string(), delivery: z.string().optional() }).optional(),
-});
 
 /**
  * The slash command a prompt starts with, matching Paseo's `mapPromptInput` rule: a direct
@@ -120,13 +112,9 @@ export async function sendPrompt(
 
   session.promptRequestsInFlight = (session.promptRequestsInFlight ?? 0) + 1;
 
-  function recordPromptAdmission(ack: z.infer<typeof promptAckSchema>, logEpoch: string | null) {
+  function recordPromptAdmission(ack: z.infer<typeof commandAckSchema>, logEpoch: string | null) {
     const { revisionAtDecision } = ack;
-    if (
-      ack.status === "accepted" &&
-      revisionAtDecision !== undefined &&
-      session?.projection.getState().logEpoch === logEpoch
-    ) {
+    if (ack.status === "accepted" && session?.projection.getState().logEpoch === logEpoch) {
       const previous = session.promptAdmission;
       session.promptAdmission = {
         logEpoch,
@@ -231,7 +219,7 @@ export async function sendPrompt(
           payload: modelSelection ? { modelSelection } : {},
           issuedAt: Date.now(),
         },
-        { resultSchema: promptAckSchema, timeoutMs: 15_000 },
+        { resultSchema: commandAckSchema, timeoutMs: 15_000 },
       );
       recordPromptAdmission(ack, state.logEpoch);
 
@@ -296,7 +284,7 @@ export async function sendPrompt(
               payload: {},
               issuedAt: Date.now(),
             },
-            { resultSchema: promptAckSchema, timeoutMs: 15_000 },
+            { resultSchema: commandAckSchema, timeoutMs: 15_000 },
           ),
         state.revision,
       );
@@ -434,7 +422,7 @@ export async function sendPrompt(
         },
         issuedAt: Date.now(),
       },
-      { resultSchema: promptAckSchema, timeoutMs: 15_000 },
+      { resultSchema: commandAckSchema, timeoutMs: 15_000 },
     );
 
     const accepted = ack.status === "accepted" || ack.status === "duplicate";
