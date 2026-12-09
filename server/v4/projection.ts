@@ -1,5 +1,6 @@
 import { isDeepStrictEqual } from "node:util";
 import type {
+  McpToolIdentity,
   ProviderEvent,
   ProviderPermissionRequest,
   ProviderTimelineItem,
@@ -36,13 +37,14 @@ import {
 } from "./metrics";
 import { mapPermissionInteraction } from "./permissions";
 import { createProjectionRows, isTurnHeader } from "./projection-rows";
-import type { V4Row, V4ToolCallRow, V4TurnHeaderRow } from "./rows";
+import type { V4Row, V4TurnHeaderRow } from "./rows";
 import {
   descriptorFromSubagentRow,
   descriptorFromSubagentSummary,
   mergeSubagentDescriptor,
   type V4SubagentDescriptor,
 } from "./subagents";
+import { mcpToolOf } from "./tool-calls";
 
 export interface V4SessionProjectionState {
   logEpoch: string | null;
@@ -90,7 +92,7 @@ export interface V4SessionProjection {
   getRunningBackgroundWork(): readonly V4BackgroundWork[];
   getSubagents(): V4SubagentDescriptor[];
   getPermissionRequest(permissionId: string): ProviderPermissionRequest | undefined;
-  getMcpPermissionTool(request: ProviderPermissionRequest): V4ToolCallRow["display"];
+  getMcpPermissionTool(request: ProviderPermissionRequest): McpToolIdentity | undefined;
   /**
    * The tool calls of the open turn that have not ended, as canceled. They are sent when the
    * process that ran them ended. Paseo merges an item into a card only within the turn the card
@@ -737,7 +739,7 @@ export function createV4SessionProjection(
           row.approvalInteractionId === request.id &&
           row.status === "pendingApproval"
         ) {
-          return row.display;
+          return mcpToolOf(row);
         }
       }
       return undefined;

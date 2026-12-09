@@ -1095,15 +1095,34 @@ describe("createZCodeProvider", () => {
     },
   );
 
+  const REASON = "Approve the MCP call";
   it.each([
-    ["probe.server", "read.status", "accepted", true, false],
-    ["probe.server", "read.status", "rejected", true, true],
-    ["probe_server", "read.status", "accepted", false, true],
-    ["probe.server", "read_status", "accepted", false, true],
-    [undefined, undefined, "accepted", false, true],
+    ["probe.server", "read.status", "accepted", true, []],
+    [
+      "probe.server",
+      "read.status",
+      "rejected",
+      true,
+      [{ mcp: { server: "probe.server", tool: "read.status" }, description: REASON }],
+    ],
+    [
+      "probe_server",
+      "read.status",
+      "accepted",
+      false,
+      [{ mcp: { server: "probe_server", tool: "read.status" }, description: REASON }],
+    ],
+    [
+      "probe.server",
+      "read_status",
+      "accepted",
+      false,
+      [{ mcp: { server: "probe.server", tool: "read_status" }, description: REASON }],
+    ],
+    [undefined, undefined, "accepted", false, [{ mcp: undefined, description: undefined }]],
   ])(
     "matches MCP preapproval against the original names (%s, %s, %s)",
-    async (server, tool, status, preapproved, showPermission) => {
+    async (server, tool, status, preapproved, shown) => {
       const { fake, connection, events } = await openConfiguredSession({
         ...DEFAULT_SESSION_CONFIG,
         toolPolicy: { preapproved: [{ kind: "mcp", server: "probe.server", tool: "read.status" }] },
@@ -1118,7 +1137,7 @@ describe("createZCodeProvider", () => {
           kind: "permission",
           toolCallId: "call-1",
           toolName,
-          summary: "Approve the MCP call",
+          summary: REASON,
           options: [
             { optionId: "allowAlways", label: "Always" },
             { optionId: "allowOnce", label: "Once" },
@@ -1184,7 +1203,15 @@ describe("createZCodeProvider", () => {
             ({ type }) => type === "session.permission" || type === "session.permission_resolved",
           )
           .map(({ type }) => type),
-      ).toEqual(showPermission ? ["session.permission", "session.permission_resolved"] : []);
+      ).toEqual(shown.flatMap(() => ["session.permission", "session.permission_resolved"]));
+      // Paseo titles an MCP request by its tool, so ZCode's reason has to show as the description.
+      expect(
+        events.flatMap((event) =>
+          event.type === "session.permission"
+            ? [{ mcp: event.request.mcp, description: event.request.description }]
+            : [],
+        ),
+      ).toEqual(shown);
       await connection.close();
     },
   );

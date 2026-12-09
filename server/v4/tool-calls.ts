@@ -1,4 +1,5 @@
 import type {
+  McpToolIdentity,
   ProviderTimelineItem,
   ProviderToolCallDetail,
 } from "@getpaseo/plugin/server/provider";
@@ -434,6 +435,18 @@ function mapExitPlanModeRow(row: V4ToolCallRow, id: string): ProviderTimelineIte
   };
 }
 
+/**
+ * ZCode also marks the tools the model provider runs as MCP tools, under the placeholder server
+ * "server" and the row's own tool name. A real MCP tool's row is named `mcp__<server>__<tool>`.
+ */
+export function mcpToolOf(row: V4ToolCallRow): McpToolIdentity | undefined {
+  const { display } = row;
+  if (!display || (display.serverName === "server" && display.toolName === row.toolName)) {
+    return undefined;
+  }
+  return { server: display.serverName, tool: display.toolName };
+}
+
 export function mapToolCallRow(
   row: V4ToolCallRow,
   id: string,
@@ -448,6 +461,7 @@ export function mapToolCallRow(
 
   const detail = mapToolDetail(row, pairedSubagent);
   const metadata = mapToolMetadata(row, pairedSubagent);
+  const mcp = mcpToolOf(row);
 
   if (row.status === "error") {
     return {
@@ -455,6 +469,7 @@ export function mapToolCallRow(
       type: "tool_call",
       callId: row.toolCallId,
       name: row.toolName,
+      ...(mcp ? { mcp } : {}),
       status: "failed",
       error: toJsonValue(row.error ?? { message: "Tool execution failed" }),
       detail,
@@ -470,6 +485,7 @@ export function mapToolCallRow(
     type: "tool_call",
     callId: row.toolCallId,
     name: row.toolName,
+    ...(mcp ? { mcp } : {}),
     status,
     error: null,
     detail,

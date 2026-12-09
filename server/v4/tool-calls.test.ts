@@ -172,6 +172,67 @@ it("shows webReader calls as fetches", () => {
   ).toEqual({ type: "fetch", url: "https://example.com", result: "# Example" });
 });
 
+const SERVER_UNAVAILABLE = { code: "mcp", message: "Server unavailable" };
+
+it.each([
+  [{ status: "running" }, { status: "running", error: null }],
+  [
+    { status: "error", error: SERVER_UNAVAILABLE },
+    { status: "failed", error: SERVER_UNAVAILABLE },
+  ],
+] as const)("names the MCP server and tool of a $status call", (state, outcome) => {
+  expect(
+    mapToolCallRow(
+      {
+        rowId: 7,
+        kind: "toolCall",
+        toolCallId: "mcp-1",
+        toolName: "mcp__probe_server__read_status",
+        input: {},
+        display: { kind: "mcp_tool", serverName: "probe.server", toolName: "read.status" },
+        ...state,
+      },
+      "zcode-row-7",
+    ),
+  ).toEqual({
+    id: "zcode-row-7",
+    type: "tool_call",
+    callId: "mcp-1",
+    name: "mcp__probe_server__read_status",
+    mcp: { server: "probe.server", tool: "read.status" },
+    ...outcome,
+    detail: { type: "unknown", input: {}, output: null },
+    metadata: { zcodeStatus: state.status },
+  });
+});
+
+it("names no MCP server for a tool the model provider ran", () => {
+  expect(
+    mapToolCallRow(
+      {
+        rowId: 8,
+        kind: "toolCall",
+        toolCallId: "provider-1",
+        toolName: "web_search",
+        status: "success",
+        input: { query: "zcode" },
+        output: { text: "Results" },
+        display: { kind: "mcp_tool", serverName: "server", toolName: "web_search" },
+      },
+      "zcode-row-8",
+    ),
+  ).toEqual({
+    id: "zcode-row-8",
+    type: "tool_call",
+    callId: "provider-1",
+    name: "web_search",
+    status: "completed",
+    error: null,
+    detail: { type: "unknown", input: { query: "zcode" }, output: { text: "Results" } },
+    metadata: { zcodeStatus: "success" },
+  });
+});
+
 it("shows analyze_image calls as the prompt followed by the analysis", () => {
   expect(
     detailOf(

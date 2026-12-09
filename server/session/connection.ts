@@ -218,8 +218,19 @@ export async function createConnection(
         void applyPendingTitle(session, title);
       }
     }
-    if (event.type === "session.permission" && autoApprove(event)) {
-      return;
+    if (event.type === "session.permission") {
+      const mcp = sessions.get(event.sessionId)?.projection.getMcpPermissionTool(event.request);
+      // ZCode reports the MCP server only on the tool row, not on the interaction. Paseo titles an
+      // MCP request by its tool instead of the title, so ZCode's reason moves to the description.
+      if (mcp) {
+        event = {
+          ...event,
+          request: { ...event.request, mcp, description: event.request.title },
+        };
+      }
+      if (autoApprove(event)) {
+        return;
+      }
     }
     if (
       event.type === "session.permission_resolved" &&
@@ -613,12 +624,11 @@ export async function createConnection(
     if (!session?.toolPolicy || !request.actions?.some(({ id }) => id === "allowOnce")) {
       return false;
     }
-    const tool = session.projection.getMcpPermissionTool(request);
+    const { mcp } = request;
     if (
-      !tool ||
+      !mcp ||
       !session.toolPolicy.preapproved.some(
-        (grant) =>
-          grant.kind === "mcp" && grant.server === tool.serverName && grant.tool === tool.toolName,
+        (grant) => grant.kind === "mcp" && grant.server === mcp.server && grant.tool === mcp.tool,
       )
     ) {
       return false;
