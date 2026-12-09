@@ -221,7 +221,8 @@ runtime of the daemon process and communicates over stdio, primarily using ZCode
 uses V3 `session/create` and `session/resume` to
 [hide the ZCode Cron tools](docs/decisions/0007-hide-the-zcode-cron-tools.md) for the whole session
 and to [restore MCP servers before subscribing](docs/decisions/0010-restore-mcp-before-v4-subscription.md),
-and V3 `session/compact` to [pass custom compaction instructions](docs/decisions/0011-forward-custom-compaction-instructions.md).
+V3 `session/compact` to [pass custom compaction instructions](docs/decisions/0011-forward-custom-compaction-instructions.md),
+and V3 `session/goal` to [clear goals](docs/decisions/0021-clear-goals-through-v3.md).
 On installation, Paseo runs `npm ci` on the daemon host to install runtime dependencies.
 
 The plugin runs unsandboxed with the daemon user's permissions. It uses read-only access to

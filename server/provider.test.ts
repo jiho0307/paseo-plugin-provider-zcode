@@ -192,18 +192,25 @@ describe("createZCodeProvider", () => {
     });
   });
 
+  function goalCommand(params: { type: string; payload: object }) {
+    return {
+      method: "v4/command",
+      params: { commandId: "goal-control", baseRevision: 2, baseLogEpoch: "epoch-1", ...params },
+    };
+  }
+
   it.each([
     {
       action: "pause",
       status: "active",
-      requests: [{ type: "pauseGoal", payload: {}, baseRevision: 2, baseLogEpoch: "epoch-1" }],
+      requests: [goalCommand({ type: "pauseGoal", payload: {} })],
       notices: [],
       result: { type: "completed" },
     },
     {
       action: "resume",
       status: "paused",
-      requests: [{ type: "resumeGoal", payload: {}, baseRevision: 2, baseLogEpoch: "epoch-1" }],
+      requests: [goalCommand({ type: "resumeGoal", payload: {} })],
       notices: [],
       result: { type: "turn", turnId: "goal-control" },
     },
@@ -217,9 +224,14 @@ describe("createZCodeProvider", () => {
     {
       action: "clear",
       status: "paused",
-      requests: [],
+      requests: [
+        {
+          method: "session/goal",
+          params: { sessionId: "zcode-sess-1", inputId: "goal-control", action: "clear" },
+        },
+      ],
       notices: [],
-      result: { type: "failed", error: { message: "Clearing goals is not supported by ZCode V4" } },
+      result: { type: "completed" },
     },
   ])("handles /goal $action", async ({ action, status, requests, notices, result }) => {
     const { fake, connection, events } = await openConfiguredSession(DEFAULT_SESSION_CONFIG);
@@ -241,12 +253,7 @@ describe("createZCodeProvider", () => {
     });
     await flushMicrotasks();
 
-    expect(fake.calls.slice(callsBeforePrompt)).toMatchObject(
-      requests.map((params) => ({
-        method: "v4/command",
-        params: { commandId: "goal-control", ...params },
-      })),
-    );
+    expect(fake.calls.slice(callsBeforePrompt)).toMatchObject(requests);
     expect(
       events.filter((event) => event.type === "session.notice").map((event) => event.notice),
     ).toMatchObject(notices);
@@ -256,6 +263,95 @@ describe("createZCodeProvider", () => {
       clientMessageId: "goal-control",
       result,
     });
+  });
+
+  it("refuses /goal clear without asking ZCode when no goal is set", async () => {
+    const { fake, connection, events } = await openConfiguredSession(DEFAULT_SESSION_CONFIG);
+    const callsBeforePrompt = fake.calls.length;
+
+    await connection.send({
+      type: "session.prompt",
+      sessionId: "paseo-1",
+      prompt: {
+        clientMessageId: "goal-control",
+        delivery: "auto",
+        input: { type: "command", name: "goal", arguments: "clear" },
+      },
+    });
+    await flushMicrotasks();
+
+    expect(fake.calls.slice(callsBeforePrompt)).toEqual([]);
+    expect(events.at(-1)).toEqual({
+      type: "session.prompt_result",
+      sessionId: "paseo-1",
+      clientMessageId: "goal-control",
+      result: { type: "failed", error: { message: "No ZCode goal is set" } },
+    });
+  });
+
+  it("refuses /goal clear while a V4 turn is running and surfaces non-cleared responses", async () => {
+    const { fake, connection, events } = await openConfiguredSession(DEFAULT_SESSION_CONFIG);
+    fake.emitNotification(
+      settingsFrame(2, {
+        op: "state.updated",
+        patch: {
+          revision: 2,
+          control: { phase: "running", activeWorks: [] },
+          goal: { objective: "Ship the fix", status: "active" },
+        },
+      }),
+    );
+    const callsWhileRunning = fake.calls.length;
+
+    await connection.send({
+      type: "session.prompt",
+      sessionId: "paseo-1",
+      prompt: {
+        clientMessageId: "goal-clear-busy",
+        delivery: "auto",
+        input: { type: "command", name: "goal", arguments: "clear" },
+      },
+    });
+    await flushMicrotasks();
+
+    expect(fake.calls.slice(callsWhileRunning)).toEqual([]);
+    expect(events.at(-1)).toEqual({
+      type: "session.prompt_result",
+      sessionId: "paseo-1",
+      clientMessageId: "goal-clear-busy",
+      result: {
+        type: "failed",
+        error: { message: "Clearing a ZCode goal requires an idle session" },
+      },
+    });
+
+    // Once idle, clearing an active goal is allowed, and non-cleared responses fail explicitly.
+    fake.emitNotification(
+      settingsFrame(3, {
+        op: "state.updated",
+        patch: { revision: 3, control: { phase: "completedSuccess", activeWorks: [] } },
+      }),
+    );
+    fake.setGoalResponse("No goal to clear.");
+
+    await connection.send({
+      type: "session.prompt",
+      sessionId: "paseo-1",
+      prompt: {
+        clientMessageId: "goal-clear-race",
+        delivery: "auto",
+        input: { type: "command", name: "goal", arguments: "clear" },
+      },
+    });
+    await flushMicrotasks();
+
+    expect(events.at(-1)).toEqual({
+      type: "session.prompt_result",
+      sessionId: "paseo-1",
+      clientMessageId: "goal-clear-race",
+      result: { type: "failed", error: { message: "No goal to clear." } },
+    });
+    await connection.close();
   });
 
   it("allows file-path and non-command steers while refusing direct command steers", async () => {
@@ -342,6 +438,7 @@ describe("createZCodeProvider", () => {
     ]);
     await connection.close();
   });
+
   it("streams running background work and cancels it in its owning session", async () => {
     const { fake, connection, backgroundWork } = await openConfiguredSession({
       ...DEFAULT_SESSION_CONFIG,

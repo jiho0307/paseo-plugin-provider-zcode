@@ -202,7 +202,8 @@ ZCode 도구 호출은 Paseo 타임라인에서 다음과 같이 표시됩니다
 stdio를 통해 주로 ZCode Protocol V4로 통신합니다. [세션 전체에서 ZCode Cron 도구를 숨기고](docs/decisions/0007-hide-the-zcode-cron-tools.md)
 [세션 재개 시 MCP를 복원하기 위해](docs/decisions/0010-restore-mcp-before-v4-subscription.md) V3의 `session/create`와
 `session/resume`을 사용하고, [압축 지시를 전달할 때](docs/decisions/0011-forward-custom-compaction-instructions.md)는
-V3의 `session/compact`를 사용합니다.
+V3의 `session/compact`를 사용합니다. [목표를 지울 때](docs/decisions/0021-clear-goals-through-v3.md)는 V3의
+`session/goal`을 사용합니다.
 Paseo는 설치 시 데몬 호스트에서 `npm ci`로 런타임 의존성을 설치합니다.
 
 플러그인은 샌드박스 없이 데몬 사용자 권한으로 실행됩니다. `app-server` 인증에 사용하는 ZCode 로컬

@@ -39,6 +39,20 @@ function commandAtStartOf(prompt: ProviderPrompt): string | undefined {
   return name.length > 0 ? name : undefined;
 }
 
+function isTurnActiveForV3(
+  session: ActiveSession,
+  state: ReturnType<ActiveSession["projection"]["getState"]>,
+): boolean {
+  const admission = session.promptAdmission;
+  return (
+    (session.promptRequestsInFlight ?? 0) > 1 ||
+    (admission?.logEpoch === state.logEpoch && state.revision <= admission.revision) ||
+    state.phase === null ||
+    state.phase === "running" ||
+    state.phase === "prewarming"
+  );
+}
+
 async function buildPromptInput(
   prompt: ProviderPrompt,
   attachImage: (data: string, mimeType: string) => Promise<ZCodeAttachmentRef>,
@@ -169,15 +183,7 @@ export async function sendPrompt(
       const instructions = input.prompt.input.arguments.trim();
       if (instructions) {
         const { clientMessageId } = input.prompt;
-        const admission = session.promptAdmission;
-        if (
-          session.promptRequestsInFlight > 1 ||
-          (admission?.logEpoch === state.logEpoch && state.revision <= admission.revision) ||
-          state.phase === null ||
-          state.phase === "running" ||
-          state.phase === "prewarming" ||
-          state.hasPendingWork
-        ) {
+        if (isTurnActiveForV3(session, state) || state.hasPendingWork) {
           emit({
             type: "session.prompt_result",
             sessionId: input.sessionId,
@@ -312,6 +318,55 @@ export async function sendPrompt(
       return;
     }
 
+    if (goalAction === "clear") {
+      if (!state.goal) {
+        emit({
+          type: "session.prompt_result",
+          sessionId: input.sessionId,
+          clientMessageId: input.prompt.clientMessageId,
+          result: { type: "failed", error: { message: "No ZCode goal is set" } },
+        });
+        return;
+      }
+      if (isTurnActiveForV3(session, state) || state.goal.status === "verifying") {
+        emit({
+          type: "session.prompt_result",
+          sessionId: input.sessionId,
+          clientMessageId: input.prompt.clientMessageId,
+          result: {
+            type: "failed",
+            error: { message: "Clearing a ZCode goal requires an idle session" },
+          },
+        });
+        return;
+      }
+      // shortcut: V4 has no command that deletes a goal, so this uses the V3 RPC; ZCode's V3
+      // active-turn check does not see V4 turns, so idle is enforced above. Use the V4 command
+      // once ZCode adds one. See docs/decisions/0021-clear-goals-through-v3.md.
+      const { response } = await transport.request(
+        "session/goal",
+        {
+          sessionId: session.zcodeSessionId,
+          inputId: input.prompt.clientMessageId,
+          action: "clear",
+        },
+        { resultSchema: z.object({ response: z.string() }), timeoutMs: 15_000 },
+      );
+      emit({
+        type: "session.prompt_result",
+        sessionId: input.sessionId,
+        clientMessageId: input.prompt.clientMessageId,
+        result:
+          response === "Goal cleared."
+            ? { type: "completed" }
+            : {
+                type: "failed",
+                error: { message: response || "Failed to clear ZCode goal" },
+              },
+      });
+      return;
+    }
+
     let goalObjective: string | undefined;
     if (goalArgs !== undefined) {
       goalObjective = goalArgs.replace(/^replace(?:\s+|$)/i, "");
@@ -323,12 +378,7 @@ export async function sendPrompt(
           clientMessageId: input.prompt.clientMessageId,
           result: {
             type: "failed",
-            error: {
-              message:
-                goalAction === "clear"
-                  ? "Clearing goals is not supported by ZCode V4"
-                  : "Usage: /goal [replace] <objective>",
-            },
+            error: { message: "Usage: /goal [replace] <objective>" },
           },
         });
         return;

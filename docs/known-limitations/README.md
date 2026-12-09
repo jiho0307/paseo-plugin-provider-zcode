@@ -30,7 +30,7 @@
 - [Paseo system prompts are not applied](paseo-system-prompts-unsupported.md)
 - [Structured output schemas are unsupported](prompt-output-schemas-unsupported.md)
 - [`/compact` with instructions requires an idle session](compact-with-instructions-requires-idle.md)
-- [`/goal clear` is unsupported](goal-clear-unsupported.md)
+- [`/goal clear` requires an idle session](goal-clear-requires-idle.md)
 - [ZCode's Cron tools are unavailable in Paseo sessions](zcode-cron-tools-unsupported.md)
 - [An inline image can stay in ZCode's storage after an interrupted prompt](inline-image-kept-after-interrupted-prompt.md)
 - [An attached image does not appear in the timeline](attached-image-not-in-timeline.md)
