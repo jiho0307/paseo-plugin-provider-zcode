@@ -13,6 +13,9 @@ export default function contribute(server: PluginServerContext) {
   });
   const backgroundWork = createBackgroundWork();
   server.handle(watchBackgroundWork, ({ agentId }, { push, signal }) => {
+    if (signal.aborted) {
+      return;
+    }
     const stop = backgroundWork.watch(agentId, (items) => {
       void push(
         items.map(({ workId, title, kind, startedAt, cancellable, parked }) => ({
