@@ -145,7 +145,7 @@ paseo plugin logs paseo-plugin-provider-zcode
 
 - Start or resume ZCode sessions in Paseo and [import saved sessions](docs/known-limitations/session-import-across-directories-is-limited.md).
 - Choose a model, thinking level, permission mode, and plan mode.
-- Attach images and use todos, subagents, and context compaction. [Use `/compact <instructions>` when the session is idle](docs/known-limitations/compact-with-instructions-requires-idle.md). An attached image reaches the model but [does not appear in the timeline](docs/known-limitations/attached-image-not-in-timeline.md).
+- Attach images and use todos, subagents, and context compaction. [Use `/compact <instructions>` when the session is idle](docs/known-limitations/compact-with-instructions-requires-idle.md). An attached image reaches the model and [does not appear in the timeline of an imported session](docs/known-limitations/imported-session-images-not-in-timeline.md).
 - [View and stop background work](docs/decisions/0008-background-work-pill.md) from the composer.
 - Use Paseo and ZCode MCP servers in new and resumed sessions. [How MCP is restored before V4 subscription](docs/decisions/0010-restore-mcp-before-v4-subscription.md). [Trust a server that a project config declares from the session](docs/decisions/0023-trust-a-workspace-mcp-server-from-paseo.md). [What still waits for an approval in ZCode](docs/known-limitations/workspace-mcp-servers-need-trust-in-zcode.md).
 - Use a Z.ai or BigModel Coding Plan sign-in made in ZCode Desktop.

@@ -35,7 +35,7 @@
 - [ZCode's Cron tools are unavailable in Paseo sessions](zcode-cron-tools-unsupported.md)
 - [ZCode's dynamic workflows are unavailable in Paseo sessions](zcode-dynamic-workflows-unsupported.md)
 - [An inline image can stay in ZCode's storage after an interrupted prompt](inline-image-kept-after-interrupted-prompt.md)
-- [An attached image does not appear in the timeline](attached-image-not-in-timeline.md)
+- [An image of an imported session does not appear in the timeline](imported-session-images-not-in-timeline.md)
 
 ## Interface
 

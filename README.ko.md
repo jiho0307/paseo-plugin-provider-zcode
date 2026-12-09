@@ -127,7 +127,7 @@ paseo plugin logs paseo-plugin-provider-zcode
 
 - 새 ZCode 세션을 시작하거나 기존 세션을 이어서 작업할 수 있습니다. [기존 세션을 가져올 수도 있습니다](docs/known-limitations/session-import-across-directories-is-limited.md).
 - 모델, 사고 수준, 권한 모드, 플랜 모드를 선택할 수 있습니다.
-- 이미지 첨부, 할 일 목록, 서브에이전트, 컨텍스트 압축을 지원합니다. [세션이 유휴 상태이면 `/compact <지시>`로 압축 지시를 전달할 수 있습니다](docs/known-limitations/compact-with-instructions-requires-idle.md). 첨부한 이미지는 모델에 전달되지만 [타임라인에는 표시되지 않습니다](docs/known-limitations/attached-image-not-in-timeline.md).
+- 이미지 첨부, 할 일 목록, 서브에이전트, 컨텍스트 압축을 지원합니다. [세션이 유휴 상태이면 `/compact <지시>`로 압축 지시를 전달할 수 있습니다](docs/known-limitations/compact-with-instructions-requires-idle.md). 첨부한 이미지는 모델에 전달되며 [가져온 세션에서는 타임라인에 표시되지 않습니다](docs/known-limitations/imported-session-images-not-in-timeline.md).
 - 메시지 입력창에서 [백그라운드 작업을 확인하고 중지할 수 있습니다](docs/decisions/0008-background-work-pill.md).
 - 새 세션과 재개한 세션에서 Paseo와 ZCode의 MCP 서버를 사용할 수 있습니다. 복원 방식은 [V4 구독 전 MCP 복원](docs/decisions/0010-restore-mcp-before-v4-subscription.md)을 참고하세요. [프로젝트 설정이 선언한 서버는 세션에서 신뢰할 수 있습니다](docs/decisions/0023-trust-a-workspace-mcp-server-from-paseo.md). [여전히 ZCode에서 승인해야 하는 경우](docs/known-limitations/workspace-mcp-servers-need-trust-in-zcode.md)도 있습니다.
 - ZCode Desktop에서 로그인한 Z.ai 또는 BigModel Coding Plan 계정을 사용할 수 있습니다.
