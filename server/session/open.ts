@@ -8,7 +8,7 @@ import type {
 import { z } from "zod";
 import { VALID_ZCODE_MODES } from "../catalog";
 import { mergeSessionMcpServers, type ZCodeMcpConfig } from "../mcp-servers";
-import type { ZCodeTransport } from "../transport/stdio";
+import { ZCodeRpcError, type ZCodeTransport } from "../transport/stdio";
 import { historySnapshotFrameSchema, readOlderHistory } from "../v4/history";
 import { createV4SessionProjection } from "../v4/projection";
 import { subscribeToSnapshot, unsubscribeV4 } from "../v4/subscription";
@@ -43,6 +43,25 @@ const persistenceDataSchema = z.object({
 const createSessionResultSchema = z.object({
   session: z.object({ sessionId: z.string().min(1) }),
 });
+
+// ZCode's answer for a session whose runtime it failed to release, which no request clears.
+const recoveryRequiredSchema = z.object({ code: z.literal("recoveryRequired") });
+
+export class ZCodeSessionRecoveryRequiredError extends Error {
+  constructor(options?: ErrorOptions) {
+    super(
+      "ZCode cannot open this session again until its process restarts, because it failed to release the session earlier. Reload the plugin with `paseo plugin reload paseo-plugin-provider-zcode` while no other ZCode agent is working, because the reload ends their sessions too.",
+      options,
+    );
+    this.name = "ZCodeSessionRecoveryRequiredError";
+  }
+}
+
+function asRecoveryRequired(error: unknown): unknown {
+  return error instanceof ZCodeRpcError && recoveryRequiredSchema.safeParse(error.data).success
+    ? new ZCodeSessionRecoveryRequiredError({ cause: error })
+    : error;
+}
 
 const subscribeAckResultSchema = z.object({
   ack: z.object({
@@ -181,20 +200,24 @@ export async function openSession(
     if (persistedSessionId) {
       // A V4 cold subscription cannot pass MCP servers or the tool exclusion, which ZCode does not
       // store, to the resumed runtime.
-      await transport.request(
-        "session/resume",
-        {
-          sessionId: persistedSessionId,
-          ...(mcpServers ? { mcpServers } : {}),
-          toolDenylist: ZCODE_CRON_TOOL_DENYLIST,
-        },
-        {
-          resultSchema: z.object({
-            session: z.object({ sessionId: z.literal(persistedSessionId) }),
-          }),
-          timeoutMs: 30_000,
-        },
-      );
+      await transport
+        .request(
+          "session/resume",
+          {
+            sessionId: persistedSessionId,
+            ...(mcpServers ? { mcpServers } : {}),
+            toolDenylist: ZCODE_CRON_TOOL_DENYLIST,
+          },
+          {
+            resultSchema: z.object({
+              session: z.object({ sessionId: z.literal(persistedSessionId) }),
+            }),
+            timeoutMs: 30_000,
+          },
+        )
+        .catch((error: unknown) => {
+          throw asRecoveryRequired(error);
+        });
     }
     const history = replayHistory
       ? await subscribeToSnapshot(transport, topic, connectionId, historySnapshotFrameSchema)

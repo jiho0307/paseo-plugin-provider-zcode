@@ -19,6 +19,7 @@ import {
   snapshotFrame,
 } from "./provider-fixtures";
 import { ProviderConnectionClosedError, WORKSPACE_MCP_REOPEN_MS } from "./session/connection";
+import { ZCodeRpcError } from "./transport/stdio";
 
 describe("createZCodeProvider", () => {
   it.each([false, true])(
@@ -1000,6 +1001,52 @@ describe("createZCodeProvider", () => {
       await connection.close();
     },
   );
+
+  it("tells how to open again a session ZCode can only open once its process restarts", async () => {
+    const fake = createFakeZCodeTransport(snapshotFrame(1, "draft", "running"));
+    // What ZCode answers for a session whose runtime it failed to release.
+    fake.setResumeError(
+      new ZCodeRpcError(-32603, "Session runtime requires workspace process recovery", {
+        name: "SessionLifecycleError",
+        code: "recoveryRequired",
+      }),
+    );
+    const provider = createZCodeProvider({
+      createTransport: () => fake.transport,
+      prepareTransport: async () => {},
+      pinBuiltinConfig: keepBuiltinConfigInPlace,
+      resolveCatalog: () => ({ models: [], modes: DEFAULT_ZCODE_MODES }),
+    });
+    const connection = await provider.connect({
+      versions: [1],
+      capabilities: ["session.persistence", "prompt.message"],
+      launch: desktopLaunch(),
+    });
+    const events: ProviderEvent[] = [];
+    connection.onEvent((event) => events.push(event));
+
+    await connection.send({
+      type: "session.open",
+      requestId: "open",
+      sessionId: "paseo-1",
+      config: DEFAULT_SESSION_CONFIG,
+      persistence: { version: 1, data: { zcodeSessionId: "zcode-sess-1" } },
+      history: "replay",
+    });
+    await flushMicrotasks();
+
+    expect(events.filter((event) => event.type === "request.failed")).toEqual([
+      {
+        type: "request.failed",
+        requestId: "open",
+        error: {
+          message:
+            "ZCode cannot open this session again until its process restarts, because it failed to release the session earlier. Reload the plugin with `paseo plugin reload paseo-plugin-provider-zcode` while no other ZCode agent is working, because the reload ends their sessions too.",
+        },
+      },
+    ]);
+    await connection.close();
+  });
 
   it("stops a session ZCode stored from /compact alone for the servers it trusted", async () => {
     const { fake, connection } = await openWithUntrustedServer(

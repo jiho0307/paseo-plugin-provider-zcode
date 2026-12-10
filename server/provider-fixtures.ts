@@ -36,6 +36,7 @@ export function createFakeZCodeTransport(initialFrame?: ZCodeNotification) {
   let mcpStatuses: Record<string, unknown> = {};
   let mcpTrustResult: unknown = { accepted: true };
   let sessionClosed = true;
+  let resumeError: Error | undefined;
   let beforePromptAck: (() => Promise<void>) | undefined;
   let beforeAttachmentChunk: (() => Promise<void>) | undefined;
   let beforeMcpList: (() => Promise<void>) | undefined;
@@ -80,6 +81,9 @@ export function createFakeZCodeTransport(initialFrame?: ZCodeNotification) {
       } else if (method === "session/close") {
         result = { closed: sessionClosed };
       } else if (method === "session/resume") {
+        if (resumeError) {
+          throw resumeError;
+        }
         const { sessionId } = z.object({ sessionId: z.string() }).parse(params);
         result = { session: { sessionId } };
       } else if (method === "v4/attachment/begin") {
@@ -237,6 +241,9 @@ export function createFakeZCodeTransport(initialFrame?: ZCodeNotification) {
     /** What `session/close` answers: false where ZCode had already stored the session. */
     setSessionClosed(closed: boolean) {
       sessionClosed = closed;
+    },
+    setResumeError(error: Error) {
+      resumeError = error;
     },
     setStoredSessions(sessions: unknown[]) {
       storedSessions = sessions;
