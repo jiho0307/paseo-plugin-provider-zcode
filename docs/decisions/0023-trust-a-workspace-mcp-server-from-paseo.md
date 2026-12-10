@@ -23,8 +23,10 @@ a running session after a grant, recomputes which tools it may call and connects
   `session.closed`, as in [Record 18](0018-end-an-idle-session-for-paseo-to-open-again.md), and
   Paseo opens it again on the next message. `session/lifecycle/stop` releases a stored session and
   asks nothing about its work, so a session with work in it, which every new agent is, is ended
-  once that is over and five seconds passed without a frame. One without input is discarded first,
-  so that the handle Paseo holds names nothing when Paseo is told it ended.
+  once that is over and five seconds passed without a frame. One that ZCode has not stored is
+  discarded first, so that the handle Paseo holds names nothing when Paseo is told it ended. ZCode
+  keeps a session it stored without a user message, such as from `/compact`, and that one is
+  stopped as well.
 
 ## Alternatives considered
 

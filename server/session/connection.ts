@@ -186,7 +186,7 @@ export async function createConnection(
   const reopenSessions = createIdleSessions({
     idleSessionMs: WORKSPACE_MCP_REOPEN_MS,
     enabled: capabilities.includes("session.persistence"),
-    requireUserInput: false,
+    requireStored: false,
     setTimer: options.setTimer ?? startTimer,
     isLive: (session) => !closed && sessions.get(session.paseoSessionId) === session,
     end(session) {
@@ -246,7 +246,7 @@ export async function createConnection(
     if (event.type === "timeline.item" && event.item.type === "user_message") {
       const session = sessions.get(event.sessionId);
       if (session) {
-        session.hasUserInput = true;
+        session.storedInZCode = true;
         if (event.item.clientMessageId) {
           void session.queuedInputs?.remove(event.item.clientMessageId).catch((error) => {
             console.warn("Failed to remove promoted ZCode queue marker", error);
@@ -350,11 +350,14 @@ export async function createConnection(
     trackedWork.clear();
   }
 
-  /** Ends what the connection keeps of a session and of its descendants, then their subscriptions. */
+  /**
+   * Ends what the connection keeps of a session and of its descendants, then their subscriptions.
+   * Resolves to true when ZCode kept a session it was asked to discard, because it had stored it.
+   */
   async function releaseSession(
     session: ActiveSession,
     afterDescendantsClosed?: () => void,
-  ): Promise<void> {
+  ): Promise<boolean> {
     const currentTransport = transport;
     idleSessions.cancel(session);
     reopenSessions.cancel(session);
@@ -367,20 +370,22 @@ export async function createConnection(
     afterDescendantsClosed?.();
     await descendantsClosed;
     await unsubscribeV4(currentTransport, session.topic, connectionId, session.subscriptionId);
-    if (!session.hasUserInput && !session.parentSessionId) {
-      await discardUnstoredSession(currentTransport, session.zcodeSessionId);
+    if (!session.storedInZCode && !session.parentSessionId) {
+      return await discardUnstoredSession(currentTransport, session.zcodeSessionId);
     }
+    return false;
   }
 
   /**
    * ZCode ends an idle session only once it is stored, so one closed before its first input, as
    * Paseo does with the sessions it opens to list commands, would keep its MCP servers running
-   * until the process ends. ZCode checks atomically that the session is still unstored.
+   * until the process ends. ZCode checks atomically that the session is still unstored, and
+   * resolves to true when it answers that it had stored the session and so closed nothing.
    */
   async function discardUnstoredSession(
     currentTransport: ZCodeTransport,
     zcodeSessionId: string,
-  ): Promise<void> {
+  ): Promise<boolean> {
     try {
       const { closed } = await currentTransport.request(
         "session/close",
@@ -388,9 +393,11 @@ export async function createConnection(
         { resultSchema: sessionCloseResultSchema, timeoutMs: 5_000 },
       );
       if (closed) discardedSessionIds.add(zcodeSessionId);
+      return !closed;
     } catch (error) {
       // Paseo has already let the session go; what is left is the process's to end.
       console.warn("Failed to close unstored ZCode session", error);
+      return false;
     }
   }
 
@@ -705,18 +712,8 @@ export async function createConnection(
   /** Ends a session with nothing to do, for Paseo to open it again with the servers ZCode trusts. */
   function endSessionForTrustedServers(session: ActiveSession): void {
     const sessionId = session.paseoSessionId;
-    if (session.hasUserInput) {
-      // Not waited for: Paseo is told at once that the session ended, and ZCode holds a resume of
-      // the session until a stop it is still making ends.
-      void transport
-        .request(
-          "session/lifecycle/stop",
-          { sessionId: session.zcodeSessionId },
-          { resultSchema: z.object({ completed: z.literal(true) }), timeoutMs: 15_000 },
-        )
-        .catch((error: unknown) => {
-          console.warn("Failed to stop the ZCode session for its trusted MCP servers", error);
-        });
+    if (session.storedInZCode) {
+      stopSessionRuntime(session.zcodeSessionId);
       // Forgotten and reported closed before any await, as an idle end is, so that a message sent
       // at once opens the session again cleanly.
       void releaseSession(session, () => {
@@ -725,10 +722,28 @@ export async function createConnection(
       return;
     }
     // A session ZCode never stored is discarded before Paseo is told it ended, because the handle
-    // Paseo opens a session from must name nothing by then.
-    void releaseSession(session).then(() => {
+    // Paseo opens a session from must name nothing by then. ZCode keeps one it stored from an input
+    // that showed no message, such as `/compact`, which is then stopped like any stored session.
+    void releaseSession(session).then((stored) => {
+      if (stored) stopSessionRuntime(session.zcodeSessionId);
       emit({ type: "session.closed", sessionId });
     });
+  }
+
+  /**
+   * Not waited for: Paseo is told at once that the session ended, and ZCode holds a resume of the
+   * session until a stop it is still making ends.
+   */
+  function stopSessionRuntime(zcodeSessionId: string): void {
+    void transport
+      .request(
+        "session/lifecycle/stop",
+        { sessionId: zcodeSessionId },
+        { resultSchema: z.object({ completed: z.literal(true) }), timeoutMs: 15_000 },
+      )
+      .catch((error: unknown) => {
+        console.warn("Failed to stop the ZCode session for its trusted MCP servers", error);
+      });
   }
 
   /** Paseo asks a steer to deny what blocks it, as the user answered with a message instead. */

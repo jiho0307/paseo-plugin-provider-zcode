@@ -118,6 +118,11 @@ export async function sendPrompt(
 
   function recordPromptAdmission(ack: z.infer<typeof commandAckSchema>, logEpoch: string | null) {
     const { revisionAtDecision } = ack;
+    // ZCode stores a session as it admits a V4 input, before the input has a row or a turn. V3
+    // `session/compact` answers before it stores the session, so it is not counted here.
+    if (session && (ack.status === "accepted" || ack.status === "duplicate")) {
+      session.storedInZCode = true;
+    }
     if (ack.status === "accepted" && session?.projection.getState().logEpoch === logEpoch) {
       const previous = session.promptAdmission;
       session.promptAdmission = {

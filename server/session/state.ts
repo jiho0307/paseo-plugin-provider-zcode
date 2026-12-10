@@ -46,10 +46,10 @@ export interface ActiveSession {
   /** The last ZCode session config seen in frames, to detect changes made inside ZCode. */
   zcodeConfig: V4SessionConfig | null;
   /**
-   * True once a user message of the session was seen. ZCode stores a session from its first input
-   * on, and none before.
+   * True once ZCode stored the session, which it does when it accepts the first input of the
+   * session, before any row of it, and for some inputs such as `/compact` without a user message.
    */
-  hasUserInput?: boolean;
+  storedInZCode?: boolean;
   /** True for a session Paseo asked not to persist, which has nothing to be opened again from. */
   notPersisted?: boolean;
   /** The workspace MCP servers the trust request of the session is about, until it is answered. */

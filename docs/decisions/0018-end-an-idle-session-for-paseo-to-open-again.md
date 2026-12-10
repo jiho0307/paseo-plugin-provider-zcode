@@ -14,9 +14,12 @@ is gone once reclaimed.
 
 ## Decision
 
-- A session is ended and unsubscribed, with `session.closed` and no error, once it has a user
-  message, has nothing to do (what `session.can_stop_runtime` asks about), and has seen no frame
-  from ZCode and no input from Paseo for fifteen minutes. The `session.can_stop_runtime` request
+- A session is ended and unsubscribed, with `session.closed` and no error, once ZCode has stored
+  it, has nothing to do (what `session.can_stop_runtime` asks about), and has seen no frame from
+  ZCode and no input from Paseo for fifteen minutes. ZCode stores a session as it accepts an input
+  of it, also one that shows no user message, such as `/compact`. `/compact <instructions>` goes
+  through V3 `session/compact`, which answers before ZCode stores the session, so a new session
+  that has received nothing else is not ended here. The `session.can_stop_runtime` request
   that Paseo sends every minute does not count as input, or no idle session would ever be ended.
 - On the next message Paseo opens it again from its persistence, as after its ZCode process ended
   ([Record 17](0017-start-a-new-zcode-process-for-a-connection-whose-process-ended.md)).

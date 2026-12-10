@@ -4,8 +4,8 @@ export interface IdleSessionsOptions {
   idleSessionMs: number;
   /** Whether sessions are ended for their idle time at all. */
   enabled: boolean;
-  /** Keep sessions without stored user input. Defaults to true. */
-  requireUserInput?: boolean;
+  /** Keep sessions ZCode has not stored. Defaults to true. */
+  requireStored?: boolean;
   setTimer(callback: () => void, ms: number): () => void;
   /** Whether the connection still keeps the session, which it may have let go meanwhile. */
   isLive(session: ActiveSession): boolean;
@@ -60,7 +60,7 @@ export function createIdleSessions(options: IdleSessionsOptions): IdleSessions {
     }
     // ZCode stores a session from its first input on, and one it has not stored is gone once it
     // reclaims it.
-    if ((options.requireUserInput !== false && !session.hasUserInput) || !hasNothingToDo(session)) {
+    if ((options.requireStored !== false && !session.storedInZCode) || !hasNothingToDo(session)) {
       restart(session);
       return;
     }

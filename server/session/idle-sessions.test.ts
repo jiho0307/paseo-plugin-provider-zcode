@@ -134,6 +134,30 @@ describe("a session with nothing to do", () => {
     await connection.close();
   });
 
+  it("is ended once ZCode stored it from an input that shows no message, such as /compact", async () => {
+    const timers = createFakeTimers();
+    const { first, connection, events } = await openSessionWithIdleTimer(timers);
+    await connection.send({
+      type: "session.prompt",
+      sessionId: "paseo-1",
+      prompt: {
+        clientMessageId: "m-1",
+        delivery: "auto",
+        input: { type: "command", name: "compact", arguments: "" },
+      },
+    });
+    await flushMicrotasks();
+    const beforeEnd = events.length;
+
+    timers.timers.at(-1)?.callback();
+    await flushMicrotasks();
+
+    expect(events.slice(beforeEnd)).toEqual([{ type: "session.closed", sessionId: "paseo-1" }]);
+    expect(first.calls.filter(({ method }) => method === "session/close")).toEqual([]);
+
+    await connection.close();
+  });
+
   it.each([
     {
       busy: "a turn running",

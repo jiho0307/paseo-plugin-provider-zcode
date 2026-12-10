@@ -35,6 +35,7 @@ export function createFakeZCodeTransport(initialFrame?: ZCodeNotification) {
   let commandQuery: unknown = { results: [] };
   let mcpStatuses: Record<string, unknown> = {};
   let mcpTrustResult: unknown = { accepted: true };
+  let sessionClosed = true;
   let beforePromptAck: (() => Promise<void>) | undefined;
   let beforeAttachmentChunk: (() => Promise<void>) | undefined;
   let beforeMcpList: (() => Promise<void>) | undefined;
@@ -77,7 +78,7 @@ export function createFakeZCodeTransport(initialFrame?: ZCodeNotification) {
       } else if (method === "session/compact") {
         result = { compact: { state: compactState } };
       } else if (method === "session/close") {
-        result = { closed: true };
+        result = { closed: sessionClosed };
       } else if (method === "session/resume") {
         const { sessionId } = z.object({ sessionId: z.string() }).parse(params);
         result = { session: { sessionId } };
@@ -232,6 +233,10 @@ export function createFakeZCodeTransport(initialFrame?: ZCodeNotification) {
     },
     setMcpTrustResult(result: unknown) {
       mcpTrustResult = result;
+    },
+    /** What `session/close` answers: false where ZCode had already stored the session. */
+    setSessionClosed(closed: boolean) {
+      sessionClosed = closed;
     },
     setStoredSessions(sessions: unknown[]) {
       storedSessions = sessions;

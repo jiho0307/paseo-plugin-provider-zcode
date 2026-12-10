@@ -949,27 +949,25 @@ describe("createZCodeProvider", () => {
     await connection.close();
   });
 
+  const DISCARD_CALL = {
+    method: "session/close",
+    params: { sessionId: "zcode-sess-1", expectedPersistence: "deferred" },
+  };
+  const STOP_CALL = { method: "session/lifecycle/stop", params: { sessionId: "zcode-sess-1" } };
+
   it.each([
-    [
-      "a session without input",
-      false,
-      {
-        method: "session/close",
-        params: { sessionId: "zcode-sess-1", expectedPersistence: "deferred" },
-      },
-    ],
-    [
-      "a session ZCode stored",
-      true,
-      { method: "session/lifecycle/stop", params: { sessionId: "zcode-sess-1" } },
-    ],
+    ["a session without input", false, true, [DISCARD_CALL]],
+    // ZCode stores a session from an input it shows no message of, such as `/compact`.
+    ["a session ZCode stored without a user message", false, false, [DISCARD_CALL, STOP_CALL]],
+    ["a session ZCode stored", true, true, [STOP_CALL]],
   ])(
     "trusts the workspace MCP servers from the request Paseo shows, then ends %s for ZCode to attach them",
-    async (_, resume, endCall) => {
+    async (_, resume, discarded, endCalls) => {
       const { fake, connection, events } = await openWithUntrustedServer(
         { "scratch-tools": { status: "untrusted", workspaceTrust: SCRATCH_REVIEW } },
         resume,
       );
+      fake.setSessionClosed(discarded);
       const before = events.length;
 
       await answerTrust(connection, { behavior: "allow", selectedActionId: "trust" });
@@ -998,10 +996,39 @@ describe("createZCodeProvider", () => {
         fake.calls.filter(({ method }) =>
           ["workspace/mcp/trust", "session/lifecycle/stop", "session/close"].includes(method),
         ),
-      ).toEqual([TRUST_CALL, endCall]);
+      ).toEqual([TRUST_CALL, ...endCalls]);
       await connection.close();
     },
   );
+
+  it("stops a session ZCode stored from /compact alone for the servers it trusted", async () => {
+    const { fake, connection } = await openWithUntrustedServer(
+      { "scratch-tools": { status: "untrusted", workspaceTrust: SCRATCH_REVIEW } },
+      false,
+      createFakeTimers(),
+      { capabilities: ["permission", "session.persistence", "prompt.message", "prompt.command"] },
+    );
+    await connection.send({
+      type: "session.prompt",
+      sessionId: "paseo-1",
+      prompt: {
+        clientMessageId: "m-1",
+        delivery: "auto",
+        input: { type: "command", name: "compact", arguments: "" },
+      },
+    });
+    await flushMicrotasks();
+
+    await answerTrust(connection, { behavior: "allow", selectedActionId: "trust" });
+    await flushMicrotasks();
+
+    expect(
+      fake.calls.filter(({ method }) =>
+        ["workspace/mcp/trust", "session/lifecycle/stop", "session/close"].includes(method),
+      ),
+    ).toEqual([TRUST_CALL, STOP_CALL]);
+    await connection.close();
+  });
 
   it("ends a session ZCode is working in for the servers it trusted once its work is over", async () => {
     const timers = createFakeTimers();

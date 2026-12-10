@@ -272,7 +272,7 @@ export async function openSession(
       ...(!input.config.persist ? { notPersisted: true } : {}),
       // A persisted session already exists on disk in ZCode, so idle reclamation applies even when
       // reopened without replaying its history.
-      ...(persistedSessionId ? { hasUserInput: true } : {}),
+      ...(persistedSessionId ? { storedInZCode: true } : {}),
       ...(requestedModelId ? { model: requestedModelId } : {}),
       mode,
       planEnabled,
