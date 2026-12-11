@@ -63,6 +63,8 @@ function BackgroundWorkRow({
   const seconds = Math.max(0, Math.floor((now - work.startedAt) / 1000));
   const elapsed = seconds < 60 ? `${seconds}s` : `${Math.floor(seconds / 60)}m ${seconds % 60}s`;
   const hint = [t(work.kind), ...(work.parked ? [t("parked")] : []), elapsed].join(" · ");
+  // Scales with Paseo's Interface size setting.
+  const fontSize = theme.fontSize?.base;
 
   async function stop() {
     setPending(true);
@@ -79,9 +81,9 @@ function BackgroundWorkRow({
   return (
     <View style={styles.row}>
       <View style={styles.details}>
-        <Text style={[styles.title, { color: theme.colors.foreground }]}>{label}</Text>
-        <Text style={{ color: theme.colors.foregroundMuted }}>{hint}</Text>
-        {error ? <Text style={{ color: theme.colors.statusDanger }}>{error}</Text> : null}
+        <Text style={[styles.title, { color: theme.colors.foreground, fontSize }]}>{label}</Text>
+        <Text style={{ color: theme.colors.foregroundMuted, fontSize }}>{hint}</Text>
+        {error ? <Text style={{ color: theme.colors.statusDanger, fontSize }}>{error}</Text> : null}
       </View>
       {work.cancellable ? (
         <Pressable
@@ -94,7 +96,7 @@ function BackgroundWorkRow({
             pressed && { backgroundColor: theme.colors.surface2 },
           ]}
         >
-          <Text numberOfLines={1} style={{ color: theme.colors.foregroundMuted }}>
+          <Text numberOfLines={1} style={{ color: theme.colors.foregroundMuted, fontSize }}>
             {t(pending ? "stopping" : "stop")}
           </Text>
         </Pressable>
@@ -148,7 +150,14 @@ function BackgroundWorkList({
   }, [shouldClose, close]);
   if (subscription.status === "error") {
     return (
-      <Text style={[styles.message, { color: theme.colors.statusDanger }]}>{t("loadError")}</Text>
+      <Text
+        style={[
+          styles.message,
+          { color: theme.colors.statusDanger, fontSize: theme.fontSize?.base },
+        ]}
+      >
+        {t("loadError")}
+      </Text>
     );
   }
   // Since Paseo 0.20.0 a popover body comes without host padding or scrolling.
@@ -180,7 +189,7 @@ const styles = StyleSheet.create({
   message: { padding: 12 },
   row: { flexDirection: "row", alignItems: "center", gap: 12 },
   details: { flex: 1, minWidth: 0 },
-  title: { fontSize: 14, fontWeight: "500" },
+  title: { fontWeight: "500" },
   stop: {
     flexShrink: 0,
     minHeight: 32,
