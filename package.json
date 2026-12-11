@@ -15,7 +15,7 @@
   },
   "dependencies": {
     "@napi-rs/keyring": "^2.1.2",
-    "zod": "4.4.3"
+    "zod": "4.6.6"
   },
   "devDependencies": {
     "@getpaseo/plugin": "^0.21.1",
