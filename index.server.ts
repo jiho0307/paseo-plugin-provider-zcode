@@ -15,11 +15,8 @@ export default function contribute(server: PluginServerContext) {
     paseo ??= context.paseo;
   });
   const backgroundWork = createBackgroundWork();
-  server.handle(watchBackgroundWork, ({ agentId }, { push, signal }) => {
-    if (signal.aborted) {
-      return;
-    }
-    const stop = backgroundWork.watch(agentId, (items) => {
+  server.handle(watchBackgroundWork, ({ agentId }, { push, signal }) =>
+    backgroundWork.watch(agentId, (items) => {
       void push(
         items.map(({ workId, title, kind, startedAt, cancellable, parked }) => ({
           workId,
@@ -32,9 +29,8 @@ export default function contribute(server: PluginServerContext) {
       ).catch((error) => {
         if (!signal.aborted) console.warn("Could not publish ZCode background work", error);
       });
-    });
-    signal.addEventListener("abort", stop, { once: true });
-  });
+    }),
+  );
   server.handle(cancelBackgroundWork, async ({ agentId, workId }) => {
     await backgroundWork.cancel(agentId, workId);
     return {};
