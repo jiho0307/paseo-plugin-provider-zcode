@@ -209,7 +209,6 @@ async function openSubsession(
       childSessionIds: new Set(),
       settledSubagentIds: new Set(),
       failedSubagentIds: new Set(),
-      autoApprovedPermissions: new Set(),
       mode: parent.mode,
       planEnabled: false,
       zcodeConfig: null,

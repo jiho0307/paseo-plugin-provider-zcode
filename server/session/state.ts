@@ -1,4 +1,3 @@
-import type { ProviderToolPolicy } from "@getpaseo/plugin/server/provider";
 import type { V4SessionConfig, V4SessionProjection } from "../v4/projection";
 import type { UntrustedWorkspaceServer } from "../workspace-mcp-trust";
 import type { FrameRecovery } from "./recovery";
@@ -36,8 +35,6 @@ export interface ActiveSession {
   settledSubagentIds: Set<string>;
   failedSubagentIds: Set<string>;
   pendingTitle?: string;
-  toolPolicy?: ProviderToolPolicy;
-  autoApprovedPermissions: Set<string>;
   providerId?: string;
   model?: string;
   mode: string;

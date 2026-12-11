@@ -38,7 +38,6 @@ const SUPPORTED_CAPABILITIES = [
   "session.configure",
   "session.subsession",
   "permission",
-  "permission.tool_policy",
 ] as const;
 
 export class UnsupportedProviderProtocolError extends Error {

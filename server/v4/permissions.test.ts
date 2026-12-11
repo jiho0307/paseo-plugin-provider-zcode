@@ -38,6 +38,24 @@ describe("mapPermissionResponseToV4Answer", () => {
     });
   });
 
+  it("allows a tool once when the approval names no action, as a tool policy answer does", () => {
+    const request = {
+      id: "int-1",
+      name: "mcp__probe__read",
+      kind: "tool" as const,
+      actions: [
+        { id: "allowAlways", label: "Always", behavior: "allow" as const },
+        { id: "allowOnce", label: "Once", behavior: "allow" as const },
+        { id: "deny", label: "Deny", behavior: "deny" as const },
+      ],
+    };
+
+    expect(mapPermissionResponseToV4Answer("int-1", request, { behavior: "allow" })).toEqual({
+      interactionId: "int-1",
+      answer: { optionId: "allowOnce", action: "accept" },
+    });
+  });
+
   it("answers plan approvals the way ZCode expects", () => {
     const request = { id: "int-plan", name: "ExitPlanMode", kind: "plan" as const };
 

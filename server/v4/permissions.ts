@@ -333,9 +333,13 @@ export function mapPermissionResponseToV4Answer(
     };
   }
 
+  // Paseo answers from a tool policy without naming an action, and that approves one call only.
+  const actions = request?.actions ?? [];
   const matchingOptionId =
     response.selectedActionId ??
-    request?.actions?.find((action) => action.behavior === response.behavior)?.id;
+    (response.behavior === "allow" && actions.some(({ id }) => id === "allowOnce")
+      ? "allowOnce"
+      : actions.find((action) => action.behavior === response.behavior)?.id);
 
   const freeText = response.behavior === "deny" ? response.message : undefined;
   return {

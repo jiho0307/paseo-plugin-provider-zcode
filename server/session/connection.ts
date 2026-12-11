@@ -270,15 +270,6 @@ export async function createConnection(
           request: { ...event.request, mcp, description: event.request.title },
         };
       }
-      if (autoApprove(event)) {
-        return;
-      }
-    }
-    if (
-      event.type === "session.permission_resolved" &&
-      sessions.get(event.sessionId)?.autoApprovedPermissions.delete(event.permissionId)
-    ) {
-      return;
     }
     for (const listener of Array.from(listeners)) {
       listener(event);
@@ -594,40 +585,6 @@ export async function createConnection(
     requireCommandSucceeded(ack);
   }
 
-  function autoApprove(event: Extract<ProviderEvent, { type: "session.permission" }>): boolean {
-    const session = sessions.get(event.sessionId);
-    const request = event.request;
-    if (!session?.toolPolicy || !request.actions?.some(({ id }) => id === "allowOnce")) {
-      return false;
-    }
-    const { mcp } = request;
-    if (
-      !mcp ||
-      !session.toolPolicy.preapproved.some(
-        (grant) => grant.kind === "mcp" && grant.server === mcp.server && grant.tool === mcp.tool,
-      )
-    ) {
-      return false;
-    }
-    session.autoApprovedPermissions.add(request.id);
-    void resolvePermission(session, request.id, {
-      behavior: "allow",
-      selectedActionId: "allowOnce",
-    }).catch(() => {
-      if (
-        session.autoApprovedPermissions.delete(request.id) &&
-        session.projection.getPermissionRequest(request.id) &&
-        sessions.get(event.sessionId) === session &&
-        !closed
-      ) {
-        for (const listener of Array.from(listeners)) {
-          listener(event);
-        }
-      }
-    });
-    return true;
-  }
-
   async function handleSessionPermission(
     input: Extract<ProviderInput, { type: "session.permission" }>,
   ): Promise<void> {
@@ -749,9 +706,7 @@ export async function createConnection(
   /** Paseo asks a steer to deny what blocks it, as the user answered with a message instead. */
   async function denyPendingPermissions(session: ActiveSession): Promise<void> {
     for (const request of session.projection.getPermissionRequests()) {
-      if (!session.autoApprovedPermissions.has(request.id)) {
-        await answerPermission(session, request.id, { behavior: "deny" });
-      }
+      await answerPermission(session, request.id, { behavior: "deny" });
     }
   }
 

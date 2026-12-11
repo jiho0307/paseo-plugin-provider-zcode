@@ -172,7 +172,6 @@ function createSession(overrides: Partial<ActiveSession> = {}): ActiveSession {
     childSessionIds: new Set(),
     settledSubagentIds: new Set(),
     failedSubagentIds: new Set(),
-    autoApprovedPermissions: new Set(),
     mode: "build",
     planEnabled: false,
     zcodeConfig: null,

@@ -74,38 +74,20 @@ describe("createZCodeProvider", () => {
 
   const REASON = "Approve the MCP call";
   it.each([
-    ["probe.server", "read.status", "accepted", true, []],
-    [
-      "probe.server",
-      "read.status",
-      "rejected",
-      true,
-      [{ mcp: { server: "probe.server", tool: "read.status" }, description: REASON }],
-    ],
-    [
-      "probe_server",
-      "read.status",
-      "accepted",
-      false,
-      [{ mcp: { server: "probe_server", tool: "read.status" }, description: REASON }],
-    ],
-    [
-      "probe.server",
-      "read_status",
-      "accepted",
-      false,
-      [{ mcp: { server: "probe.server", tool: "read_status" }, description: REASON }],
-    ],
-    [undefined, undefined, "accepted", false, [{ mcp: undefined, description: undefined }]],
+    ["probe.server", "read.status", { server: "probe.server", tool: "read.status" }, REASON],
+    [undefined, undefined, undefined, undefined],
   ])(
-    "matches MCP preapproval against the original names (%s, %s, %s)",
-    async (server, tool, status, preapproved, shown) => {
-      const { fake, connection, events } = await openConfiguredSession({
-        ...DEFAULT_SESSION_CONFIG,
-        toolPolicy: { preapproved: [{ kind: "mcp", server: "probe.server", tool: "read.status" }] },
-      });
-      expect(connection.capabilities).toContain("permission.tool_policy");
-      fake.setPermissionAck({ status });
+    "leaves the tool policy to Paseo and names the MCP tool it asks about (%s, %s)",
+    async (server, tool, mcp, description) => {
+      const { fake, connection, events } = await openConfiguredSession(DEFAULT_SESSION_CONFIG);
+      // Paseo answers from the tool policy itself when the provider does not take it.
+      expect(connection.capabilities).toEqual([
+        "permission",
+        "session.persistence",
+        "session.can_stop_runtime",
+        "prompt.message",
+        "prompt.command",
+      ]);
       const toolName = "mcp__probe_server__read_status";
       const interaction = {
         interactionId: "perm-1",
@@ -157,30 +139,14 @@ describe("createZCodeProvider", () => {
             "type" in params &&
             params.type === "resolveInteraction",
         ),
-      ).toEqual(
-        preapproved
-          ? [
-              {
-                method: "v4/command",
-                params: expect.objectContaining({
-                  sessionId: "zcode-sess-1",
-                  type: "resolveInteraction",
-                  payload: {
-                    interactionId: "perm-1",
-                    answer: { action: "accept", optionId: "allowOnce" },
-                  },
-                }),
-              },
-            ]
-          : [],
-      );
+      ).toEqual([]);
       expect(
         events
           .filter(
             ({ type }) => type === "session.permission" || type === "session.permission_resolved",
           )
           .map(({ type }) => type),
-      ).toEqual(shown.flatMap(() => ["session.permission", "session.permission_resolved"]));
+      ).toEqual(["session.permission", "session.permission_resolved"]);
       // Paseo titles an MCP request by its tool, so ZCode's reason has to show as the description.
       expect(
         events.flatMap((event) =>
@@ -188,7 +154,7 @@ describe("createZCodeProvider", () => {
             ? [{ mcp: event.request.mcp, description: event.request.description }]
             : [],
         ),
-      ).toEqual(shown);
+      ).toEqual([{ mcp, description }]);
       await connection.close();
     },
   );

@@ -289,8 +289,6 @@ export async function openSession(
       ...(!persistedSessionId && input.config.title?.trim()
         ? { pendingTitle: input.config.title }
         : {}),
-      ...(input.config.toolPolicy ? { toolPolicy: input.config.toolPolicy } : {}),
-      autoApprovedPermissions: new Set(),
       ...(providerId ? { providerId } : {}),
       ...(!input.config.persist ? { notPersisted: true } : {}),
       // A persisted session already exists on disk in ZCode, so idle reclamation applies even when
