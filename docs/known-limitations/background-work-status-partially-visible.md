@@ -33,8 +33,12 @@ composer. Open the pill to see the task titles and stop cancellable tasks.
 
 Paseo renders the pill and the popover or compact-layout sheet through
 `addComposerPillItem`. The plugin renders the task rows and stop buttons inside
-that surface. Paseo 0.20.0's public plugin SDK does not expose the built-in
+that surface. Paseo 0.21.1's public plugin SDK does not expose the built-in
 Background work row component for reuse.
+
+Paseo also counts only that background work when it shows an agent as
+Waiting. A ZCode agent whose turn has ended therefore shows as finished, not
+Waiting, while its ZCode tasks still run.
 
 Revisit when the plugin SDK lets a provider list and stop its background work.
 See [8. Background work pill](../decisions/0008-background-work-pill.md).

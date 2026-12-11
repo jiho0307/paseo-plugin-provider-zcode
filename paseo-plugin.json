@@ -6,6 +6,6 @@
   "media": ["assets/screenshot.png"],
   "build": [["npm", "ci", "--omit=dev", "--ignore-scripts"]],
   "requirements": {
-    "paseo": ">=0.20.0"
+    "paseo": ">=0.21.0"
   }
 }

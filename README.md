@@ -31,11 +31,11 @@ The plugin uses the ZCode Desktop runtime and sign-in on the host that runs the 
 
 | Component                              | Minimum version |
 | -------------------------------------- | --------------- |
-| Paseo                                  | 0.20.0          |
+| Paseo                                  | 0.21.0          |
 | ZCode CLI (bundled with ZCode Desktop) | 0.18.4          |
 
 > [!NOTE]
-> End-to-end sign-in and model sessions are verified on Linux (Paseo 0.20.2, ZCode Desktop 4.2.0 / CLI 0.18.4). Official package detection and keyring access on macOS and Windows are verified in [CI](https://github.com/jiho0307/paseo-plugin-provider-zcode/actions/workflows/install-check.yml); please open an issue if you hit platform-specific problems.
+> End-to-end sign-in and model sessions are verified on Linux (Paseo 0.21.1, ZCode Desktop 4.2.0 / CLI 0.18.4). Official package detection and keyring access on macOS and Windows are verified in [CI](https://github.com/jiho0307/paseo-plugin-provider-zcode/actions/workflows/install-check.yml); please open an issue if you hit platform-specific problems.
 
 The plugin runs ZCode with the Node that runs the Paseo daemon, so ZCode needs no Node.js of its own. Installing the plugin still needs npm on the daemon host, as [Development](#development) describes.
 
@@ -166,7 +166,7 @@ See the [known limitations](docs/known-limitations/README.md) for details.
 <details>
 <summary>Provider capabilities</summary>
 
-Paseo provider capabilities (Paseo 0.20.0) and their status in this plugin. ❌ entries note whether
+Paseo provider capabilities (Paseo 0.21.0) and their status in this plugin. ❌ entries note whether
 the gap is in this plugin or in ZCode Protocol V4.
 
 `prompt.message` is required to send ordinary messages. The other capabilities are optional

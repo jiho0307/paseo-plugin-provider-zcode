@@ -1,6 +1,6 @@
 # 8. Background work pill
 
-In force since 2026-12-04. Verified against @getpaseo/plugin 0.20.0 and Paseo 0.20.2.
+In force since 2026-12-04. Verified against @getpaseo/plugin 0.21.1 and Paseo 0.21.1.
 
 ## Context
 

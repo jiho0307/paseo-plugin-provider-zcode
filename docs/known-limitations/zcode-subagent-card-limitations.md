@@ -1,6 +1,6 @@
 # ZCode subagent cards have limited details and actions
 
-Applies to Paseo 0.20.0 and the Paseo plugin SDK 0.20.0.
+Applies to Paseo 0.21.1 and the Paseo plugin SDK 0.21.1.
 
 ZCode owns the subagents it creates. The plugin exposes their conversations
 in Paseo through `session.subsession`, so users can open a child session and
