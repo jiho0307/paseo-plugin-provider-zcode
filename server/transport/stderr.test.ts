@@ -60,4 +60,28 @@ describe("forwardStderrLines", () => {
     expect(lines).toEqual(["Error: startup failed"]);
     expect(fake.listenerCount()).toBe(0);
   });
+
+  it.each([
+    ["1302", 429],
+    ["1234", 500],
+  ])("summarizes a split provider error %s", (code, status) => {
+    const fake = createFakeSource();
+    const lines: string[] = [];
+    forwardStderrLines(fake.source, (line) => lines.push(line));
+    fake.writeStderr(`ProviderBusinessError: [${code}][failed][req]\r\n    at fetch {\n`);
+    fake.writeStderr("  isProviderBusinessError: true,\n  responseHeaders: {\n  },\n  responseSta");
+    fake.writeStderr(`tus: ${status},\n}\nError: crash\n`);
+    expect(lines).toEqual([`HTTP ${status} | ${code} | failed | requestId=req`, "Error: crash"]);
+  });
+
+  it("keeps interrupted and truncated diagnostics intact", () => {
+    const fake = createFakeSource();
+    const lines: string[] = [];
+    forwardStderrLines(fake.source, (line) => lines.push(line));
+    const header = "ProviderBusinessError: [1302][failed][req]";
+    const input = [header, "    at fetch", "Error: crash", header, "  partial"];
+    fake.writeStderr(input.join("\n"));
+    fake.close();
+    expect(lines).toEqual(input);
+  });
 });
