@@ -15,10 +15,10 @@
   },
   "dependencies": {
     "@napi-rs/keyring": "^2.1.2",
-    "zod": "4.4.3"
+    "zod": "4.6.7"
   },
   "devDependencies": {
-    "@getpaseo/plugin": "^0.21.1",
+    "@getpaseo/plugin": "^0.21.2",
     "@types/node": "^22.18.0",
     "@types/react": "^19.3.3",
     "oxfmt": "^0.81.0",
